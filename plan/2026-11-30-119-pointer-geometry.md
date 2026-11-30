@@ -20,8 +20,22 @@ Source line references are from reviewed upstream `e012995`.
 ## Steps
 
 1. **Validate signed coordinates once in the input path.** In input.py around point and encode (lines 41 and 81), validate signed integers for every coordinate while retaining frame bounds in mcp.py from_frame (line 206). In host.py around monitors/layout_box (lines 77–109), derive a deterministic snapshot including output IDs, rectangles, scale and transform. In control.py around Helper.start and run_batch (lines 581 and 874), validate points against actual output rectangles, rejecting gaps and right/bottom edges. Translate by the stored origin and bound coordinates and extent before the C command. In ai_mirror_input.c around absolute pointer parsing (line 236), enforce the helper's extent and integer bounds as well. Test all coordinate-bearing action types and raw helper rejection with synthetic values.
+   Verify with `python3 -m unittest tests.test_invariants tests.test_verified_input`.
+   Trap. Do not coerce booleans or floats to layout integers.
 2. **Tie frames and helpers to the layout they used.** In control.py screenshot and comparison_capture (lines 981 and 1068) and mcp.py _frame_content/from_frame (lines 146 and 206), hold internal layout/instance identity and window stableId, rectangle and visibility with each frame. Compare pre/post capture snapshots and refuse unstable frames. Before coordinate input, compare the current layout and the captured target. For window-only frames, reject overlap or a layer where current facts cannot prove an unambiguous pointer target and refer to an output capture. Preserve view-only semantics and ordinary frame and OCR metadata. Use visible-workspace and privacy coverage logic already in control.py and privacy.py. Extend host.layers only if the compositor gives trustworthy geometry. Test that an old frame never becomes usable when an address is reused.
+   Verify with `python3 -m unittest tests.test_window_capture tests.test_capture_comparison`.
+   Trap. Maintain scope for covered, hidden and view-only captures.
 3. **Keep a running batch tied to valid geometry.** In control.py run_batch and Helper.start, compare cached layout with the current layout before creating or using the helper. Check layout or target changes during a drag or before a button edge so further input cannot use stale extent. Cancel and report partial progress rather than restarting mid-drag. A later valid call can restart a helper against the new extent after releasing holds. Measure IPC query count and drag timing in the fixture so checks stay proportional. Update tests/test_verified_input.py, tests/test_window_capture.py, AGENTS.md and docs/usage.md for signed global input, gaps and stale-frame recovery.
+   Verify with `nix run .#compositor-check`.
+   Trap. Cancel held input before reporting partial delivery.
+
+## Implementation boundaries
+
+- Every action supplying absolute coordinates uses signed logical points, including a scroll anchor or optional move on a button action. Scroll deltas retain their existing relative meaning. Reject booleans, floats and out-of-range integers. Bounds are half-open in the rectangle and helper: `0 <= coordinate < extent`. Reject overflowing C input before converting it, and test negative, edge, gapped and overflow values at both boundaries.
+
+- Check target geometry and ambiguity at admission and before button-down. After a drag starts, intentional target movement does not invalidate it. Check output generation or the layout snapshot before every button edge and before each subsequent motion, using the existing monitor event signal as an invalidation hint where reliable. Fall back to live revalidation if event state is absent. Release held buttons and modifiers immediately on cancellation. Verify unstable capture, occlusion guidance and release during hotplug in the fixture.
+
+- At the seam shared with #120, check authority before sampling or reporting geometry, then refresh only after valid admission. Measure diagnostic query count and drag latency with and without the event path before release.
 
 ## Tests
 
