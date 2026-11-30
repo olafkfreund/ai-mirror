@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 117
 spec: spec/2026-11-30-117-compositor-ci.md
 coders:
@@ -17,9 +17,36 @@ Run the packaged ai-mirror helper and real QML consent and indicator components 
 
 Source line references are from reviewed upstream `e012995`.
 
+## Runner revision
+
+The approved nested runner reached its stop condition. With Hyprland 0.56.2
+and Weston 16 pinned by the flake, a private pixman Weston session rendered
+its virtual output and Hyprland accepted the Lua config. The nested
+compositor then failed three times at Aquamarine startup with
+`Cannot open backend: no allocator available`. The shell had no usable DRM
+device or DMA-BUF allocator. The isolated startup probe and diagnostics
+record that result. No consent or input test reached the compositor.
+
+Use a disposable x86_64 QEMU guest for the next attempt. Keep the existing
+Linux Actions runner as the outer host and run the fixture in the guest.
+Give the guest a virtual DRM adapter and a software-rendered graphics
+stack. Disable external networking and host device passthrough. Use
+differently scoped guest Wayland and D-Bus sockets and synthetic input
+and application data. Boot the pinned guest, verify that its compositor
+can allocate a frame and render one virtual screen, then run the
+unchanged consent and revocation acceptance sequence. The
+`compositor-check` command should retain an isolation preflight and emit
+bounded guest logs on boot or startup failure.
+
+Verify the guest startup and cleanup on the actual Actions runner before
+adding it as a required job. Prefer acceleration where available, and
+verify that a software-only path meets a measured job deadline before
+claiming it as a fallback. If the guest also cannot initialize DRM and
+render a frame, record the failure and leave the check experimental.
+
 ## Steps
 
-1. **Construct the ephemeral compositor fixture.** Add tests/compositor/ with a Hyprland Lua fixture, a small Qt or Wayland fixture with focus and key-event logging, and a runner with private XDG runtime, config, data and session bus. Use software-rendered virtual output and pin Hyprland/Quickshell through this flake. Load the real packaged overlay and confirmation dialog. Use the fixture shell described below without replacing consent code. Refuse to run without successful isolation checks. Verify mapped output and readiness with bounded queries, not fixed sleeps.
+1. **Construct the ephemeral compositor fixture.** In `flake.nix` and `tests/compositor/`, move the existing startup fixture into a disposable QEMU guest with guest-local runtime, config, data, and D-Bus. Use the pinned Hyprland, Quickshell and Mesa packages. Verify a virtual DRM adapter is visible in the guest and that the compositor both maps a screen and renders a capturable frame. Load the actual packaged overlay and dialog in the fixture shell. Use a small Qt or Wayland target with observable focus and key events. Bound startup probes and verify their isolation before enabling test input.
    Verify with `nix run .#compositor-check -- --check-isolation`.
    Trap. Default unit tests must stay unable to reach the desktop.
 2. **Exercise the whole desktop control sequence.** In tests/compositor/, drive only the named fixture seat. Interact with the rendered QML dialog using the fixture's test input device, not control-confirm CLI. Deny one request, confirm another, verify visible control state, focus the fixture, deliver a held key and text using packaged ai-mirror, then revoke through the actual kill binding during a bounded batch. Assert key-up, partial result, rejected later input, and cleanup of helper and overlay. Expose only the reusable layout and shell hooks described below.
@@ -31,7 +58,7 @@ Source line references are from reviewed upstream `e012995`.
 
 ## Implementation boundaries
 
-- Include `flake.nix` in Step 1 for the pinned compositor and shell. Start with a small fixture shell that provides only the Omarchy theme and UI interfaces required by the actual packaged dialog and indicator. Exercise the real production components. Hyprland Lua is the deliberate 0.56+ format documented in the reviewed checkout. Validate the pinned binary accepts the fixture config before any input.
+- Include `flake.nix` in Step 1 for the pinned guest and shell. Use a small fixture shell that provides only the Omarchy theme and UI interfaces needed by the actual packaged dialog and indicator. Hyprland Lua is the deliberate 0.56+ format. Validate that the pinned binary accepts the config and has usable virtual DRM before any fixture input.
 
 - Expose `nix run .#compositor-check` and an isolation-only mode. The first version tests its own grant, input and revoke scenario and offers documented hooks for a layout file and shell entry. #116, #119 and #120 own the extra cases and consume those hooks after the runner lands. The base fixture does not wait for those issues.
 
