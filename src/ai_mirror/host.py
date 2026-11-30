@@ -2,7 +2,9 @@
 import json
 import os
 import re
+import socket
 import subprocess
+import time
 from pathlib import Path
 
 from . import guard
@@ -132,8 +134,12 @@ def advertised_protocols(env, selected_socket):
 
 def monitors(timeout=10) -> list[dict]:
     """Logical monitor rects in global layout coordinates."""
+    return _monitor_rects(json.loads(ctl('monitors', '-j', timeout=timeout)))
+
+
+def _monitor_rects(monitors):
     rows = []
-    for m in json.loads(ctl('monitors', '-j', timeout=timeout)):
+    for m in monitors:
         width, height = m['width'], m['height']
         if m.get('transform', 0) % 2:
             width, height = height, width
@@ -144,13 +150,44 @@ def monitors(timeout=10) -> list[dict]:
     return rows
 
 
+def _pointer_monitors(signature):
+    # This fixed read is on the input hot path. Each query returns a fresh reply.
+    runtime = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
+    deadline = time.monotonic() + 1
+    data = bytearray()
+    limit = 256 * 1024
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(1)
+        connection.connect(f'{runtime}/hypr/{signature}/.socket.sock')
+        connection.sendall(b'j/monitors')
+        while len(data) <= limit:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Hyprland monitor query timed out')
+            connection.settimeout(remaining)
+            chunk = connection.recv(min(8192, limit + 1 - len(data)))
+            if not chunk:
+                return _monitor_rects(json.loads(data))
+            data.extend(chunk)
+    raise ValueError('Hyprland monitor reply is too large')
+
+
 def pointer_layout():
     """The fields that affect pointer mapping, independent of monitor focus."""
-    rows = monitors()
+    signature = os.environ.get(SIG)
+    rows = None
+    if signature and re.fullmatch(r'[A-Za-z0-9_-]+', signature):
+        try:
+            rows = _pointer_monitors(signature)
+        except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError):
+            pass  # ctl can resolve a replacement instance.
+    if rows is None:
+        rows = monitors()
+        signature = os.environ.get(SIG)
     outputs = [{k: m[k] for k in ('name', 'id', 'x', 'y', 'w', 'h', 'scale', 'transform')} for m in rows]
     if not outputs:
         raise RuntimeError('Hyprland has no active outputs')
-    return os.environ.get(SIG), sorted(outputs, key=lambda m: m['name'])
+    return signature, sorted(outputs, key=lambda m: m['name'])
 
 
 def visible_workspaces() -> set[str]:

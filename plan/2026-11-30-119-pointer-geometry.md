@@ -52,3 +52,13 @@ Run the Python suite and nix flake check. Exercise #117's layout fixture with ne
 ## Rollback
 
 Stop any active input before reverting the frame and helper changes together. Reconnect the MCP client to discard cached frames.
+
+## Deviations
+
+Measure live layout validation with the isolated mixed-output fixture. The
+first implementation took 2.34 seconds for a warmed 32-point drag versus
+70 ms on the baseline. A paired test traced most of that cost to starting
+`hyprctl` for each read. Step 3 now reads the selected instance's existing
+socket with the fixed `j/monitors` query and a bounded response. It uses the
+existing CLI resolver when the instance socket has disappeared. Layout
+validation still runs before every pointer command.

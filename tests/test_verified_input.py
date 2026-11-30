@@ -1,8 +1,11 @@
 """#24: a keystroke must not land in a window nobody chose."""
 import json
+import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
+from threading import Thread
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +22,51 @@ OTHER = '0x5d811e970e00'
 def typed(helper):
     """Input lines the helper actually sent. 'C' is cancel's own line, not input."""
     return [line for line in helper.sent if line != 'C']
+
+
+class PointerLayoutIPC(Base):
+    def setUp(self):
+        read_layout = host.pointer_layout
+        super().setUp()
+        self.enterContext(patch.object(host, 'pointer_layout', read_layout))
+
+    def test_direct_query_requests_only_monitor_geometry(self):
+        address = Path(os.environ['XDG_RUNTIME_DIR']) / 'hypr' / os.environ[host.SIG] / '.socket.sock'
+        address.parent.mkdir(parents=True)
+        request = []
+        reply = [{'name': 'AUX', 'id': 2, 'x': -800, 'y': 120, 'width': 750,
+                  'height': 1000, 'scale': 1.25, 'transform': 1}]
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(address))
+            server.listen()
+            server.settimeout(2)
+
+            def respond():
+                connection, _ = server.accept()
+                with connection:
+                    request.append(connection.recv(32))
+                    connection.sendall(json.dumps(reply).encode())
+
+            thread = Thread(target=respond)
+            thread.start()
+            try:
+                signature, monitors = host.pointer_layout()
+            finally:
+                thread.join(timeout=2)
+        self.assertEqual(request, [b'j/monitors'])
+        self.assertEqual(signature, 'test_sig')
+        self.assertEqual(monitors, [{'name': 'AUX', 'id': 2, 'x': -800, 'y': 120,
+                                     'w': 800, 'h': 600, 'scale': 1.25, 'transform': 1}])
+
+    def test_missing_socket_uses_existing_monitor_resolver(self):
+        def resolved():
+            os.environ[host.SIG] = 'new_sig'
+            return [dict(monitor, id=index, scale=1, transform=0)
+                    for index, monitor in enumerate(LAYOUT)]
+
+        with patch.object(host, 'monitors', side_effect=resolved):
+            signature, _ = host.pointer_layout()
+        self.assertEqual(signature, 'new_sig')
 
 
 class FocusedAddress(Base):
