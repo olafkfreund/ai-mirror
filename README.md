@@ -185,6 +185,17 @@ control requests and stop available. Actions under an active grant can still com
 return acknowledgements. The setting applies to MCP clients. A client with the same user's
 shell can access the desktop through other commands.
 
+## Optional Chromium reader
+
+Set `programs.ai-mirror.browser.enable = true;` to add the dedicated Chromium launcher.
+Run `ai-mirror-browser launch`, open the tab you want to share, and stop any existing
+desktop control. Run `ai-mirror-browser arm` locally and use the extension's action
+or Alt+Shift+Y in that tab. The extension shows `ON` when armed.
+
+The next granted MCP session can use `browser_read` with its current generation.
+Only the active, visible, armed document is eligible. Use OCR when a site or window
+layout makes visibility ambiguous. See [the Chromium reader reference](docs/usage.md#reading-one-chromium-tab).
+
 ## Using it yourself
 
 Everything the agent does is also a CLI command that prints JSON:

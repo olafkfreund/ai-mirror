@@ -98,6 +98,11 @@ handing a trust artifact to the party being trusted is the machinery this file
 already says not to add. `tests/test_audit.py` asserts the absence, so completing
 the recipe here fails a test rather than passing review (#44).
 
+`browser_read` is MCP-only and opt-in. It applies the caller's current
+grant and observation policy to the one locally armed Chromium document.
+`ai-mirror-browser` launches the dedicated profile or prepares a one-shot
+local arming ticket while control is off.
+
 `events` is the opposite exception: MCP-only, because only the long-running server
 can keep a buffer (#95); `tests/test_events.py` asserts the absence.
 

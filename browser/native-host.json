@@ -1,0 +1,7 @@
+{
+  "name": "org.aimirror.browser",
+  "description": "ai-mirror dedicated Chromium reader",
+  "path": "@native@",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://pbmdpojpglbepdmafojkjebbnfpcjlla/"]
+}

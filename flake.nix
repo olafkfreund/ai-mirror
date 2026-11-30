@@ -52,11 +52,56 @@
             --set AI_MIRROR_HELPER ${ai-mirror-input}/bin/ai-mirror-input \
             --prefix GI_TYPELIB_PATH : ${lib.makeSearchPath "lib/girepository-1.0" [ pkgs.at-spi2-core pkgs.glib.out pkgs.gobject-introspection ]} \
             --suffix PATH : ${lib.makeBinPath (with pkgs; [ grim wl-clipboard systemd tesseract ])}
+          makeWrapper ${python}/bin/python3 $out/libexec/ai-mirror-browser \
+            --add-flags "-m ai_mirror.browser" --set PYTHONPATH $out/lib
           makeWrapper ${python}/bin/python3 $out/libexec/ai-mirror-cursor \
             --add-flags "-m ai_mirror.cursor" --set PYTHONPATH $out/lib
           ${licenceFiles}
         '';
         meta = { mainProgram = "ai-mirror"; license = lib.licenses.mit; };
+      };
+
+      browser-native = pkgs.writeShellApplication {
+        name = "ai-mirror-browser-native";
+        text = ''
+          exec ${ai-mirror}/libexec/ai-mirror-browser native "$@"
+        '';
+      };
+      browser-manifest = pkgs.replaceVars ./browser/native-host.json {
+        native = lib.getExe browser-native;
+      };
+      browser-extension = pkgs.runCommand "ai-mirror-browser-extension" { } ''
+        mkdir -p "$out"
+        cp ${./browser/manifest.json} "$out/manifest.json"
+        cp ${./browser/worker.js} "$out/worker.js"
+        cp ${./browser/viewport.js} "$out/viewport.js"
+      '';
+      browser-launcher = pkgs.writeShellApplication {
+        name = "ai-mirror-browser";
+        text = ''
+          export AI_MIRROR_BROWSER_MANIFEST=${browser-manifest}
+          export AI_MIRROR_BROWSER_EXTENSION=${browser-extension}
+          export AI_MIRROR_CHROMIUM=${lib.getExe pkgs.chromium}
+          export AI_MIRROR_CHROMIUM_EXE=${pkgs.chromium.browser}/libexec/chromium/chromium
+          exec ${ai-mirror}/libexec/ai-mirror-browser "$@"
+        '';
+      };
+
+      browser-reader-test = import ./tests/browser/guest.nix { inherit pkgs ai-mirror browser-launcher plugin; };
+      browser-reader-check = pkgs.writeShellApplication {
+        name = "browser-reader-check";
+        inheritPath = false;
+        runtimeInputs = [ pkgs.coreutils ];
+        text = ''
+          if [[ $# != 1 || ( "$1" != "--prove-binding" && "$1" != "--bridge" ) ]]; then
+            echo "usage: browser-reader-check --prove-binding|--bridge" >&2
+            exit 2
+          fi
+          work=$(mktemp -d)
+          trap 'rm -r -- "$work"' EXIT
+          cd "$work"
+          env -i PATH="$PATH" HOME="$work" TMPDIR="$work" ${lib.getExe browser-reader-test.driver} -o "$work"
+        '';
       };
 
       # A plain directory (no symlinks inside) so omarchy-plugin-validate accepts it.
@@ -90,12 +135,13 @@
       '';
     in
     {
-      packages.${system} = { inherit ai-mirror-input ai-mirror plugin cursor; default = ai-mirror; };
+      packages.${system} = { inherit ai-mirror-input ai-mirror plugin cursor browser-reader-check; default = ai-mirror; };
 
       homeManagerModules.default = { config, options, ... }:
         let cfg = config.programs.ai-mirror;
         in {
           options.programs.ai-mirror = {
+            browser.enable = lib.mkEnableOption "the ai-mirror reader for a dedicated Chromium profile";
             enable = lib.mkEnableOption "ai-mirror agent desktop control";
             killSwitch = lib.mkOption {
               type = lib.types.str;
@@ -119,6 +165,10 @@
                 o.bind("${cfg.killSwitch}", "ai-mirror: stop agent control", "${ai-mirror}/bin/ai-mirror control off")
               '';
             }
+            (lib.mkIf cfg.browser.enable {
+              home.packages = [ browser-launcher ];
+              xdg.configFile."ai-mirror/browser-enabled".text = "1\n";
+            })
             (lib.mkIf cfg.a11y.enable {
               home.sessionVariables = {
                 QT_LINUX_ACCESSIBILITY_ALWAYS_ON = "1";
@@ -134,6 +184,7 @@
         };
 
       checks.${system} = {
+        browser-reader = browser-reader-test;
         unittest = pkgs.runCommand "ai-mirror-unittest" { nativeBuildInputs = [ python ]; } ''
           cp -r ${./.} src && chmod -R u+w src && cd src
           patchShebangs bin

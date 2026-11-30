@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "ai-mirror browser reader",
+  "version": "1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArHCIAS7e/VUz3DoRf2+gnBpLwYI7c5rA0pVonzuiMnrqoa8XBAPspHY+caldFAsjRmuiqZ3NIGhI+2SNWQCuYz60qgYTYJcY0HI4V/jXR2akLzPU+LmcuRPXwEa4BXfUDviqo3zxYnLBHHVV/wrZ2luF87+dec3VsitcDGPlrT51TbC3CLO2IhCD+6+eLja2N+CIxY3GyOHGkOBFVCqZNH1aFHdrK2x+tkhtxIGF18y+s+ljj3SU5xbVcLLEzh7/3SVv8iVnGTsS6+rTzkVuAr4LZTawgjYlydenZ4alPlHS3qfIJqei+hbN+sMRHz27SfRWC8A/Xvo2VlCVCwq2iwIDAQAB",
+  "permissions": [
+    "activeTab",
+    "nativeMessaging",
+    "scripting",
+    "webNavigation"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_title": "Arm this tab for ai-mirror"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+Y"
+      }
+    }
+  }
+}

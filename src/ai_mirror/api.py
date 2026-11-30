@@ -324,6 +324,13 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, can_observe=Non
         from . import a11y
         gen = control.read_state().get('generation')
         return {**a11y.find(args.get('name'), args.get('role'), args.get('app'), args.get('limit', 20)), 'generation': gen}
+    if op == 'browser_read':
+        from . import browser
+        if by != 'agent':
+            raise MirrorError('not_owner', 'the browser reader is available only through MCP')
+        result = browser.read(_generation(args), can_observe)
+        control.watch()
+        return result
     if op == 'terminal_read':
         from . import herdr
         return herdr.read(args.get('window'), _generation(args), args.get('pane'), mcp=by == 'agent')

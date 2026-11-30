@@ -52,3 +52,21 @@ Disable the optional integration and remove its dedicated fixture profile enroll
 ## References
 
 [Chromium activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) · [Native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
+
+## Deviations
+
+The isolated Chromium 153 proof bound the native helper's Unix peer to the
+trusted launcher's PID, process birth and dedicated user-data directory.
+Chromium flattened its process title, so the launcher records the exact
+enrollment rather than reparsing process arguments. A single focused normal
+Chromium window matched one active Hyprland client for that process. The
+fixture refused a second window and a second user-data root with the same
+extension ID. Navigation and tab switches changed or invalidated the selected
+document as expected.
+
+Chromium accepts virtual keyboard input as an extension action. A one-shot
+local `ai-mirror-browser arm` command now prepares that action only while
+desktop control is off. The native host consumes it only in the exact same
+off generation, before the human allows a grant. Temporarily losing Chrome
+focus to the consent overlay preserves the armed document. The read still
+requires the same focused Chromium window and active Hyprland client.

@@ -388,7 +388,8 @@ class McpTests(Base):
                                 input=data, text=True, capture_output=True, check=True)
         rows = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual(rows[0]['result']['protocolVersion'], '2025-11-25')
-        self.assertEqual({t['name'] for t in rows[1]['result']['tools']}, set(mcp.SPECS))
+        self.assertEqual({t['name'] for t in rows[1]['result']['tools']},
+                         {name for name, spec in mcp.SPECS.items() if mcp._discoverable(spec)})
         self.assertEqual(json.loads(rows[2]['result']['content'][0]['text'])['owner'], 'pending')
         self.assertEqual(control.read_state()['owner'], 'off')
         self.assertEqual(list(control.servers_dir().iterdir()), [])
