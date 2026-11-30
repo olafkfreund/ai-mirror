@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 103
 spec: spec/2026-11-27-103-requested-audio.md
 coders:
