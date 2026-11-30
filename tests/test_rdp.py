@@ -13,8 +13,9 @@ from test_invariants import Base, grant
 class ClipboardType(Base):
     def test_write_declares_text_plain(self):
         # Text starting "d: " was sniffed as application/x-coff and could not be pasted.
+        generation = grant()['generation']
         with patch.object(api.subprocess, 'run') as run:
-            api.run('clipboard', {'action': 'write', 'text': 'd: x'})
+            api.run('clipboard', {'action': 'write', 'text': 'd: x', 'generation': generation})
         self.assertEqual(run.call_args.args[0], ['wl-copy', '--type', 'text/plain;charset=utf-8'])
         self.assertEqual(run.call_args.kwargs['input'], b'd: x')
         self.assertIs(run.call_args.kwargs['stdout'], subprocess.DEVNULL)

@@ -2,6 +2,7 @@
 from pathlib import Path
 import io
 import json
+import os
 import socket
 from types import SimpleNamespace
 import sys
@@ -12,11 +13,13 @@ from ai_mirror import api, cli, events, mcp
 
 from test_invariants import Base
 
-ME = {'pid': 1, 'start': 2}
+ME = {'pid': os.getpid(), 'start': events.control.proc_start(os.getpid())}
 
 
 def state(owner='agent', held_by=ME, generation=1):
-    return {'owner': owner, 'held_by': held_by, 'generation': generation}
+    return {'owner': owner, 'held_by': held_by, 'generation': generation,
+            'instance': os.environ[events.host.SIG],
+            'idle_deadline': events.control.monotonic() + events.control.IDLE_LIMIT}
 
 
 class Pure(Base):

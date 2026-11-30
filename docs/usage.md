@@ -9,12 +9,14 @@
   desktop. Only you answer it: **A** allows once the dialog has been up for a second; any
   key before that denies, so typing when it appears refuses it. **Escape**, Enter or Deny
   refuse at any time. A click on Allow counts only after the pointer has moved. An
-  unanswered request lapses after 30 seconds and the state goes back to `off`.
+  unanswered request lapses after 30 seconds and the state goes back to `off`. An active grant
+  or a pending request from another caller blocks a new request.
 - A confirmed grant records `enabled_by: "human-confirmed"` and `request_by` (who asked).
   An agent cannot answer its own request: `control confirm|deny` over MCP is `not_owner`, and
   no confirm tool exists.
-- **A grant expires.** It ends when the asking MCP server exits, when you stop it, and by
-  itself after ten minutes with no input (`not_owner`, "ask again").
+- **A grant expires.** It ends when the requesting MCP server exits, when its Hyprland
+  session is lost, when you stop it, or after ten minutes without an admitted write.
+  A detached watchdog expires it while the client is idle. Reads leave the deadline alone.
 - While an agent only *looks*, `watching` records when it last did and the bar shows a steady
   neutral mark: reading the screen is visible, even though it needs no grant.
 - While `owner` is `agent`, the cursor carries an "Agent" badge and every monitor shows a red
@@ -25,20 +27,21 @@
   reported it; on a shared account they are evidence, not proof.
 - Every change bumps `generation`. Screenshots and input carry the generation they were made
   under; input from an older generation is refused with `stale_generation`.
-- A grant records its holder (`held_by`: a server's pid and birth time, or `null` for a CLI
-  caller). An agent may end only its own grant, or one whose holder is no longer running;
-  otherwise `not_owner` names the holder. A server exiting ends only its own grant. The person at
-  the keyboard is never checked (#40).
-- Input, `window`, `launch`, `a11y_act` and clipboard writes need `owner: agent` (`not_owner` otherwise).
-  Observation (`status`, `screenshot`, `windows`, `a11y_tree`, `a11y_find`, clipboard read) always works.
+- A grant belongs to the requesting MCP server's PID and process start time, or to CLI
+  callers when the request came from the CLI or bar. A second MCP server and CLI commands
+  cannot borrow an MCP grant. Legacy grants need to be requested again. The person at the
+  keyboard can always stop control.
+- Input, `window`, `launch`, `a11y_act` and clipboard writes require the caller's active grant
+  and its generation. Observation (`status`, `screenshot`, `windows`, `a11y_tree`, `a11y_find`,
+  clipboard read) remains available while control is off.
 - Ownership is re-checked before every single low-level input event, so a stop lands mid-batch.
   A batch that stops that way reports how much of it was delivered first: `partial: 9 of 14 lines
   delivered (actions 1-2 of 3 completed), ...`, with `delivered`, `of`, `actions_completed` and
   `actions_total` beside the message. Only a plain `input was NOT sent`, with no counts, means
   nothing landed (#30).
 - **Stop** = `ai-mirror control off`, bound to Super+Shift+Escape and to clicking the bar indicator.
-  It writes the state and signals every running `ai-mirror mcp`, whose input helper then releases
-  all held keys and buttons and exits.
+  It publishes the revoked generation, then signals the CLI or MCP processes with live
+  helpers for that grant. Their helpers release held keys and buttons before exiting.
 - The state lives in the runtime dir: it is gone after logout, so control is never on at login.
 - Results carry third-party text (screen, window titles and classes, layer namespaces, a11y,
   clipboard, index plugin descriptions, launch class/title). The server's instructions tell agents it is data; that is guidance, not a
@@ -55,7 +58,7 @@
 | `input` | `frame` (image px) or `generation` (global px), `actions[1..16]`, `screenshot`, `wait_ms`, `confirm` (below) |
 | `window` | `action: focus\|close\|float\|center\|fullscreen\|workspace\|resize`, `address`, `generation`, `mode`, `workspace`, `w`, `h`, `enabled` (float: set, else toggle), `timeout` 0.1–30 (default 1.5). Checked against the compositor: `{changed, verified, before, after}`, or `no_such_window`, `not_confirmed` (may still land: `windows` before retrying), `unavailable`. resize/center need a floating window |
 | `launch` | `argv` — no shell; `generation`; `timeout` 0–30 (default 5). Returns `pid`, plus `window`/`class`/`title` for one new window, or `candidates` for several, or `note` if none appeared (never an error after the start: call `windows`, do not launch again) |
-| `clipboard` | `action: read\|write`, `text`, `generation` (required to write as an agent) |
+| `clipboard` | `action: read\|write`, `text`, `generation` (required to write) |
 | `a11y_tree` | `app`, `depth`, `max_nodes` |
 | `a11y_find` | `name` (substring), `role` (exact, e.g. `push button`, `entry`, `link`), `app`, `limit` |
 | `ocr` | `window` (address) or `region [x,y,w,h]`, `find` (under 4 letters only a whole line or word, else also substring and fuzzy; each match has `score`: 1.3 exact line, 1.2 word, 1.1 substring, below 1 a guess), `limit` 1–200 (default 50). Reads text with tesseract: `lines` of `{text, box [x,y,w,h], conf}` in global px, which `input` accepts with `generation`. For windows accessibility cannot see, such as an RDP session. Refused over password managers like a screenshot (`sensitive`), though that check cannot see inside an RDP session; `invalid` for a window on a hidden workspace; `unavailable` without tesseract or on timeout |
@@ -189,7 +192,7 @@ ai-mirror input --generation N '[{"type":"click","x":300,"y":200,"modifiers":["C
 ai-mirror input --generation N --confirm '{"layer":"NAMESPACE"}' '[…]'   # see Confirming an input
 ai-mirror window --generation N focus|close|float|center|fullscreen|workspace|resize 0x55d1… [--mode maximized] [--workspace 3] [--w 800 --h 600] [--enabled|--no-enabled] [--timeout S]
 ai-mirror launch --generation N [--timeout S] -- uwsm-app -- firefox https://example.com
-ai-mirror clipboard read | ai-mirror clipboard write "text"
+ai-mirror clipboard read | ai-mirror clipboard write --generation N "text"
 ai-mirror a11y-tree [--app firefox] [--depth 12] [--max-nodes 400]
 ai-mirror a11y-find --name Save [--role "push button"]
 ai-mirror ocr --window 0x55d1… --find Notepad
@@ -211,8 +214,9 @@ and `toolkit-accessibility`; ai-mirror also sets the AT-SPI `IsEnabled` flag on 
 
 ## Troubleshooting
 
-- `not_owner` — ask for control (`control agent`) and wait for the human to allow it; after ten
-  idle minutes a grant ends and has to be asked for again. `stale_generation` — control changed;
+- `not_owner` means this caller has no active grant. Check `status` for a pending answer or an
+  existing grant before requesting control. After expiry, ask again. `stale_generation` means
+  the generation changed;
   take a new screenshot. `wrong_target` — control is still yours, but the thing you aimed at is not
   the one that can be typed into: another window has focus, or a surface is up that is not part of
   the desktop as far as this grant is concerned, and may hold the keyboard (#31, #29). Observe and

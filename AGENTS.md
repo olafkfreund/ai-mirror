@@ -25,7 +25,7 @@ Full reference: `docs/usage.md`.
 | `src/ai_mirror/cli.py` | argparse → `api.run`, prints JSON; stops the helper on exit |
 | `src/ai_mirror/mcp.py` | Hand-rolled stdio JSON-RPC server: tool schemas + validation, frames (`observe`, `from_frame`), SIGUSR1 → `HELPER.abort()`, revokes agent grants on exit |
 | `src/ai_mirror/api.py` | Single dispatcher for CLI/MCP/bar; ownership gate for mutating ops; clipboard, launch |
-| `src/ai_mirror/control.py` | State file, `set_owner` (asks), `confirm_request`/`deny_request` (answer), `audit`, `watch`, `require_agent`, MCP server registry + `signal_servers`, `Helper` (ai-mirror-input process), `run_batch`, `screenshot` (grim) |
+| `src/ai_mirror/control.py` | State file, `set_owner` (asks), `confirm_request`/`deny_request` (answer), `audit`, `watch`, `require_agent`, server identity, grant watchdog and scoped helper signaling, `Helper` (ai-mirror-input process), `run_batch`, `screenshot` (grim) |
 | `src/ai_mirror/host.py` | `hyprctl`: monitors, `layout_box`, windows, `window_dispatch` (validated Lua) |
 | `src/ai_mirror/input.py` | Actions → helper lines `M x y` / `B code 0\|1` / `S dx dy` / `K code 0\|1` / `P code…` (a tap in one flush, #89) / `T utf8`; evdev key table |
 | `src/ai_mirror/wait.py` | Polls Hyprland state until one named prerequisite holds or a deadline passes. No events: a prerequisite that already holds never transitions |
@@ -59,11 +59,14 @@ Full reference: `docs/usage.md`.
   CLI. **`ssh host ai-mirror mcp` is such a shell**, so every remote configuration is in the
   weaker case, not the stronger one. Do not add machinery claiming more, and do not describe
   the dialog as a boundary for remote use.
-- **Generation + owner gate all mutating operations.** `set_owner` bumps generation on every change.
-- **`run_batch` re-reads the state before every helper line** and sends `C` (release all) on
-  *every* failure path — state change, helper error, non-`OK` ack.
-- **Kill switch = state write + SIGUSR1** to pid-verified servers in `ai-mirror/mcp.d/`. Only the
-  process that owns a virtual keyboard can release it, so the signal closes the helper's stdin.
+- **Owner, holder, generation and compositor instance gate every mutation.** The holder is
+  the requesting MCP server's PID and birth time or the explicit CLI owner. Only admitted
+  writes refresh the monotonic inactivity deadline. The watchdog enforces expiry without traffic.
+- **`run_batch` rechecks after target lookup and before every helper line.** It sends `C` to
+  release held input on failure when the helper is still live.
+- **Revocation publishes the new generation before signaling.** SIGUSR1 goes only to the
+  PID-verified CLI and MCP processes with live helpers for the revoked grant. Accessibility
+  restoration and audit follow release.
 - **No free-form string reaches `hyprctl dispatch`.** Addresses, workspaces, ints and enums are
   validated in `host.window_dispatch`. `launch` uses argv without a shell.
 - **Nothing inherits the MCP stdout** (the JSON-RPC channel): child processes get `DEVNULL`
@@ -121,8 +124,8 @@ does not pay for it again. Re-measure anything marked *(machine-specific)*.
 then `control agent` bumps it, so a generation cached across a handover is stale
 and every action silently fails.
 
-**CLI, not just MCP.** `ai-mirror input --generation N '<json-array>'` does
-everything the MCP tool does. A script driving the desktop end-to-end beats an
+**CLI input.** Request and confirm a CLI grant before running
+`ai-mirror input --generation N '<json-array>'`. A script driving the desktop end-to-end beats an
 agent doing it turn by turn: each MCP round trip is dead air in a recording and
 a visible stutter on screen.
 

@@ -163,7 +163,7 @@ def _frame_content(result, image, comparison=None):
 def _comparison_grant(generation):
     global COMPARISON
     state = control.read_state()
-    if not events.held(state) or control.now() - state.get('last_input', 0) > control.IDLE_LIMIT:
+    if not events.held(state):
         COMPARISON = None
         raise MirrorError('not_owner', "comparison needs this server's active agent grant")
     if state.get('generation') != generation:
@@ -343,16 +343,16 @@ def release(*_):
 
 
 def main():
+    signal.signal(signal.SIGUSR1, release)
     control.register_server()
     try:
-        # On this thread, before the reader exists: a server started after a Hyprland
-        # restart inherits a stale signature, and the reader never resolves it (#95).
-        host.resolve()
-    except Exception:
-        pass  # no Hyprland: the tools report it, as before
-    events.start()
-    signal.signal(signal.SIGUSR1, release)
-    try:
+        try:
+            # On this thread, before the reader exists: a server started after
+            # a restart inherits a stale signature and the reader never resolves it.
+            host.resolve()
+        except Exception:
+            pass  # no Hyprland: the tools report it, as before
+        events.start()
         for line in sys.stdin:
             response = handle(line)
             if response is not None:
@@ -360,13 +360,13 @@ def main():
     finally:
         global COMPARISON
         COMPARISON = None
-        from . import a11y  # local, like api.py: keeps gi off the import path
-        mine = control.SERVER  # before unregister_server clears it
-        control.unregister_server()
-        control.HELPER.stop()
-        a11y.release_bus()
-        # Our grant, and our unanswered request, end with us -- and only ours.
-        # This used to end any agent's grant, because nothing recorded whose it
-        # was, so another agent's session lost its desktop when we exited (#40).
-        control.release_if_held(mine)
+        from . import a11y
+        mine = control.SERVER
+        try:
+            control.HELPER.abort()
+            control.release_if_held(mine)
+        finally:
+            control.unregister_server()
+            control.HELPER.stop()
+            a11y.release_bus()
     return 0

@@ -11,7 +11,7 @@ import subprocess
 
 from . import guard
 from . import privacy
-from .control import MirrorError
+from .control import MirrorError, locked
 
 STATES = ('enabled', 'focused', 'focusable', 'editable', 'checked', 'selected',
           'expanded', 'collapsed', 'pressed', 'sensitive', 'multi-line')
@@ -96,9 +96,10 @@ def ensure_enabled() -> None:
     global _enabled
     if _enabled:
         return
-    before = enable_bus()
-    _enabled = True
-    _restore.update({prop: was for prop, was in before.items() if was is False})
+    with locked('a11y'):
+        before = enable_bus()
+        _enabled = True
+        _restore.update({prop: was for prop, was in before.items() if was is False})
 
 
 def release_bus() -> None:
@@ -108,14 +109,17 @@ def release_bus() -> None:
     own tenure and `control off` is what ends that.
     """
     from .control import read_state
-    if not _restore or read_state().get('owner') == 'agent':
+    if not _restore:
         return
-    for prop in list(_restore):
-        try:
-            set_bus_property(prop, False)
-        except MirrorError:
-            pass
-        _restore.pop(prop, None)
+    with locked('a11y'):
+        if read_state().get('owner') == 'agent':
+            return
+        for prop in list(_restore):
+            try:
+                set_bus_property(prop, False)
+            except MirrorError:
+                pass
+            _restore.pop(prop, None)
 
 
 def _call(fn, default=None):
@@ -395,8 +399,14 @@ def _states(acc, node_id: str, Atspi) -> list:
 
 
 def act(node_id: str, action: str, text: str | None = None, expect: dict | None = None,
-        timeout: float | None = None, value=None) -> dict:
+        timeout: float | None = None, value=None, *, recheck=None) -> dict:
     from . import wait
+
+    def write(seam, call):
+        if recheck is not None:
+            recheck()
+        return _write(seam, call)
+
     # Before any write: a bad timeout found afterwards reports an error for an
     # action that already landed, and the retry does it twice.
     timeout = wait._timeout(timeout, default=1.0)
@@ -411,12 +421,12 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
     states_before = _states(acc, node_id, Atspi)
     try:
         if action == 'set_value':
-            return _set_value(acc, node_id, role, states_before, value, Atspi, timeout)
+            return _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write)
         if action == 'select':
-            return _select(node_id, Atspi, timeout)
+            return _select(node_id, Atspi, timeout, write)
         if action == 'focus':
             comp = acc.get_component_iface()
-            if comp is None or not _write('grab_focus', comp.grab_focus):
+            if comp is None or not write('grab_focus', comp.grab_focus):
                 raise MirrorError('unsupported', 'element cannot take focus')
         elif action == 'set_text':
             if not isinstance(text, str):
@@ -431,7 +441,7 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
                                   'cannot be set directly (Chromium reports the editable state '
                                   'without the interface). Use a11y_act focus on it, then send '
                                   'keystrokes with input.')
-            if not _write('set_text', lambda: editable.set_text_contents(text)):
+            if not write('set_text', lambda: editable.set_text_contents(text)):
                 raise MirrorError('unavailable', 'the application refused the text')
         else:
             iface = acc.get_action_iface()
@@ -440,7 +450,7 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
             index = next((names.index(w) for w in wanted if w in names), None)
             if index is None:
                 raise MirrorError('unsupported', f'element actions are {names}')
-            if not _write('do_action', lambda: iface.do_action(index)):
+            if not write('do_action', lambda: iface.do_action(index)):
                 raise MirrorError('unavailable', f'the application refused {names[index]}')
     except (MirrorError, guard.Blocked):
         raise
@@ -499,7 +509,7 @@ def _num(x):
     return x if _finite(x) else None
 
 
-def _set_value(acc, node_id, role, states_before, value, Atspi, timeout) -> dict:
+def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write) -> dict:
     """#70: write through the Value interface, then read the number back."""
     from . import wait
     iface = acc.get_value_iface()
@@ -517,7 +527,7 @@ def _set_value(acc, node_id, role, states_before, value, Atspi, timeout) -> dict
     if _finite(before) and abs(before - value) <= eps:
         return {**out, 'changed': False, 'states_after': states_before,
                 'value_after': _num(before), 'waited_ms': 0}
-    if not _write('set_current_value', lambda: iface.set_current_value(float(value))):
+    if not write('set_current_value', lambda: iface.set_current_value(float(value))):
         raise MirrorError('unavailable', 'the application refused the value')
     seen = states_after = None
 
@@ -548,7 +558,7 @@ def _set_value(acc, node_id, role, states_before, value, Atspi, timeout) -> dict
             'waited_ms': result['waited_ms']}
 
 
-def _select(node_id, Atspi, timeout) -> dict:
+def _select(node_id, Atspi, timeout, write) -> dict:
     """#70: select the item through its container's Selection interface."""
     from . import wait
     parts = node_id.split('.')
@@ -568,7 +578,7 @@ def _select(node_id, Atspi, timeout) -> dict:
            'states_before': states_before, 'selected': chosen, 'selected_via': k}
     if 'selected' in states_before or _call(lambda: sel.is_child_selected(index)):
         return {**out, 'changed': False, 'states_after': states_before, 'waited_ms': 0}
-    if not _write('select_child', lambda: sel.select_child(index)):
+    if not write('select_child', lambda: sel.select_child(index)):
         raise MirrorError('unavailable', 'the application refused the selection')
     states_after = None
 

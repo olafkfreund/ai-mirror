@@ -43,6 +43,14 @@ Source line references are from reviewed upstream `e012995`.
 
 ## Tests
 
+The scoped signal registry covers helpers created by both stdio MCP and
+one-shot CLI input. A caller in another compositor session cannot use a
+live grant from this session. Reading status from a stale environment
+leaves that live grant in place. The watchdog revokes when the recorded
+compositor actually exits. The real-process fixture checks helper release
+without exposing a display or an accessibility bus. Compositor acceptance
+still depends on #117.
+
 Run the Python suite, node --test tests/test_confirm_keys.mjs, and nix flake check. Run #117 in its isolated compositor before release. Test interleavings with controlled barriers and fake time. Check that a held key is released on idle and human stop and that input stops even if cleanup blocks.
 
 ## Rollback

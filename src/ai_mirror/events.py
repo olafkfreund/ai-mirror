@@ -51,9 +51,7 @@ def redact(name: str, data: str, classes: dict) -> str:
 
 
 def held(state: dict) -> bool:
-    # SERVER None is not a holder: a CLI grant also has held_by None.
-    return (control.SERVER is not None and state.get('owner') == 'agent'
-            and state.get('held_by') == control.SERVER)
+    return control.holds_grant(state, mcp=True)
 
 
 class Recorder:
