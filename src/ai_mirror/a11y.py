@@ -399,7 +399,7 @@ def _states(acc, node_id: str, Atspi) -> list:
 
 
 def act(node_id: str, action: str, text: str | None = None, expect: dict | None = None,
-        timeout: float | None = None, value=None, *, recheck=None) -> dict:
+        timeout: float | None = None, value=None, *, recheck=None, can_observe=None) -> dict:
     from . import wait
 
     def write(seam, call):
@@ -417,13 +417,17 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
         for key, getter in (('role', acc.get_role_name), ('name', acc.get_name)):
             if key in expect and (_call(getter, '') or '')[:120] != expect[key]:
                 raise MirrorError('stale_node', f'{key} changed; read the tree again')
-    role = _call(acc.get_role_name, '')
-    states_before = _states(acc, node_id, Atspi)
+    def observe():
+        return can_observe is None or can_observe()
+
+    tracing = observe()
+    role = _call(acc.get_role_name, '') if tracing else ''
+    states_before = _states(acc, node_id, Atspi) if tracing else []
     try:
         if action == 'set_value':
-            return _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write)
+            return _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, observe)
         if action == 'select':
-            return _select(node_id, Atspi, timeout, write)
+            return _select(node_id, Atspi, timeout, write, observe)
         if action == 'focus':
             comp = acc.get_component_iface()
             if comp is None or not write('grab_focus', comp.grab_focus):
@@ -456,16 +460,20 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
         raise
     except Exception as exc:  # GLib.Error
         raise MirrorError('unavailable', str(exc)[:300]) from None
-    return _read_back(node_id, action, text, role, states_before, Atspi, timeout)
+    return _read_back(node_id, action, text, role, states_before, Atspi, timeout, observe)
 
 
-def _read_back(node_id, action, text, role, states_before, Atspi, timeout) -> dict:
+def _read_back(node_id, action, text, role, states_before, Atspi, timeout, observe) -> dict:
     """Look again after the write. Reads only: a probe must never call _write."""
     from . import wait
+    if not observe():
+        return {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
     after = got = states_after = None
 
     def probe(budget):
         nonlocal after, got, states_after
+        if not observe():
+            return True
         try:
             node, _ = resolve(node_id)
         except MirrorError as exc:
@@ -483,6 +491,8 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout) -> di
         return True
 
     result = wait.poll(probe, timeout)
+    if not observe():
+        return {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
     if result['result'] == 'unavailable':
         # The write already landed; only the look afterwards failed.
         raise MirrorError('unavailable', f"the {action} was delivered, but reading it back failed "
@@ -494,7 +504,7 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout) -> di
                        {'text': None, 'length': None, 'reason': 'node gone or text unreadable'})
         else:
             details = {'states_after': states_after}
-        raise MirrorError('not_confirmed', f'{action} was written but could not be read back', details)
+        raise MirrorError('not_confirmed', f'{action} was written but could not be read back', details | {'delivered': True})
     out = {'ok': True, 'node': node_id, 'action': action,
            'verified': True if action in ('set_text', 'focus') else None,
            'states_before': states_before, 'states_after': states_after,
@@ -509,7 +519,7 @@ def _num(x):
     return x if _finite(x) else None
 
 
-def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write) -> dict:
+def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, observe) -> dict:
     """#70: write through the Value interface, then read the number back."""
     from . import wait
     iface = acc.get_value_iface()
@@ -529,10 +539,14 @@ def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write) 
                 'value_after': _num(before), 'waited_ms': 0}
     if not write('set_current_value', lambda: iface.set_current_value(float(value))):
         raise MirrorError('unavailable', 'the application refused the value')
+    if not observe():
+        return {'ok': True, 'node': node_id, 'action': 'set_value', 'delivered': True}
     seen = states_after = None
 
     def probe(budget):
         nonlocal seen, states_after
+        if not observe():
+            return True
         try:
             node, _ = resolve(node_id)
         except MirrorError as exc:
@@ -547,18 +561,20 @@ def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write) 
         return _finite(seen) and abs(seen - value) <= tol
 
     result = wait.poll(probe, timeout)
+    if not observe():
+        return {'ok': True, 'node': node_id, 'action': 'set_value', 'delivered': True}
     if result['result'] == 'unavailable':
         raise MirrorError('unavailable', f"the set_value was delivered, but reading it back failed "
                                          f"({result['reason']}); do not repeat it -- observe first",
                           {'delivered': True})
     if result['result'] == 'not_confirmed':
         raise MirrorError('not_confirmed', 'set_value was written but could not be read back',
-                          {'value': _num(seen), 'wanted': value})
+                          {'value': _num(seen), 'wanted': value, 'delivered': True})
     return {**out, 'changed': True, 'states_after': states_after, 'value_after': _num(seen),
             'waited_ms': result['waited_ms']}
 
 
-def _select(node_id, Atspi, timeout, write) -> dict:
+def _select(node_id, Atspi, timeout, write, observe) -> dict:
     """#70: select the item through its container's Selection interface."""
     from . import wait
     parts = node_id.split('.')
@@ -572,7 +588,7 @@ def _select(node_id, Atspi, timeout, write) -> dict:
     index, target_id = int(parts[-k]), '.'.join(parts[:len(parts) - k + 1])
     target, _ = resolve(target_id)
     role = _call(target.get_role_name, '')
-    chosen = {'role': role, 'name': (_call(target.get_name, '') or '')[:120]}
+    chosen = {'role': role, 'name': (_call(target.get_name, '') or '')[:120]} if observe() else {}
     states_before = _states(target, target_id, Atspi)
     out = {'ok': True, 'node': node_id, 'action': 'select', 'verified': True,
            'states_before': states_before, 'selected': chosen, 'selected_via': k}
@@ -580,10 +596,14 @@ def _select(node_id, Atspi, timeout, write) -> dict:
         return {**out, 'changed': False, 'states_after': states_before, 'waited_ms': 0}
     if not write('select_child', lambda: sel.select_child(index)):
         raise MirrorError('unavailable', 'the application refused the selection')
+    if not observe():
+        return {'ok': True, 'node': node_id, 'action': 'select', 'delivered': True}
     states_after = None
 
     def probe(budget):
         nonlocal states_after
+        if not observe():
+            return True
         states_after = None
         try:
             node, _ = resolve(target_id)
@@ -599,11 +619,13 @@ def _select(node_id, Atspi, timeout, write) -> dict:
         return 'selected' in states_after or bool(live and _call(lambda: live.is_child_selected(index)))
 
     result = wait.poll(probe, timeout)
+    if not observe():
+        return {'ok': True, 'node': node_id, 'action': 'select', 'delivered': True}
     if result['result'] == 'unavailable':
         raise MirrorError('unavailable', f"the select was delivered, but reading it back failed "
                                          f"({result['reason']}); do not repeat it -- observe first",
                           {'delivered': True})
     if result['result'] == 'not_confirmed':
         raise MirrorError('not_confirmed', 'select was written but could not be read back',
-                          {'states_after': states_after})
+                          {'states_after': states_after, 'delivered': True})
     return {**out, 'changed': True, 'states_after': states_after, 'waited_ms': result['waited_ms']}

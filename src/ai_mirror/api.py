@@ -29,7 +29,20 @@ def _rdp_client(cls) -> bool:
     return 'freerdp' in cls or cls == 'org.remmina.remmina'
 
 
-def _window(args: dict, *, cancel=None) -> dict:
+def _readback_allowed(can_observe) -> bool:
+    return can_observe is None or can_observe()
+
+
+def status_summary(state: dict, mode: str) -> dict:
+    summary = {'owner': state.get('owner', 'off'), 'generation': state.get('generation', 0),
+               'observation_mode': mode}
+    if summary['owner'] == 'pending' and isinstance(state.get('request'), dict):
+        request = state['request']
+        summary['request'] = {key: request[key] for key in ('id', 'by', 'since', 'expires') if key in request}
+    return summary
+
+
+def _window(args: dict, *, cancel=None, can_observe=None) -> dict:
     """Read, act, confirm (#53): the dispatch returning says nothing happened."""
     from . import wait
     action, address, enabled = args.get('action'), args.get('address'), args.get('enabled')
@@ -82,24 +95,30 @@ def _window(args: dict, *, cancel=None) -> dict:
 
     recheck()
     host.ctl('dispatch', dispatcher, before_retry=recheck)
+    if not _readback_allowed(can_observe):
+        return {**ok, 'delivered': True}
 
     after = None
 
     def check(budget):
         nonlocal after
+        if not _readback_allowed(can_observe):
+            return True
         after = row_of(budget)
         return done[action](after)
 
     result = wait.poll(check, timeout, cancel=cancel)
+    if not _readback_allowed(can_observe):
+        return {**ok, 'delivered': True}
     if result['result'] == 'unavailable':
-        raise MirrorError('unavailable', result['reason'], details={'before': before})
+        raise MirrorError('unavailable', result['reason'], details={'before': before, 'delivered': True})
     if result['result'] == 'cancelled':
         raise MirrorError('cancelled', 'Confirmation cancelled after dispatch; observe before retrying',
                           details={'before': before, 'after': after})
     if result['result'] == 'not_confirmed':
         raise MirrorError('not_confirmed', f'did not reach the requested state within {timeout:g}s; '
                                            'it may still land -- call windows before retrying',
-                          details={'before': before, 'after': after, 'waited_ms': result['waited_ms']})
+                          details={'before': before, 'after': after, 'waited_ms': result['waited_ms'], 'delivered': True})
     center = action == 'center'
     # Confirmed after a dispatch that 'holds' did not skip: the state changed by
     # definition. Comparing whole rows would hang it on focusHistoryID and titles.
@@ -320,15 +339,25 @@ def _generation(args) -> int:
     return generation
 
 
-def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None) -> dict:
+def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, can_observe=None) -> dict:
     args = args or {}
     if cancel:
         cancel.check()
-    if by == 'agent' and op in OBSERVING:
+    if by == 'agent' and op in OBSERVING and not (op == 'clipboard' and args.get('action') == 'write'):
         control.watch()
+    if op == 'observation':
+        if by != 'human':
+            raise MirrorError('not_owner', 'only the person at the keyboard can manage observation policy')
+        if 'mode' in args:
+            return control.set_observation_policy(args['mode'])
+        return control.read_observation_policy()
     if op == 'doctor':
         return doctor()
     if op == 'status':
+        state = control.read_state()
+        observation_mode = control.read_observation_policy()['mode']
+        if not _readback_allowed(can_observe):
+            return status_summary(state, observation_mode)
         monitors = host.monitors()
         state = control.read_state()
         # `audit` names the verb rather than embedding the trail. A reader
@@ -486,7 +515,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None) ->
                                              'it with key ["CTRL","V"]; use key for Enter, Tab and shortcuts.')
             lines, owners = encode(actions, with_owners=True)
             pointer_frame = {'frame': args['_frame']} if '_frame' in args else {}
-            if confirm is None:
+            if confirm is None or not _readback_allowed(can_observe):
                 return control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
             _, timeout, before, finish = confirm
             try:
@@ -495,14 +524,15 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None) ->
             except Exception as exc:  # noqa: BLE001 - still send; finish reports it
                 b0 = exc
             out = control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
-            return {**out, 'confirm': finish(b0)}
+            return {**out, 'confirm': finish(b0)} if _readback_allowed(can_observe) else out
         if op == 'window':
-            return _window(args, cancel=cancel)
+            return _window(args, cancel=cancel, can_observe=can_observe)
         if op == 'launch':
             return _launch(args, by, generation, cancel=cancel)
         if op == 'a11y_act':
             from . import a11y
             return a11y.act(args.get('node'), args.get('action'), args.get('text'), args.get('expect'),
                          args.get('timeout'), args.get('value'),
-                         recheck=lambda: control.require_agent(generation, refresh=True))
+                         recheck=lambda: control.require_agent(generation, refresh=True),
+                         can_observe=can_observe)
     raise ValueError(f'Unknown operation: {op}')

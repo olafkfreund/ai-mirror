@@ -93,6 +93,48 @@ def locked(name: str):
             held.discard(name)
 
 
+OBSERVATION_ACTIVE_MODES = ('normal', 'grant-only')
+OBSERVATION_MODES = (*OBSERVATION_ACTIVE_MODES, 'paused')
+
+
+def read_observation_policy() -> dict:
+    """The local preference is independent of the grant and defaults to normal on upgrade."""
+    try:
+        stored = json.loads((root() / 'observation.json').read_text())
+    except FileNotFoundError:
+        return {'mode': 'normal', 'revision': 0, 'resume_mode': 'normal'}
+    except (OSError, ValueError):
+        stored = {}
+    if isinstance(stored, dict):
+        mode, revision, resume = (stored.get(key) for key in ('mode', 'revision', 'resume_mode'))
+        if (mode in OBSERVATION_MODES and type(revision) is int and revision > 0
+                and resume in OBSERVATION_ACTIVE_MODES and (mode == 'paused' or mode == resume)):
+            return {'mode': mode, 'revision': revision, 'resume_mode': resume}
+    return {'mode': 'paused', 'revision': None, 'resume_mode': None}
+
+
+def set_observation_policy(mode: str) -> dict:
+    if mode not in (*OBSERVATION_MODES, 'resume'):
+        raise ValueError('observation mode must be normal, grant-only, paused, or resume')
+    with locked('control'):
+        previous = read_observation_policy()
+        resume = previous['resume_mode']
+        if mode == 'resume':
+            if resume is None:
+                raise MirrorError('invalid', 'the prior observation mode is unreadable; choose normal or grant-only')
+            mode = resume
+        if mode == 'paused' and resume is None:
+            raise MirrorError('invalid', 'observations are paused; choose normal or grant-only to repair the policy')
+        revision = previous['revision']
+        if revision is None:
+            # Repair must not reuse a revision from an observation in flight.
+            revision = time.monotonic_ns()
+        policy = {'mode': mode, 'revision': revision + 1,
+                  'resume_mode': resume if mode == 'paused' else mode}
+        atomic_write_json(root() / 'observation.json', policy)
+    return policy
+
+
 def proc_start(pid: int) -> str | None:
     """Process birth time; guards pid files against pid reuse."""
     try:

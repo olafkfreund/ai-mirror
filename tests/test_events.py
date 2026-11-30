@@ -255,7 +255,7 @@ class Caused(Base):
         if recording:
             rec.clear(1)
 
-        def run(name, args, by):
+        def run(name, args, by, **kwargs):
             rec.add('workspacev2', '2,2')
             return {'ok': True}
         with patch.object(mcp.events, 'RECORDER', rec), patch.object(mcp.api, 'run', run):

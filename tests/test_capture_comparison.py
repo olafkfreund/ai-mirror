@@ -35,6 +35,7 @@ class Comparison(Base):
         self.rows = [win('0xa')]
         self.png = png()
         for obj, name, value in ((control, 'SERVER', ME), (control, 'read_state', lambda: self.state),
+                                 (control, '_load', lambda: self.state),
                                  (host, 'windows', lambda: self.rows),
                                  (host, 'monitors', lambda: [{'id': 1, 'name': 'DP-1'}]),
                                  (host, 'visible_workspaces', lambda: {'1'}),

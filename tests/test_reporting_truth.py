@@ -743,7 +743,7 @@ class SetValue(Base):
         with self.assertRaises(MirrorError) as c:
             self._set(5, read=[4.0])
         self.assertEqual(c.exception.code, 'not_confirmed')
-        self.assertEqual(c.exception.details, {'value': 4.0, 'wanted': 5})
+        self.assertEqual(c.exception.details, {'value': 4.0, 'wanted': 5, 'delivered': True})
 
     def test_float32_rounding_is_within_tolerance(self):
         out, _ = self._set(0.7, read=[0.6999999880], step=0.0)
