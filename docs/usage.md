@@ -30,7 +30,7 @@
   otherwise `not_owner` names the holder. A server exiting ends only its own grant. The person at
   the keyboard is never checked (#40).
 - Input, `window`, `launch`, `a11y_act` and clipboard writes need `owner: agent` (`not_owner` otherwise).
-  Observation (`status`, `screenshot`, `windows`, `a11y_tree`, `a11y_find`, clipboard read) always works.
+  Desktop observation follows the separate policy below.
 - Ownership is re-checked before every single low-level input event, so a stop lands mid-batch.
   A batch that stops that way reports how much of it was delivered first: `partial: 9 of 14 lines
   delivered (actions 1-2 of 3 completed), ...`, with `delivered`, `of`, `actions_completed` and
@@ -44,11 +44,40 @@
   clipboard, index plugin descriptions, launch class/title). The server's instructions tell agents it is data; that is guidance, not a
   boundary.
 
+## Observation policy
+
+Run `ai-mirror observation` locally to check the mode. These settings are available
+to the person at the keyboard through the CLI.
+
+| Command | Effect |
+|---|---|
+| `ai-mirror observation normal` | Allow MCP observations subject to each tool's privacy rules. This is the upgrade default. |
+| `ai-mirror observation grant-only` | Allow observations only under the calling MCP server's active grant. |
+| `ai-mirror observation paused` | Pause MCP observations and remember the previous mode. |
+| `ai-mirror observation resume` | Restore the previous mode. |
+
+Right-click the bar indicator to pause or resume. The tooltip shows the current mode.
+Left-click and Super+Shift+Escape still stop input control.
+
+The policy covers screenshots, including comparison, file-only and attached captures,
+as well as clipboard reads, OCR, accessibility, terminal text, events, windows, shell state,
+index, wait predicates and desktop content embedded in action results and errors.
+A policy change during a read suppresses its result even if observation is later resumed.
+
+Under restriction, MCP can still discover tools, poll basic status, request control and stop.
+An action under an active grant can still return an acknowledgement or partial delivery count
+with an `observation_error`. Check the acknowledgement before repeating an action. A standalone
+read that cannot share results returns `observation_denied`.
+
+An invalid policy file is treated as paused. Select `normal` or `grant-only` explicitly to recover.
+The policy applies to the MCP interface. A caller with an independent shell on the same user
+account already has other ways to observe the desktop.
+
 ## MCP tools
 
 | Tool | Purpose |
 |---|---|
-| `status` | owner, generation, monitors `{name,x,y,w,h,scale,focused}` |
+| `status` | owner, generation, observation mode and pending request state. When observation is allowed, includes monitors `{name,x,y,w,h,scale,focused}` |
 | `control` | `mode: agent\|off` — `agent` asks the human; poll `status` until `owner` is `agent` or `off` |
 | `screenshot` | `output` (monitor name or `all`, default focused), `region [x,y,w,h]` global px, `max_size` 320–3840 (default 1280), `image`, `window` (address from `windows`: that window only, even on a hidden workspace; not with `output` or `region`). A window capture adds `window`, `visible`, `view_only` and `note` to the frame. `view_only` is true on a hidden workspace or under another window: `input` with that frame is refused (`invalid`), so switch to it and take a fresh screenshot. Do not work out global coordinates from a view-only frame's `region` and send them with `generation`: on a hidden workspace they point at whatever is on screen there. Layer surfaces (a menu, a notification) over a visible window do not make it view-only, and the image does not show them. Refused (`sensitive`) when that window is itself private, hidden or not; `invalid` for an unknown address |
 | `windows` | address, class, title, `at`, `size`, monitor, workspace, floating, fullscreen, pid |
@@ -182,6 +211,7 @@ Every command prints JSON; errors are `{"error":{"code","message"}}` with a nonz
 ```sh
 ai-mirror status
 ai-mirror control agent|off              # agent asks; off revokes
+ai-mirror observation [normal|grant-only|paused|resume]
 ai-mirror control confirm ID | deny [ID]  # answer the waiting request (what the dialog runs)
 ai-mirror screenshot [--output DP-1|all] [--region x,y,w,h] [--window ADDR] [--max-size N] [--out file.png]
 ai-mirror windows

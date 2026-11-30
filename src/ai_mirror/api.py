@@ -25,7 +25,20 @@ def _rdp_client(cls) -> bool:
     return 'freerdp' in cls or cls == 'org.remmina.remmina'
 
 
-def _window(args: dict, by: str = 'human') -> dict:
+def _readback_allowed(can_observe) -> bool:
+    return can_observe is None or can_observe()
+
+
+def status_summary(state: dict, mode: str) -> dict:
+    summary = {'owner': state.get('owner', 'off'), 'generation': state.get('generation', 0),
+               'observation_mode': mode}
+    if summary['owner'] == 'pending' and isinstance(state.get('request'), dict):
+        request = state['request']
+        summary['request'] = {key: request[key] for key in ('id', 'by', 'since', 'expires') if key in request}
+    return summary
+
+
+def _window(args: dict, by: str = 'human', can_observe=None) -> dict:
     """Read, act, confirm (#53): the dispatch returning says nothing happened."""
     from . import wait
     action, address, enabled = args.get('action'), args.get('address'), args.get('enabled')
@@ -72,21 +85,27 @@ def _window(args: dict, by: str = 'human') -> dict:
     if by == 'agent':  # the queries above may have found a restarted Hyprland and revoked the grant
         control.require_agent(_generation(args))
     host.ctl('dispatch', dispatcher)
+    if not _readback_allowed(can_observe):
+        return {**ok, 'delivered': True}
 
     after = None
 
     def check(budget):
         nonlocal after
+        if not _readback_allowed(can_observe):
+            return True
         after = row_of(budget)
         return done[action](after)
 
     result = wait.poll(check, timeout)
+    if not _readback_allowed(can_observe):
+        return {**ok, 'delivered': True}
     if result['result'] == 'unavailable':
-        raise MirrorError('unavailable', result['reason'], details={'before': before})
+        raise MirrorError('unavailable', result['reason'], details={'before': before, 'delivered': True})
     if result['result'] == 'not_confirmed':
         raise MirrorError('not_confirmed', f'did not reach the requested state within {timeout:g}s; '
                                            'it may still land -- call windows before retrying',
-                          details={'before': before, 'after': after, 'waited_ms': result['waited_ms']})
+                          details={'before': before, 'after': after, 'waited_ms': result['waited_ms'], 'delivered': True})
     center = action == 'center'
     # Confirmed after a dispatch that 'holds' did not skip: the state changed by
     # definition. Comparing whole rows would hang it on focusHistoryID and titles.
@@ -102,7 +121,7 @@ def _spawn(argv: list[str]) -> int:
                             stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True).pid
 
 
-def _launch(args: dict) -> dict:
+def _launch(args: dict, can_observe=None) -> dict:
     """Start a program and report the window it opened (#54).
 
     After the spawn this never raises: an error would invite a second launch.
@@ -112,16 +131,22 @@ def _launch(args: dict) -> dict:
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and '\0' not in a for a in argv):
         raise ValueError('argv must be a non-empty array of strings')
     timeout = wait._timeout(args.get('timeout'), default=5.0)
-    before = {r['address'] for r in host.windows()}  # raises before anything starts
+    before = {r['address'] for r in host.windows()} if _readback_allowed(can_observe) else None
     pid = _spawn(argv)
+    if before is None or not _readback_allowed(can_observe):
+        return {'ok': True, 'pid': pid, 'delivered': True}
     new: list[dict] = []
 
     def check(budget):
+        if not _readback_allowed(can_observe):
+            return True
         new[:] = [r for r in host.windows(budget) if r['address'] not in before]
         return bool(new)
 
     result = wait.poll(check, timeout)
     out = {'ok': True, 'pid': pid, 'waited_ms': result['waited_ms']}
+    if not _readback_allowed(can_observe):
+        return {'ok': True, 'pid': pid, 'delivered': True}
     # .get: windows() keeps only the fields Hyprland sent, and nothing here may raise.
     seen = [{'address': r['address'], 'class': r.get('class'), 'title': r.get('title')} for r in new]
     if result['result'] == 'confirmed':
@@ -185,20 +210,29 @@ def _generation(args) -> int:
     return generation
 
 
-def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
+def run(op: str, args: dict | None = None, by: str = 'human', *, can_observe=None) -> dict:
     args = args or {}
-    if by == 'agent' and op in OBSERVING:
+    if by == 'agent' and op in OBSERVING and not (op == 'clipboard' and args.get('action') == 'write'):
         control.watch()
+    if op == 'observation':
+        if by != 'human':
+            raise MirrorError('not_owner', 'only the person at the keyboard can manage observation policy')
+        if 'mode' in args:
+            return control.set_observation_policy(args['mode'])
+        return control.read_observation_policy()
     if op == 'doctor':
         return doctor()
     if op == 'status':
         state = control.read_state()
+        observation_mode = control.read_observation_policy()['mode']
+        if not _readback_allowed(can_observe):
+            return status_summary(state, observation_mode)
         # `audit` names the verb rather than embedding the trail. A reader
         # asking "what happened" tries status first, and a pointer is the
         # difference between discoverable and merely present; embedding a
         # slice would put the trail in every status call including the MCP
         # one, which is the CLI-only decision in through a side door.
-        return {**state, 'monitors': host.monitors(), 'audit': 'ai-mirror audit'}
+        return {**state, 'observation_mode': observation_mode, 'monitors': host.monitors(), 'audit': 'ai-mirror audit'}
     if op == 'audit':
         # NOT in OBSERVING: that marks the bar as watched for by='agent'
         # calls, and there is no agent path here -- `audit` is deliberately
@@ -344,7 +378,7 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
                                              'typed. Put the text on the clipboard (clipboard write) and paste '
                                              'it with key ["CTRL","V"]; use key for Enter, Tab and shortcuts.')
             lines, owners = encode(actions, with_owners=True)
-            if confirm is None:
+            if confirm is None or not _readback_allowed(can_observe):
                 return control.run_batch(lines, generation, window=window, owners=owners)
             _, timeout, before, finish = confirm
             try:
@@ -353,13 +387,13 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
             except Exception as exc:  # noqa: BLE001 - still send; finish reports it
                 b0 = exc
             out = control.run_batch(lines, generation, window=window, owners=owners)
-            return {**out, 'confirm': finish(b0)}
+            return {**out, 'confirm': finish(b0)} if _readback_allowed(can_observe) else out
         if op == 'window':
-            return _window(args, by)
+            return _window(args, by, can_observe)
         if op == 'launch':
-            return _launch(args)
+            return _launch(args, can_observe)
         if op == 'a11y_act':
             from . import a11y
             return a11y.act(args.get('node'), args.get('action'), args.get('text'), args.get('expect'),
-                         args.get('timeout'), args.get('value'))
+                         args.get('timeout'), args.get('value'), can_observe=can_observe)
     raise ValueError(f'Unknown operation: {op}')

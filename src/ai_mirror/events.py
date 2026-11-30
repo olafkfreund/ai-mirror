@@ -66,7 +66,10 @@ class Recorder:
         self.base = 0  # seq when this grant's recording started
         self.closed: set = set()  # layer namespaces seen closing this grant; not in the ring, so overflow cannot lose one
 
-    def add(self, name: str, data: str) -> None:
+    def add(self, name: str, data: str, policy=None) -> None:
+        current = control.read_observation_policy()
+        if current['mode'] == 'paused' or policy is not None and current != policy:
+            return
         with self.lock:
             self.seq += 1
             self.ring.append({'seq': self.seq, 'ms': int(time.time() * 1000),
@@ -113,6 +116,7 @@ def seed() -> dict:
 
 def feed(line: str, state: dict, recorder: 'Recorder | None' = None) -> None:
     rec = recorder or RECORDER
+    policy = control.read_observation_policy()
     if not held(state):
         if rec.generation is not None:
             rec.clear(None)
@@ -133,7 +137,7 @@ def feed(line: str, state: dict, recorder: 'Recorder | None' = None) -> None:
     elif name == 'closelayer':
         with rec.lock:
             rec.closed.add(data)
-    rec.add(name, redact(name, data, rec.classes))
+    rec.add(name, redact(name, data, rec.classes), policy)
 
 
 RECORDER = Recorder()

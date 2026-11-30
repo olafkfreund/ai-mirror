@@ -44,3 +44,7 @@ Run the Python suite, node --test tests/test_confirm_keys.mjs and nix flake chec
 ## Rollback
 
 Reset the local policy to normal if rolling back. Revert API/UI behavior together while keeping #120's authorization behavior.
+
+## Deviations
+
+Apply observation policy to event collection and action readback in `events.py` and `a11y.py` so a pause cannot expose data collected for the next MCP result. The bar uses its existing right-click interaction for pause or resume, leaving left-click stop available. Grant-only tests in the standalone feature worktree inject #120's holder predicate. The integrated branch uses the real predicate.

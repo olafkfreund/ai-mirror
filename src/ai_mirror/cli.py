@@ -64,6 +64,8 @@ def build_parser():
     commands = parser.add_subparsers(dest='op', required=True)
     for name in ('status', 'doctor', 'windows', 'shell_state', 'mcp'):
         commands.add_parser(name)
+    p = commands.add_parser('observation', help='show or change the local observation policy')
+    p.add_argument('mode', nargs='?', choices=[*control.OBSERVATION_MODES, 'resume'])
     p = commands.add_parser('control', help='agent: ask the human for control; off: revoke and release held keys; '
                                             'confirm/deny: answer the waiting request')
     p.add_argument('mode', choices=['agent', 'off', 'confirm', 'deny'])
