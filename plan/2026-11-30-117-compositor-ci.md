@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 117
 spec: spec/2026-11-30-117-compositor-ci.md
 coders:
