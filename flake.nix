@@ -68,6 +68,80 @@
         ${licenceFiles}
       '';
 
+      compositor-test = import ./tests/compositor/guest.nix { inherit pkgs ai-mirror plugin; };
+      compositor-check = pkgs.writeShellApplication {
+        name = "compositor-check";
+        inheritPath = false;
+        runtimeInputs = [ pkgs.coreutils ];
+        text = ''
+          for var in DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET HYPRLAND_INSTANCE_SIGNATURE \
+                     DBUS_SESSION_BUS_ADDRESS DBUS_SYSTEM_BUS_ADDRESS AT_SPI_BUS_ADDRESS; do
+            if [[ -v $var ]]; then
+              echo "compositor-check: inherited desktop credential $var" >&2
+              exit 1
+            fi
+          done
+          if [[ ! -c /dev/kvm || ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            echo "compositor-check: KVM is required. Enable hardware or nested virtualization and grant this user read/write access to /dev/kvm." >&2
+            exit 1
+          fi
+          mode=0
+          layout=
+          shell=
+          diagnostics=
+          while [[ $# != 0 ]]; do
+            case "$1" in
+              --check-isolation) mode=1; shift ;;
+              --preflight) mode=preflight; shift ;;
+              --layout)
+                [[ $# -gt 1 && -f $2 ]] || { echo "--layout needs a Lua file" >&2; exit 2; }
+                layout=$(realpath -- "$2")
+                shift 2 ;;
+              --shell)
+                [[ $# -gt 1 && $2 =~ ^[A-Za-z0-9_-]+\.qml$ ]] || { echo "--shell needs a packaged QML entry" >&2; exit 2; }
+                shell=$2
+                shift 2 ;;
+              --diagnostics)
+                [[ $# -gt 1 && -d $2 ]] || { echo "--diagnostics needs an existing directory" >&2; exit 2; }
+                diagnostics=$(realpath -- "$2")
+                shift 2 ;;
+              *)
+                echo "usage: compositor-check [--preflight|--check-isolation] [--layout FILE] [--shell ENTRY.qml] [--diagnostics DIR]" >&2
+                exit 2 ;;
+            esac
+          done
+          work=$(mktemp -d -p /tmp ai-mirror-vm.XXXXXX)
+          trap 'rm -r -- "$work"' EXIT
+          private_runtime() {
+            [[ -d $work && ! -L $work && $(stat -c '%a:%u' -- "$work") == "700:$EUID" ]]
+          }
+          private_runtime || { echo "fixture runtime is not private" >&2; exit 1; }
+          if [[ $mode == preflight ]]; then
+            chmod 0755 "$work"
+            if private_runtime; then
+              echo "preflight accepted an invalid runtime" >&2
+              exit 1
+            fi
+            echo "Isolation preflight passed without starting a VM."
+            exit 0
+          fi
+          cd "$work"
+          if [[ -n $layout ]]; then
+            cp -- "$layout" "$work/layout.lua"
+            chmod 0644 "$work/layout.lua"
+            layout="$work/layout.lua"
+          fi
+          result=0
+          env -i PATH="$PATH" HOME="$work" TMPDIR="$work" AI_MIRROR_ISOLATION_ONLY="$mode" \
+            AI_MIRROR_FIXTURE_LAYOUT="$layout" AI_MIRROR_FIXTURE_SHELL="$shell" \
+            ${lib.getExe compositor-test.driver} -o "$work" || result=$?
+          if [[ $result != 0 && -n $diagnostics && -f $work/failure.png ]]; then
+            cp -- "$work/failure.png" "$diagnostics/failure.png"
+          fi
+          exit "$result"
+        '';
+      };
+
       # No Inherits: measured on Hyprland 0.56, an inherited theme's shapes win over ours (#78).
       cursor = pkgs.runCommand "ai-mirror-cursor-${version}" { nativeBuildInputs = [ pkgs.xcursorgen ]; } ''
         t=$out/share/icons/ai-mirror-agent
@@ -90,7 +164,7 @@
       '';
     in
     {
-      packages.${system} = { inherit ai-mirror-input ai-mirror plugin cursor; default = ai-mirror; };
+      packages.${system} = { inherit ai-mirror-input ai-mirror plugin cursor compositor-check; default = ai-mirror; };
 
       homeManagerModules.default = { config, options, ... }:
         let cfg = config.programs.ai-mirror;

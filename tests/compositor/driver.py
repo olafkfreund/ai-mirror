@@ -1,0 +1,142 @@
+import json
+import os
+import shlex
+import time
+from contextlib import suppress
+from datetime import timedelta
+
+boot = timedelta(seconds=120)
+startup = timedelta(seconds=30)
+query = timedelta(seconds=8)
+runtime = "/run/ai-mirror-fixture"
+qml = "/etc/ai-mirror-fixture/qml"
+layout_override = os.environ.get("AI_MIRROR_FIXTURE_LAYOUT")
+shell_entry = os.environ.get("AI_MIRROR_FIXTURE_SHELL")
+isolation_only = os.environ.get("AI_MIRROR_ISOLATION_ONLY") == "1"
+session_deadline = time.monotonic()
+guest_env = (f"runuser -u fixture -- /run/current-system/sw/bin/env PATH=/run/current-system/sw/bin "
+             f"HOME={runtime}/home XDG_RUNTIME_DIR={runtime} "
+             f"XDG_CONFIG_HOME={runtime}/config XDG_DATA_HOME={runtime}/data "
+             f"XDG_CACHE_HOME={runtime}/cache WAYLAND_DISPLAY=wayland-1 "
+             f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/session-bus "
+             "QT_QPA_PLATFORM=wayland LIBGL_ALWAYS_SOFTWARE=1")
+
+hyprctl = f"{guest_env} hyprctl -i 0"
+
+
+def ready(command: str, explanation: str) -> None:
+    while time.monotonic() < session_deadline:
+        code, _ = fixture.execute(command, timeout=query)
+        if code == 0:
+            return
+        time.sleep(0.025)
+    raise AssertionError(f"Timed out waiting for {explanation}")
+
+
+def layer(namespace: str) -> str:
+    return f"{hyprctl} layers -j | jq -e 'any(..|objects; .namespace? == {json.dumps(namespace)})'"
+
+
+def target_logged(message: str) -> str:
+    return f"journalctl -u fixture-target -o cat --no-pager | grep -Fq {shlex.quote(message)}"
+
+
+def run_scenario(pixel_check: str) -> None:
+    global session_deadline
+    session_deadline = time.monotonic() + 60
+    confirm = layer("omarchy-ai-mirror-confirm")
+    takes_keyboard = ("journalctl -u fixture-target -o cat --no-pager "
+                      "| grep -F 'fixture focus ' | tail -1 | grep -Fq 'fixture focus false'")
+    fixture.succeed(
+        f"systemd-run --unit fixture-scenario {guest_env} python3 /etc/ai-mirror-fixture/scenario.py",
+        timeout=query,
+    )
+    ready(f"test -f {runtime}/deny-request && {confirm} && {takes_keyboard}",
+          "deny dialog with keyboard focus")
+    fixture.send_key("esc")
+    ready(f"test -f {runtime}/allow-request && {confirm} && {takes_keyboard}",
+          "allow dialog with keyboard focus")
+    # The real confirmation dialog refuses every key for the first second.
+    time.sleep(1.1)
+    fixture.send_key("a")
+    ready(f"test -f {runtime}/ready-for-batch", "confirmed control and text delivery")
+    ready(target_logged("fixture text fixture-text"), "text in the fixture")
+    ready(target_logged("fixture focus true"), "fixture focus")
+    red = "$1 >= 200 && $1 > 2 * $2 && $1 > 2 * $3"
+    ready(pixel_check + f" | awk 'NF == 3 && ({red}) {{ seen=1 }} END {{ exit !seen }}'",
+          "painted red control frame")
+    fixture.succeed(f"touch {runtime}/start-batch", timeout=query)
+    ready(target_logged("fixture F8 down"), "held key on the fixture")
+    fixture.send_key("meta_l-shift-esc")
+    ready(f"test -f {runtime}/scenario-passed", "partial batch and late-input refusal")
+    ready(target_logged("fixture F8 up"), "released key on the fixture")
+    ready(pixel_check + f" | awk 'NF == 3 && !({red}) {{ seen=1 }} END {{ exit !seen }}'",
+          "clear control frame")
+    print("Consent, input, physical revoke and held-key release verified.")
+
+
+fixture.start()
+fixture.wait_for_unit("multi-user.target", timeout=boot)
+try:
+    fixture.wait_until_succeeds("test -c /dev/dri/card0", timeout=startup)
+    fixture.succeed("dmesg | grep -F '[drm] Initialized virtio_gpu'")
+    fixture.succeed("test \"$(ls /sys/class/net)\" = lo", timeout=query)
+    if layout_override:
+        fixture.copy_from_host(layout_override, "/run/fixture-layout.lua")
+    fixture.succeed("systemctl start fixture-desktop", timeout=query)
+    fixture.wait_until_succeeds(f"test -S {runtime}/wayland-1 && test -S {runtime}/session-bus", timeout=startup)
+    fixture.succeed(f"test \"$(stat -c '%a:%u' {runtime})\" = \"700:$(id -u fixture)\"", timeout=query)
+    fixture.wait_until_succeeds(f"{hyprctl} version -j | jq -e 'type == \"object\"'", timeout=startup)
+    # Under emulation the IPC reply can time out while the output is still mapping.
+    # Read back the named monitor instead of asking the compositor to create it twice.
+    fixture.execute(f"{hyprctl} output create headless FIXTURE", timeout=query)
+    fixture.wait_until_succeeds(
+        f"{hyprctl} monitors -j | jq -e 'any(.[]; .name == \"FIXTURE\")'",
+        timeout=startup,
+    )
+    fixture.succeed(f"{guest_env} grim {runtime}/frame.png; test -s {runtime}/frame.png", timeout=query)
+    fixture.succeed("grep -F 'Renderer: llvmpipe' /run/ai-mirror-fixture/hypr/*/hyprland.log", timeout=query)
+    monitors = json.loads(fixture.succeed(f"{hyprctl} monitors -j", timeout=query))
+    print(monitors)
+    monitor = next(monitor for monitor in monitors if monitor["name"] == "FIXTURE")
+    coordinate = f"{monitor['x'] + 1},{monitor['y'] + int(monitor['height'] / monitor['scale']) - 2} 1x1"
+    pixel_check = (f"{guest_env} grim -t ppm -g {shlex.quote(coordinate)} - "
+                   "| tail -c 3 | od -An -tu1 | xargs")
+    instances = json.loads(fixture.succeed(f"{guest_env} hyprctl instances -j", timeout=query))
+    assert len(instances) == 1 and instances[0]["wl_socket"] == "wayland-1", instances
+    guest_env += f" HYPRLAND_INSTANCE_SIGNATURE={instances[0]['instance']}"
+    fixture.succeed(f"{guest_env} ai-mirror control off", timeout=query)
+    shell = f"{qml}/plugin/{shell_entry}" if shell_entry else f"{qml}/shell.qml"
+    for name, source in (("shell", shell), ("target", f"{qml}/target.qml")):
+        fixture.succeed(
+            f"systemd-run --unit fixture-{name} {guest_env} quickshell --path {shlex.quote(source)}",
+            timeout=query,
+        )
+    fixture.wait_until_succeeds(
+        f"{hyprctl} layers -j | jq -e 'any(..|objects; .namespace? == \"omarchy-ai-mirror-frame\")'",
+        timeout=startup,
+    )
+    fixture.wait_until_succeeds(
+        f"{hyprctl} clients -j | jq -e 'any(.[]; .title == \"ai-mirror fixture\")'",
+        timeout=startup,
+    )
+    print("Isolated virtual DRM output, Wayland frame and packaged overlay verified.")
+    if not isolation_only:
+        run_scenario(pixel_check)
+    fixture.succeed("systemctl stop fixture-shell fixture-target", timeout=query)
+    fixture.wait_until_succeeds(
+        f"{hyprctl} layers -j | jq -e 'all(..|objects; .namespace? != \"omarchy-ai-mirror-frame\")'",
+        timeout=query,
+    )
+    fixture.succeed("systemctl stop fixture-desktop", timeout=query)
+    fixture.succeed(f"test ! -e {runtime}", timeout=query)
+except Exception:
+    with suppress(Exception):
+        print(fixture.succeed(f"tail -60 {runtime}/hypr/*/hyprland.log || true", timeout=query))
+        for unit in ("seatd", "fixture-desktop", "fixture-shell", "fixture-target", "fixture-scenario"):
+            print(fixture.succeed(f"journalctl -u {unit} --no-pager -n 30", timeout=query))
+        frame = f"{runtime}/failure.png"
+        code, _ = fixture.execute(f"{guest_env} grim {frame}", timeout=query)
+        if code == 0:
+            fixture.copy_from_machine(frame)
+    raise

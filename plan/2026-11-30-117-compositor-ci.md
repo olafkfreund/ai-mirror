@@ -71,3 +71,13 @@ Run nix flake check, then run the new isolated check three times on the pinned r
 ## Rollback
 
 Remove the new check and isolated fixtures together. The fast check job remains the baseline.
+
+## Deviations
+
+The guest uses a VirtIO DRM adapter to allocate buffers, then maps a named
+Hyprland headless output for the fixture. The runner requires KVM and checks
+read/write access before starting the guest. Forced software emulation rendered
+a frame but timed out waiting for the confirmation layer. The CI job remains
+experimental while hosted-runner acceptance is pending. The guest MCP client
+uses the standard legacy handshake, and verifies both cancellation and
+stale-generation partial responses from the physical stop binding.

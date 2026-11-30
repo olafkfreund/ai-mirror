@@ -245,3 +245,35 @@ and `toolkit-accessibility`; ai-mirror also sets the AT-SPI `IsEnabled` flag on 
   `control off` (mid-grant, the frame comes back as a new surface and typing is refused), and the first
   state read restores the cursor saved before the badge was applied. An ordinary shell restart
   leaves your cursor alone. The theme is installed by the Home Manager module (#78).
+
+## Isolated compositor check
+
+Run the check on x86_64 Linux with read/write access to `/dev/kvm`, from a shell
+without desktop credentials.
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE \
+    -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SYSTEM_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \
+    nix run .#compositor-check
+```
+
+The disposable QEMU guest uses its own Wayland socket, D-Bus and synthetic
+keyboard seat. A virtual DRM adapter supplies buffers for the software-rendered
+Hyprland output. The check captures one guest frame, then exercises the
+packaged consent dialog, input helper and keyboard stop binding.
+
+- `--preflight` checks the runtime guard without booting a guest.
+- `--check-isolation` boots the guest and proves rendering and overlay mapping
+  before any fixture input.
+- `--layout FILE` supplies a fixture Lua file. The runner creates the
+  `FIXTURE` headless output for it.
+- `--shell ENTRY.qml` selects an entry from the packaged plugin directory.
+- `--diagnostics DIR` saves a guest screenshot on failure if the display is
+  still available. The runner prints bounded guest diagnostics.
+
+GitHub Actions runs this experimental job on manual dispatch. The regular
+`nix flake check` job runs the fast checks. `tests/smoke.py` targets your live
+desktop and can move the mouse.
+
+The check requires KVM. Under software emulation the guest rendered a frame,
+then layer IPC timed out before the first consent key.

@@ -85,6 +85,11 @@ nix build .#ai-mirror .#ai-mirror-input .#plugin
 AI_MIRROR_HELPER=$(nix build .#ai-mirror-input --print-out-paths)/bin/ai-mirror-input python3 tests/smoke.py   # moves the mouse
 ```
 
+From a shell without desktop session variables, `nix run .#compositor-check` tests
+consent and input release in a disposable QEMU guest. See
+[Isolated compositor check](docs/usage.md#isolated-compositor-check) for preflight,
+fixture hooks and failure diagnostics. `tests/smoke.py` targets your live desktop.
+
 Style: stdlib Python (PyGObject only for a11y), JSON in/out, small functions, no new
 dependencies. New tool = `api.run` branch + `mcp.TOOLS` entry + CLI subcommand + test.
 
