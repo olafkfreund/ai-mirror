@@ -53,7 +53,7 @@ def resolve(timeout=5) -> tuple[str | None, str] | None:
     return old, new
 
 
-def ctl(*args, timeout=10):
+def ctl(*args, timeout=10, before_retry=None):
     # Callers with their own deadline pass what is left of it: a caller waiting
     # 0.1s for something must not be held for ten by one slow query.
     if args and args[0] == 'dispatch':
@@ -68,6 +68,8 @@ def ctl(*args, timeout=10):
         if switched and args[0] == 'dispatch':
             # The grant that allowed this dispatch was for the old instance.
             raise RuntimeError('Hyprland restarted; the dispatch was not sent. Ask for control again')
+        if before_retry is not None:
+            before_retry()
         result = run()
     if result.returncode or (args[0] == 'dispatch' and result.stdout.strip() != 'ok'):
         raise RuntimeError('Hyprland: ' + (result.stderr or result.stdout).strip())

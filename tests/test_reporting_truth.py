@@ -506,8 +506,9 @@ class ContinuousPresence(Base):
         from unittest.mock import patch
         from ai_mirror import control
         generation = self._grant_with(['omarchy-background', 'omarchy-bar'])
-        with patch.object(control, '_write', side_effect=AssertionError('wrote with nothing to change')):
+        with patch.object(control, '_write', wraps=control._write) as write:
             self.assertIsNone(self._check_with(['omarchy-background', 'omarchy-bar'], generation))
+        self.assertEqual(write.call_count, 1)  # only the admitted input refresh
 
     def test_a_surface_that_went_and_came_back_is_refused(self):
         generation = self._grant_with(['omarchy-background', 'omarchy-bar', 'notification'])

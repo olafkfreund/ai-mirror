@@ -2,9 +2,9 @@
 
 One state file decides whether an agent may drive the desktop. Every change
 bumps `generation`, so input observed under an older grant is refused. The
-kill switch is a separate process: it writes the state and signals every
-registered MCP server, which closes its helper so the helper releases all
-held keys and buttons (a virtual keyboard can only be released by its owner).
+kill switch and grant watchdog publish revocation before signaling the CLI or
+MCP processes with live input helpers for that grant. Closing the helper's
+stdin releases its held keys and buttons.
 """
 from __future__ import annotations
 
@@ -18,7 +18,9 @@ import signal
 import secrets
 import struct
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -28,9 +30,9 @@ from . import guard, host, privacy
 
 
 def _switched(old, new):
-    audit('instance-changed', **{'from': old, 'to': new})
+    read_state()
     HELPER.stop()  # its Wayland connection is to the dead compositor and still answers OK
-    read_state()   # revokes a grant stamped with the instance that is gone
+    _audit_transition('instance-changed', **{'from': old, 'to': new})
 
 
 host.on_switch = _switched
@@ -73,23 +75,22 @@ def atomic_write_json(path: Path, obj: object) -> None:
         Path(tmp).unlink(missing_ok=True)
 
 
-_HELD: set[str] = set()
+_LOCKS = threading.local()
 
 
 @contextmanager
 def locked(name: str):
-    # Re-entrant: flock on a second fd from the same process would deadlock, and
-    # read_state() writes an expiry from inside set_owner's lock.
-    if name in _HELD:
+    held = vars(_LOCKS).setdefault('held', set())
+    if name in held:
         yield
         return
     with open(root() / f'{name}.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        _HELD.add(name)
+        held.add(name)
         try:
             yield
         finally:
-            _HELD.discard(name)
+            held.discard(name)
 
 
 def proc_start(pid: int) -> str | None:
@@ -115,8 +116,12 @@ RESTARTED = 'Hyprland restarted since control was granted; ask again'
 
 
 def now() -> float:
-    """The clock, in one place, so the tests can move it."""
+    """Wall time for the bar and pending request timestamps."""
     return time.time()
+
+
+def monotonic() -> float:
+    return time.monotonic()
 
 
 def stamp() -> str:
@@ -200,29 +205,61 @@ def _load() -> dict:
     return {'owner': 'off', 'generation': 0}
 
 
-def _a11y_enable() -> dict:
-    """Expose accessibility for the agent's tenure, recording what was already on.
-
-    Never blocks taking control: input is the point of control and a11y is a
-    bonus, so a missing busctl must not cost the agent its hands. The failure
-    surfaces where it matters, when a11y is actually read.
-    """
-    from . import a11y  # late: a11y imports MirrorError from this module
-    try:
-        return a11y.enable_bus()
-    except MirrorError:
-        return {}
+def _a11y_setup(generation: int) -> dict:
+    """Save properties before the first write so even partial setup can be restored."""
+    from . import a11y
+    before = {}
+    for prop in a11y.A11Y_PROPS:
+        try:
+            value = a11y.bus_property(prop)
+            if value is False:
+                before[prop] = value
+        except MirrorError:
+            pass
+    if before:
+        atomic_write_json(root() / 'a11y-restore.json', {'generation': generation, 'before': before})
+    for prop in before:
+        try:
+            a11y.set_bus_property(prop, True)
+        except MirrorError:
+            pass
+    return before
 
 
 def _a11y_restore(before: dict) -> None:
     """Put back only what we switched on, so a human's screen reader stays on."""
     from . import a11y
-    for prop, was in (before or {}).items():
-        if was is False:
+    for prop in a11y.A11Y_PROPS:
+        if before.get(prop) is False:
             try:
                 a11y.set_bus_property(prop, False)
             except MirrorError:
                 pass
+
+
+def _cleanup_a11y(generation: int | None = None, legacy: dict | None = None) -> None:
+    with locked('a11y'):
+        path = root() / 'a11y-restore.json'
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            record = {}
+        state = _load()
+        # A confirmation holds the a11y lock until it publishes or rolls back.
+        # A delayed cleanup must never put back the settings of a new grant.
+        if state.get('owner') == 'agent':
+            return
+        if generation is not None and record and record.get('generation') != generation:
+            return
+        _a11y_restore(record.get('before') or legacy or {})
+        path.unlink(missing_ok=True)
+
+
+def _audit_transition(event: str, **fields) -> None:
+    try:
+        audit(event, **fields)
+    except OSError:
+        pass
 
 
 def _write(state: dict) -> dict:
@@ -242,6 +279,8 @@ def _instance_running(sig: str) -> bool:
         pid = int((Path(runtime) / 'hypr' / sig / 'hyprland.lock')
                   .read_text().split()[0])
         os.kill(pid, 0)
+        if proc_start(pid) is None:
+            return False
     except PermissionError:
         return False  # Hyprland runs as this user: a pid we can't signal is someone else's (reused)
     except (KeyError, OSError, ValueError, IndexError):
@@ -258,107 +297,108 @@ def _is_hyprland(pid: int) -> bool:
         return True
 
 
-def _restarted(state: dict) -> bool:
-    # The bar calls read_state, so this reads a file and signals a pid, never hyprctl.
-    return (state.get('owner') in ('agent', 'pending') and bool(state.get('instance'))
-            and not _instance_running(state['instance']))
+def _holder(state: dict):
+    return (state.get('request') or {}).get('server') if state.get('owner') == 'pending' else state.get('held_by')
 
 
-def _revoke_if_restarted(state: dict) -> None:
-    if not _restarted(state):
-        return
-    with locked('control'):
-        state = _load()
-        if not _restarted(state):
-            return
-        audit('instance-changed-revoke', stamped=state['instance'],
-              current=os.environ.get(host.SIG), holder=_holder_pid(state.get('held_by')))
-        _a11y_restore(state.get('a11y_before') or {})
-        _write({'owner': 'off', 'generation': int(state.get('generation', 0)) + 1,
-                'since': stamp(), 'enabled_by': None, 'why': RESTARTED})
+def _holder_pid(holder):
+    return holder.get('pid') if isinstance(holder, dict) else None
+
+
+def _holder_running(holder) -> bool:
+    pid = _holder_pid(holder)
+    return (type(pid) is int and pid > 0 and holder.get('start') is not None
+            and proc_start(pid) == holder['start'])
+
+
+def _key(state: dict) -> tuple:
+    return (state.get('owner'), state.get('generation'), state.get('instance'), _holder(state),
+            (state.get('request') or {}).get('id'))
+
+
+def _ended(state: dict) -> tuple[str, str] | None:
+    owner, instance = state.get('owner'), state.get('instance')
+    if owner not in ('agent', 'pending'):
+        return None
+    if instance and not _instance_running(instance):
+        return 'instance-changed-revoke', RESTARTED
+    if _lapsed(state):
+        return 'expired', LAPSED
+    holder = _holder(state)
+    if holder is not None and not _holder_running(holder):
+        return 'holder-exited', 'the requesting MCP server exited; ask again'
+    if owner == 'agent':
+        deadline = state.get('idle_deadline')
+        if 'held_by' not in state or not instance or type(deadline) not in (int, float):
+            return 'legacy', 'this grant must be renewed; ask again'
+        if monotonic() >= deadline:
+            return 'idle', f'the grant went unused for {IDLE_LIMIT} seconds; ask again'
+    return None
+
+
+def _revoke_locked(state: dict, expected: dict | None = None, why: str | None = None) -> dict:
+    if expected is not None and _key(state) != _key(expected):
+        return state
+    off = {'owner': 'off', 'generation': int(state.get('generation', 0)) + 1,
+           'since': stamp(), 'enabled_by': None}
+    if why:
+        off['why'] = why
+    _write(off)
+    signal_helpers(state)
+    return off
+
+
+def _finish_revocation(state: dict, event: str, **fields) -> None:
+    request = state.get('request') or {}
+    _audit_transition(event, holder=_holder_pid(_holder(state)), request=request.get('id'), **fields)
+    generation = state.get('generation')
+    owner = state.get('owner')
+    expected = (generation + 1 if owner == 'pending' else generation) if owner in ('agent', 'pending') else None
+    try:
+        _cleanup_a11y(expected, state.get('a11y_before'))
+    except OSError:
+        pass
+
+
+def _effective_locked(state: dict) -> tuple[dict, tuple | None]:
+    ended = _ended(state)
+    if ended is None:
+        return state, None
+    event, reason = ended
+    return _revoke_locked(state, expected=state, why=reason), (state, event)
 
 
 def read_state() -> dict:
-    """The state as it stands, with a request nobody answered already lapsed."""
-    state = _load()
-    _revoke_if_restarted(state)
-    state = _load()
-    if not _lapsed(state):
-        return state
+    """Publish expiry or session loss before returning the effective state."""
     with locked('control'):
-        state = _load()
-        if not _lapsed(state):
-            return state
-        audit('expired', request=state['request'].get('id'), by=state['request'].get('by'),
-              holder=_holder_pid((state.get('request') or {}).get('server')))
-        _a11y_restore(state.get('a11y_before') or {})
-        return _write({'owner': 'off', 'generation': int(state.get('generation', 0)) + 1,
-                       'since': stamp(), 'enabled_by': None, 'why': LAPSED})
+        state, cleanup = _effective_locked(_load())
+    if cleanup:
+        _finish_revocation(*cleanup)
+    return state
 
 
-def _holder_pid(held_by):
-    """The pid in a holder record, for the audit line. None when nobody's server holds it."""
-    return held_by.get('pid') if isinstance(held_by, dict) else None
-
-
-def _holder_running(held_by) -> bool:
-    """Whether the process recorded as holding control is still that process.
-
-    A pid on its own is not an identity -- pids are reused -- so the birth time
-    recorded with it has to match too. Anything that is not a well-formed
-    record of a live process reads as "not running", which errs toward letting
-    control be released rather than toward a desktop nobody can take back.
-    """
-    if not isinstance(held_by, dict):
+def holds_grant(state: dict, *, mcp: bool | None = None) -> bool:
+    """The calling transport's own live grant, without refreshing inactivity."""
+    if (state.get('owner') != 'agent' or state.get('instance') != os.environ.get(host.SIG)
+            or _ended(state)):
         return False
-    pid = held_by.get('pid')
-    if not isinstance(pid, int):
-        return False
-    return proc_start(pid) == held_by.get('start') and held_by.get('start') is not None
-
-
-def _may_release(state: dict) -> bool:
-    """Whether an agent may end this grant (#40).
-
-    The person at the keyboard is never asked this question -- their stop is
-    unconditional, and `set_owner` only consults this for `by == 'agent'`.
-    """
-    if 'held_by' not in state:
-        return True  # granted before #40; behaves as it always did
-    held_by = state['held_by']
-    if SERVER is not None and held_by == SERVER:
-        return True  # our own grant
-    if held_by is None:
-        # A CLI caller holds it. No server speaks for that grant, and there is
-        # no process to outlive: it ends with the idle timeout, the person, or
-        # the same CLI.
-        return False
-    return not _holder_running(held_by)  # a holder that is gone holds nothing
+    if mcp is None:
+        mcp = SERVER is not None
+    holder = _holder(state)
+    return (SERVER is not None and holder == SERVER) if mcp else (SERVER is None and holder is None)
 
 
 def release_if_held(server: dict | None, generation: int | None = None) -> bool:
-    """End a grant, or an unanswered request, that belongs to `server`.
-
-    Called when a server stops. `server` is passed rather than read from the
-    module global because `unregister_server` has already cleared it by then --
-    and because a server that never registered holds nothing, which is exactly
-    what `None` should mean here.
-
-    Silent when the grant is someone else's: a server ending is not a reason to
-    take a desktop from another agent (#40).
-    """
-    state = read_state()
-    if state.get('owner') == 'pending':
-        mine = (state.get('request') or {}).get('server')
-    elif state.get('owner') == 'agent':
-        mine = state.get('held_by')
-    else:
+    """An exiting server can end only its matching grant or request."""
+    if server is None:
         return False
-    if server is None or mine != server:
-        return False
-    if generation is not None and state.get('generation') != generation:
-        return False
-    set_owner('off', 'human')  # ours to end; the ownership check has just been made
+    with locked('control'):
+        state = _load()
+        if (_holder(state) != server or state.get('owner') not in ('agent', 'pending')
+                or generation is not None and state.get('generation') != generation):
+            return False
+        _revoke_locked(state, expected=state)
+    _finish_revocation(state, 'off', by='agent', was=state['owner'])
     return True
 
 
@@ -366,41 +406,39 @@ def set_owner(mode: str, by: str) -> dict:
     """mode=agent asks the human; only confirm_request grants control."""
     if mode not in ('agent', 'off') or by not in ('agent', 'human'):
         raise ValueError('mode must be agent or off')
+    cleanup = None
     with locked('control'):
-        state = read_state()
-        generation = int(state.get('generation', 0)) + 1
-        if mode == 'agent':
-            # Who is asking, so the grant can be told from anyone else's (#40).
-            # None means a CLI caller: nobody's server speaks for that grant.
-            request = {'id': secrets.token_hex(8), 'by': by, 'since': stamp(),
-                       'expires': now() + REQUEST_TTL, 'server': SERVER}
-            audit('requested', request=request['id'], by=by, holder=_holder_pid(SERVER))
-            pending = {'owner': 'pending', 'generation': generation, 'since': stamp(),
-                       'enabled_by': None, 'request': request}
-            # A stale name here would revoke the request before the human sees it; the
-            # grant is stamped by the answerer, whose hyprctl has made its name live.
-            instance = os.environ.get(host.SIG)
-            if instance and _instance_running(instance):
-                pending['instance'] = instance
-            # Carry the record across a re-request from a live grant. The
-            # properties are already on, so recapturing after the confirm would
-            # record what we set ourselves and `off` would restore the wrong
-            # thing. Asking again must not lose what asking the first time found.
-            if state.get('a11y_before'):
-                pending['a11y_before'] = state['a11y_before']
-            state = _write(pending)
+        old = _load()
+        if mode == 'off' and by == 'human':
+            state = _revoke_locked(old)
+            cleanup = (old, 'off')
         else:
-            if by == 'agent' and state.get('owner') in ('agent', 'pending') and not _may_release(state):
-                holder = state.get('held_by')
-                whose = f"another agent (server pid {holder['pid']})" if holder else 'a caller with no server'
-                raise MirrorError('not_owner',
-                                  f'control is held by {whose}, so it was not released. Ask the '
-                                  'person at the keyboard to stop it, or wait for it to end.')
-            _a11y_restore(state.get('a11y_before') or {})
-            audit('off', by=by, was=state.get('owner'), holder=_holder_pid(state.get('held_by')))
-            state = _write({'owner': 'off', 'generation': generation, 'since': stamp(), 'enabled_by': None})
-    if mode == 'off':
-        signal_servers()
+            state, cleanup = _effective_locked(old)
+            active = state.get('owner') in ('agent', 'pending')
+            if mode == 'agent':
+                if state.get('owner') == 'pending' and _holder(state) == SERVER:
+                    return state
+                if active:
+                    raise MirrorError('not_owner', 'control is already held or a human answer is pending')
+                request = {'id': secrets.token_hex(8), 'by': by, 'since': stamp(),
+                           'expires': now() + REQUEST_TTL, 'server': SERVER}
+                pending = {'owner': 'pending', 'generation': int(state.get('generation', 0)) + 1,
+                           'since': stamp(), 'enabled_by': None, 'request': request}
+                instance = os.environ.get(host.SIG)
+                if instance and _instance_running(instance):
+                    pending['instance'] = instance
+                state = _write(pending)
+            elif active:
+                holder = _holder(state)
+                if holder != SERVER:
+                    raise MirrorError('not_owner', 'control is held by another agent; ask the person at the keyboard to stop it')
+                state = _revoke_locked(old, expected=old)
+                cleanup = (old, 'off')
+    if cleanup:
+        prior, event = cleanup
+        _finish_revocation(prior, event, by=by, was=prior.get('owner'))
+    if mode == 'agent':
+        _audit_transition('requested', request=request['id'], by=by, holder=_holder_pid(SERVER))
     return state
 
 
@@ -449,37 +487,58 @@ def _chain(pid: int | None = None, depth: int = 3) -> str | None:
 
 def _answer(request_id: str, granted: bool, *, via: str = 'cli', key: int | None = None,
             mods: int | None = None, id_given: bool = True) -> dict:
-    with locked('control'):
-        state = read_state()
-        request = state.get('request') or {}
-        if state.get('owner') != 'pending' or not request_id or request_id != request.get('id'):
-            raise MirrorError('bad_request', 'no request with that id is waiting; ask again')
-        generation = int(state.get('generation', 0)) + 1
-        if granted:  # before the audit line: a confirm that cannot grant must not read as one (#85)
-            baseline = _baseline_layers()
-            instance = os.environ.get(host.SIG)  # after the baseline: its hyprctl made this live
-            if not instance or not _instance_running(instance):
-                # an unstamped grant would outlive any restart
-                raise MirrorError('bad_request', 'cannot tell which Hyprland this grant is for; is it running?')
-        audit('confirmed' if granted else 'denied', request=request_id, by=request.get('by'),
-              holder=_holder_pid(request.get('server')), via=via, key=key, mods=mods,
-              pid=os.getpid(), chain=_chain(), id_given=id_given)
-        if not granted:
-            _a11y_restore(state.get('a11y_before') or {})
-            return _write({'owner': 'off', 'generation': generation, 'since': stamp(), 'enabled_by': None})
-        # Accessibility is switched on here rather than in set_owner: under #11
-        # an agent that merely asks has not been granted anything, and must not
-        # turn the bus on before the human has answered.
-        granted_state = {'owner': 'agent', 'generation': generation, 'since': stamp(),
-                         'enabled_by': 'human-confirmed', 'request_by': request.get('by'),
-                         'last_input': now(), 'held_by': request.get('server')}
-        granted_state['instance'] = instance
-        if baseline is not None:
-            granted_state['baseline_layers'] = baseline
-        a11y_before = state.get('a11y_before') or _a11y_enable()
-        if a11y_before:
-            granted_state['a11y_before'] = a11y_before
-        return _write(granted_state)
+    pending = read_state()
+    request = pending.get('request') or {}
+    error = MirrorError('bad_request', 'no request with that id is waiting; ask again')
+    if pending.get('owner') != 'pending' or not request_id or request_id != request.get('id'):
+        raise error
+    fields = {'by': request.get('by'), 'via': via, 'key': key, 'mods': mods,
+              'pid': os.getpid(), 'chain': _chain(), 'id_given': id_given}
+    if not granted:
+        with locked('control'):
+            state = _load()
+            if (_key(state) != _key(pending) or _ended(state)
+                    or pending.get('instance') not in (None, os.environ.get(host.SIG))):
+                raise error
+            off = _revoke_locked(state, expected=pending)
+        _finish_revocation(pending, 'denied', **fields)
+        return off
+
+    baseline = _baseline_layers()
+    instance = os.environ.get(host.SIG)
+    if (not instance or not _instance_running(instance)
+            or pending.get('instance') not in (None, instance)):
+        raise MirrorError('bad_request', 'cannot tell which Hyprland this grant is for; is it running?')
+    generation = int(pending.get('generation', 0)) + 1
+    grant = {'owner': 'agent', 'generation': generation, 'since': stamp(), 'instance': instance,
+             'enabled_by': 'human-confirmed', 'request_by': request.get('by'),
+             'held_by': request.get('server')}
+    if baseline is not None:
+        grant['baseline_layers'] = baseline
+    with locked('a11y'):
+        with locked('control'):
+            state = _load()
+            if _key(state) != _key(pending) or _ended(state):
+                raise error
+        _cleanup_a11y()
+        try:
+            _a11y_setup(generation)
+            _start_watchdog(pending, grant)
+            with locked('control'):
+                state = _load()
+                if (_key(state) != _key(pending) or _ended(state)
+                        or instance != os.environ.get(host.SIG) or not _instance_running(instance)):
+                    raise error
+                grant['idle_deadline'] = monotonic() + IDLE_LIMIT
+                _write(grant)
+        except (MirrorError, OSError):
+            with locked('control'):
+                state = _load()
+                _revoke_locked(state, expected=pending, why='confirmation failed; ask again')
+            _cleanup_a11y()
+            raise
+    _audit_transition('confirmed', request=request_id, holder=_holder_pid(_holder(grant)), **fields)
+    return grant
 
 
 def confirm_request(request_id: str, **answerer) -> dict:
@@ -490,25 +549,26 @@ def deny_request(request_id: str, **answerer) -> dict:
     return _answer(request_id, False, **answerer)
 
 
-def require_agent(generation: int) -> dict:
-    state = read_state()
-    if state.get('owner') == 'pending':
-        raise MirrorError('not_owner', 'a human has been asked; poll status until owner is agent or off')
-    if state.get('owner') != 'agent':
-        raise MirrorError('not_owner', state.get('why')
-                          or 'agent control is off; call control with mode agent to ask the human')
-    if now() - state.get('last_input', 0) > IDLE_LIMIT:
-        with locked('control'):
-            audit('idle', by=state.get('request_by'), holder=_holder_pid(state.get('held_by')))
-            _write({'owner': 'off', 'generation': int(state.get('generation', 0)) + 1,
-                    'since': stamp(), 'enabled_by': None})
-        raise MirrorError('not_owner', f'the grant went unused for {IDLE_LIMIT} seconds; ask again')
+def _require_locked(state: dict, generation: int) -> None:
+    if not holds_grant(state):
+        raise MirrorError('not_owner', state.get('why') or ('a human has been asked; poll status'
+                          if state.get('owner') == 'pending' else 'this caller needs its own agent grant; ask again'))
     if generation != state.get('generation'):
         raise MirrorError('stale_generation', f"have {state.get('generation')}, want {generation}; observe again")
-    if now() - state.get('last_input', 0) > 60:  # ponytail: coarse, so a drag is not a write per batch
+
+
+def require_agent(generation: int, *, refresh: bool = False) -> dict:
+    cleanup = None
+    try:
         with locked('control'):
-            _write({**state, 'last_input': now()})
-    return state
+            state, cleanup = _effective_locked(_load())
+            _require_locked(state, generation)
+            if refresh:
+                state = _write({**state, 'idle_deadline': monotonic() + IDLE_LIMIT})
+        return state
+    finally:
+        if cleanup:
+            _finish_revocation(*cleanup)
 
 
 def watch() -> None:
@@ -540,20 +600,111 @@ def unregister_server() -> None:
     (servers_dir() / f'{os.getpid()}.json').unlink(missing_ok=True)
 
 
-def signal_servers() -> list[int]:
-    signalled = []
-    for record in servers_dir().glob('*.json'):
+def _helper_record() -> Path:
+    return root() / 'input.d' / f'{os.getpid()}.json'
+
+
+def _bind_helper(generation: int) -> None:
+    if not callable(signal.getsignal(signal.SIGUSR1)):
+        raise MirrorError('unavailable', 'input requires a revocation signal handler')
+    with locked('control'):
+        state = _load()
+        _require_locked(state, generation)
+        identity = {'pid': os.getpid(), 'start': proc_start(os.getpid())}
+        atomic_write_json(_helper_record(), identity | {'generation': generation,
+                          'instance': state['instance'], 'holder': _holder(state)})
+
+
+def signal_helpers(state: dict) -> None:
+    """Release input and interrupt work owned by the revoked grant."""
+    holder = _holder(state)
+    records = list((root() / 'input.d').glob('*.json'))
+    holder_pid = _holder_pid(holder)
+    if type(holder_pid) is int:
+        records.insert(0, servers_dir() / f'{holder_pid}.json')
+    signalled = set()
+    for path in records:
         try:
-            data = json.loads(record.read_text())
-            pid = int(data['pid'])
-            if data.get('start') and data['start'] == proc_start(pid):
-                os.kill(pid, signal.SIGUSR1)
-                signalled.append(pid)
+            data = json.loads(path.read_text())
+            pid = data['pid']
+            if pid in signalled:
                 continue
+            if not _holder_running(data):
+                path.unlink(missing_ok=True)
+                continue
+            if path.parent.name == 'mcp.d':
+                if data != holder:
+                    continue
+            elif (data.get('holder') != holder
+                  or any(data.get(key) != state.get(key) for key in ('generation', 'instance'))):
+                continue
+            with_pidfd = os.pidfd_open(pid)
+            try:
+                if _holder_running(data):
+                    signal.pidfd_send_signal(with_pidfd, signal.SIGUSR1)
+                    signalled.add(pid)
+            finally:
+                os.close(with_pidfd)
         except (OSError, ValueError, KeyError, TypeError):
-            pass
-        record.unlink(missing_ok=True)  # stale
-    return signalled
+            continue
+
+
+# -- detached grant watchdog -------------------------------------------------
+
+WATCHDOG_START_TIMEOUT = 3
+WATCHDOG_INTERVAL = 0.25
+
+
+def _start_watchdog(pending: dict, grant: dict) -> None:
+    # sys.executable is the interpreter from the packaged entry point. Its
+    # module directory also makes this work from bin/ai-mirror in a checkout.
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    read_fd, write_fd = os.pipe()
+    try:
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, '-m', 'ai_mirror', '_watchdog', str(write_fd),
+                 str(grant['generation']), pending['request']['id']],
+                env=env, pass_fds=(write_fd,), start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        finally:
+            os.close(write_fd)
+        ready, _, _ = select.select([read_fd], [], [], WATCHDOG_START_TIMEOUT)
+        if not ready or os.read(read_fd, 1) != b'1':
+            proc.kill()
+            proc.wait()
+            raise MirrorError('unavailable', 'grant watchdog failed to start')
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise MirrorError('unavailable', 'grant watchdog failed to start') from exc
+    finally:
+        os.close(read_fd)
+
+
+def watchdog(ready_fd: int, generation: int, request_id: str) -> int:
+    def waiting(state):
+        return (state.get('owner') == 'pending' and state.get('generation') == generation - 1
+                and (state.get('request') or {}).get('id') == request_id)
+
+    try:
+        with locked('control'):
+            state = _load()
+            if not waiting(state) or _ended(state):
+                return 1
+            expected_holder = _holder(state)
+        os.write(ready_fd, b'1')
+    finally:
+        os.close(ready_fd)
+    while True:
+        with locked('control'):
+            state = _load()
+            if not waiting(state) and not (state.get('owner') == 'agent'
+                    and state.get('generation') == generation and _holder(state) == expected_holder):
+                return 0
+            _, cleanup = _effective_locked(state)
+        if cleanup:
+            _finish_revocation(*cleanup)
+            return 0
+        time.sleep(WATCHDOG_INTERVAL)
 
 
 # -- persistent input helper -------------------------------------------------
@@ -573,27 +724,39 @@ class Helper:
     def __init__(self):
         self.proc: subprocess.Popen | None = None
         self.origin = (0, 0)
+        self.generation: int | None = None
 
     @property
     def running(self) -> bool:
-        return self.proc is not None and self.proc.poll() is None
+        return self.proc is not None and not self.proc.stdin.closed and self.proc.poll() is None
 
     def start(self) -> None:
         if self.running:
             return
+        self.stop()
         guard.check('control.Helper.start', 'control.HELPER with a fake helper')
         box = host.layout_box()
         self.origin = box[:2]
         env = dict(os.environ, AI_MIRROR_EXTENT_W=str(box[2]), AI_MIRROR_EXTENT_H=str(box[3]))
         proc = subprocess.Popen([helper_binary()], env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                text=True, bufsize=1, close_fds=True)
+                                bufsize=0, close_fds=True)
         ready, _, _ = select.select([proc.stdout], [], [], 15)
-        line = proc.stdout.readline().strip() if ready else ''
-        if line != 'READY':
+        line = proc.stdout.readline().strip() if ready else b''
+        if line != b'READY':
             proc.kill()
+            proc.wait()
             raise MirrorError('unavailable', f'input helper not ready: {line[:80]!r}')
         self.proc = proc
+
+    def bind(self, generation: int) -> None:
+        if self.proc is None or self.generation == generation:
+            return
+        if self.generation is not None:
+            self.stop()
+            self.start()
+        _bind_helper(generation)
+        self.generation = generation
 
     def cmd(self, line: str, timeout: float = 15.0) -> str:
         guard.check('control.Helper.cmd', 'control.HELPER with a fake helper')
@@ -601,8 +764,9 @@ class Helper:
         if proc is None:
             raise RuntimeError('helper not started')
         try:
-            proc.stdin.write(line + '\n')
-            proc.stdin.flush()
+            data = memoryview((line + '\n').encode('utf-8'))
+            while data:
+                data = data[proc.stdin.write(data):]
             ready, _, _ = select.select([proc.stdout], [], [], timeout)
         except (OSError, ValueError) as exc:
             raise RuntimeError(f'helper write failed: {exc}') from None
@@ -611,7 +775,7 @@ class Helper:
         ack = proc.stdout.readline().strip()
         if not ack:
             raise RuntimeError('helper exited mid-batch')
-        return ack
+        return ack.decode('utf-8', 'replace')
 
     def cancel(self) -> None:
         if self.running:
@@ -622,6 +786,7 @@ class Helper:
 
     def abort(self) -> None:
         """Signal-safe: close stdin; the helper releases held input on EOF and exits."""
+        # The unbuffered pipe can be closed by a signal during a write.
         proc = self.proc
         if proc is not None and proc.stdin and not proc.stdin.closed:
             try:
@@ -636,7 +801,11 @@ class Helper:
                 self.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait()
         self.proc = None
+        if self.generation is not None:
+            _helper_record().unlink(missing_ok=True)
+            self.generation = None
 
 
 HELPER = Helper()
@@ -718,8 +887,8 @@ def _furniture(mapped: list[dict]) -> tuple[list[str], list[str]] | None:
         with locked('control'):
             # Re-read inside the lock: a grant can end between the read above
             # and here, and writing then would resurrect a dead grant's state.
-            fresh = read_state()
-            if fresh.get('generation') == state.get('generation'):
+            fresh = _load()
+            if _key(fresh) == _key(state) and holds_grant(fresh):
                 _write({**fresh, 'baseline_layers': still, 'baseline_departed': departed})
     return still, departed
 
@@ -872,63 +1041,67 @@ def _partial(exc: MirrorError, delivered: int, lines: list[str],
 
 
 def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
-              window: str | None = None, owners: list[int] | None = None) -> dict:
+              window: str | None = None, owners: list[int] | None = None, *, cancel=None) -> dict:
     """Run encoded input; recheck ownership and focus before every line, release on any failure.
 
     `window` follows `helper` rather than preceding it because callers already
     pass the helper positionally. `owners` (from `encode(..., with_owners=True)`)
     lets a refusal say how far the batch got in actions, not just in lines.
     """
-    require_agent(generation)
-    helper.start()
-    ox, oy = helper.origin
     surface = None
     delivered = 0
     pressed, action, closed = set(), None, False
-    for line in lines:
-        state = read_state()
-        if state.get('owner') != 'agent' or state.get('generation') != generation:
-            helper.cancel()
-            raise _partial(MirrorError('stale_generation', 'control changed during the batch'),
-                           delivered, lines, owners)
-        if window is not None:
-            # Per line, for the same reason ownership is: a batch is not atomic
-            # and the desktop moves underneath one.
-            owner = owners[delivered] if owners and delivered < len(owners) else None
-            if owner != action:
-                pressed, action = set(), owner
+    try:
+        require_agent(generation)
+        if cancel:
+            cancel.check()
+        helper.start()
+        helper.bind(generation)
+        ox, oy = helper.origin
+        for line in lines:
+            require_agent(generation)
+            if window is not None:
+                owner = owners[delivered] if owners and delivered < len(owners) else None
+                if owner != action:
+                    pressed, action = set(), owner
+                try:
+                    surface = _require_target(window)
+                except MirrorError as exc:
+                    head, _, edge = line.rpartition(' ')
+                    rescued = False
+                    if (exc.code == 'wrong_target' and owners is not None and edge == '0'
+                            and line[:2] in ('K ', 'B ') and head in pressed):
+                        try:
+                            rescued = _target_gone(window)
+                        except Exception:
+                            pass  # a failed lookup never permits delivery
+                    if not rescued:
+                        raise
+                    closed = True
+            if line.startswith('M ') and (ox or oy):
+                x, y = map(int, line[2:].split())
+                line = f'M {x - ox} {y - oy}'
+            if cancel:
+                cancel.check()
+            require_agent(generation, refresh=True)
             try:
-                surface = _require_target(window)
-            except MirrorError as exc:
+                ack = helper.cmd(line)
+            except RuntimeError as exc:
+                code = 'stale_generation' if _load().get('generation') != generation else 'unavailable'
+                raise MirrorError(code, str(exc)) from None
+            if ack != 'OK':
+                raise MirrorError('unavailable', f'helper {ack[:80]!r}')
+            if line[:2] in ('K ', 'B '):
                 head, _, edge = line.rpartition(' ')
-                rescued = False
-                if (exc.code == 'wrong_target' and owners is not None and edge == '0'
-                        and line[:2] in ('K ', 'B ') and head in pressed):
-                    try:
-                        rescued = _target_gone(window)
-                    except Exception:  # noqa: BLE001 - any failure to look refuses, and still sends C
-                        rescued = False
-                if not rescued:
-                    helper.cancel()
-                    raise _partial(exc, delivered, lines, owners) from None
-                closed = True
-        if line.startswith('M ') and (ox or oy):
-            x, y = map(int, line[2:].split())
-            line = f'M {x - ox} {y - oy}'
-        try:
-            ack = helper.cmd(line)
-        except RuntimeError as exc:
-            helper.cancel()
-            code = 'stale_generation' if read_state().get('generation') != generation else 'unavailable'
-            raise _partial(MirrorError(code, str(exc)), delivered, lines, owners) from None
-        if ack != 'OK':
-            helper.cancel()
-            raise _partial(MirrorError('unavailable', f'helper {ack[:80]!r}'),
-                           delivered, lines, owners)
-        if line[:2] in ('K ', 'B '):
-            head, _, edge = line.rpartition(' ')
-            (pressed.add if edge == '1' else pressed.discard)(head)
-        delivered += 1
+                (pressed.add if edge == '1' else pressed.discard)(head)
+            delivered += 1
+    except (Exception, KeyboardInterrupt) as exc:
+        helper.cancel()
+        if isinstance(exc, MirrorError):
+            if delivered and exc.code == 'not_owner' and _load().get('generation') != generation:
+                exc = MirrorError('stale_generation', 'control changed during the batch')
+            raise _partial(exc, delivered, lines, owners) from None
+        raise
     result = {'ok': True, 'acked': len(lines), 'generation': generation}
     if window is not None:
         result['window'] = window
@@ -956,35 +1129,39 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
 
 # -- capture -----------------------------------------------------------------
 
+def _window_capture(window):
+    wins = host.windows()
+    win = next((w for w in wins if w.get('address') == window), None)
+    stable = str(win.get('stableId', '')) if win else ''
+    if not win or not re.fullmatch('[0-9a-f]+', stable):
+        raise MirrorError('invalid', f'no window {window!r} with a usable stableId')
+    category = privacy.kind(win.get('class', ''), win.get('title', ''))
+    if category:
+        raise MirrorError('sensitive', f'window is {category}; not captured')
+    (x, y), (width, height) = win['at'], win['size']
+    name = next((m['name'] for m in host.monitors() if m.get('id') == win.get('monitor')), None)
+    visible = host.visible_workspaces()
+    on_screen = str(win.get('workspace')) in visible
+    covered = bool(privacy.covering((x, y, width, height),
+                                    [w for w in wins if w['address'] != window], visible))
+    note = ('workspace is not visible; this is a view, not a target for input' if not on_screen else
+            'another window overlaps this one; this is a view, not a target for input' if covered else
+            'window is visible and clear')
+    return {'stable_id': stable, 'window': window, 'region': [x, y, width, height], 'output': name,
+            'visible': on_screen, 'view_only': not on_screen or covered, 'note': note}
+
+
 def screenshot(dest: Path, output: str | None = None, region=None, max_size=None, window=None) -> dict:
     """Capture global layout pixels with grim, or one window; return frame metadata."""
     extra, target = {}, []
     if window is not None:
         if output is not None or region is not None:
             raise ValueError('window cannot be combined with output or region')
-        wins = host.windows()
-        win = next((w for w in wins if w.get('address') == window), None)
-        stable = str(win.get('stableId', '')) if win else ''
-        if not win or not re.fullmatch('[0-9a-f]+', stable):
-            raise MirrorError('invalid', f'no window {window!r} with a usable stableId')
-        # The window's own privacy check, on a visible or a hidden workspace;
-        # the rectangle check below does not apply to a window capture.
-        category = privacy.kind(win.get('class', ''), win.get('title', ''))
-        if category:
-            raise MirrorError('sensitive', f'window is {category}; not captured')
-        (x, y), (width, height) = win['at'], win['size']
-        # hyprctl clients gives the monitor's id; frames everywhere else carry its name
-        name = next((m['name'] for m in host.monitors() if m.get('id') == win.get('monitor')), None)
-        visible = host.visible_workspaces()
-        on_screen = str(win.get('workspace')) in visible
-        covered = bool(privacy.covering((x, y, width, height),
-                                        [w for w in wins if w['address'] != window], visible))
-        view_only = not on_screen or covered
-        note = ('workspace is not visible; this is a view, not a target for input' if not on_screen else
-                'another window overlaps this one; this is a view, not a target for input' if covered else
-                'window is visible and clear')
-        extra = {'window': window, 'visible': on_screen, 'view_only': view_only, 'note': note}
-        target = ['-T', stable]
+        prepared = _window_capture(window)
+        x, y, width, height = prepared['region']
+        name = prepared['output']
+        extra = {k: prepared[k] for k in ('window', 'visible', 'view_only', 'note')}
+        target = ['-T', prepared['stable_id']]
     elif region is not None:
         if not isinstance(region, list) or len(region) != 4 or any(type(v) is not int for v in region):
             raise ValueError('region must be [x, y, width, height] in layout pixels')
@@ -1024,3 +1201,58 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     return {'path': str(dest), 'generation': state.get('generation', 0), 'owner': state.get('owner', 'off'),
             'width': image_width, 'height': image_height, 'region': [x, y, width, height],
             'output': name, 'scale': scale, **extra}
+
+
+def _grim_stdout(stable, scale):
+    guard.check('grim stdout capture', 'control._grim_stdout')
+    return subprocess.Popen(['grim', '-T', stable, '-s', str(scale), '-'],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+
+def _read_png(process):
+    deadline = time.monotonic() + 5
+    limit = 8 * 1024 * 1024
+    data = bytearray()
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+                raise MirrorError('unavailable', 'grim capture timed out')
+            chunk = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
+            if len(data) > limit:
+                raise MirrorError('unavailable', 'grim capture exceeds 8 MiB')
+        try:
+            code = process.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired as exc:
+            raise MirrorError('unavailable', 'grim capture timed out') from exc
+        if code:
+            raise MirrorError('unavailable', 'grim capture failed')
+        return bytes(data)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        process.stdout.close()
+
+
+def comparison_capture(window: str, max_size: int = 1280) -> tuple[dict, bytes]:
+    if not window or type(window) is not str:
+        raise ValueError('compare needs a nonempty window')
+    if type(max_size) is not int or not 320 <= max_size <= 1280:
+        raise ValueError('comparison max_size must be 320–1280')
+    before = _window_capture(window)
+    _, _, width, height = before['region']
+    scale = min(1.0, max_size / max(width, height))
+    png = _read_png(_grim_stdout(before['stable_id'], scale))
+    after = _window_capture(window)
+    if after != before:
+        raise MirrorError('unavailable', 'window changed during capture')
+    if len(png) < 33 or png[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR':
+        raise MirrorError('unavailable', 'grim returned an invalid PNG header')
+    image_width, image_height = struct.unpack('>II', png[16:24])
+    if not 0 < image_width <= max_size or not 0 < image_height <= max_size:
+        raise MirrorError('unavailable', 'grim returned invalid PNG dimensions')
+    return {**before, 'width': image_width, 'height': image_height, 'scale': scale}, png

@@ -112,19 +112,18 @@ flowchart LR
   H --> D[Your Hyprland desktop]
   G --> D
   K[Super+Shift+Esc / bar click] -- ai-mirror control off --> C
-  K -. SIGUSR1 .-> M
+  K -. SIGUSR1 to live grant helpers .-> M
   C -- inotify --> B[Bar indicator]
 ```
 
-- **One switch, one number.** `$XDG_RUNTIME_DIR/ai-mirror/state.json` records whether the agent
-  owns input and a `generation` that increases on every change. Screenshots carry the generation
-  they were taken under; input from an older one is refused. The file lives in the runtime
-  directory, so control is always off after you log in.
+- A confirmed grant belongs to the requesting MCP server or to the CLI, and to one Hyprland
+  session. Writes need its current generation. The grant ends after ten minutes without a
+  write, when its MCP server exits, when the session is lost, or when you stop it.
 - **Checked before every event.** A batch of clicks and keys is re-checked against the switch
   before each individual key or button event, so a stop lands in the middle of a batch, not after it.
-- **Releasing held keys is the hard part.** Only the process that owns a virtual keyboard can
-  release its keys. The kill switch therefore flips the state *and* signals every running MCP
-  server; each closes its input helper, which releases every key and button on the way out.
+- The kill switch and idle watchdog revoke the generation before signaling the CLI or MCP
+  processes with live input helpers for that grant. Each closes its helper, releasing held
+  keys and buttons.
 - **Native input.** A 440-line C helper speaks Wayland's virtual-keyboard and virtual-pointer
   protocols directly, types any Unicode character regardless of your keyboard layout, and keeps
   one device alive so modifier state stays consistent.
@@ -166,7 +165,10 @@ claude mcp add ai-mirror -- ai-mirror mcp
 ```
 
 Log out and back in once so apps pick up the accessibility settings. Other MCP clients use a
-stdio server with command `ai-mirror` and args `["mcp"]`.
+stdio server with command `ai-mirror` and args `["mcp"]`. It supports MCP `2026-07-28`
+and the handshake-based revisions `2025-11-25`, `2025-06-18`, `2025-03-26`, and
+`2024-11-05`. The TypeScript MCP client SDK `@modelcontextprotocol/client` 2.4.0
+is tested in both modes. [Protocol negotiation and fallback](docs/usage.md#mcp-protocol).
 
 Try it without installing anything:
 

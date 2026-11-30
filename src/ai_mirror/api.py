@@ -25,7 +25,7 @@ def _rdp_client(cls) -> bool:
     return 'freerdp' in cls or cls == 'org.remmina.remmina'
 
 
-def _window(args: dict, by: str = 'human') -> dict:
+def _window(args: dict, *, cancel=None) -> dict:
     """Read, act, confirm (#53): the dispatch returning says nothing happened."""
     from . import wait
     action, address, enabled = args.get('action'), args.get('address'), args.get('enabled')
@@ -69,9 +69,15 @@ def _window(args: dict, by: str = 'human') -> dict:
     ok = {'ok': True, 'action': action, 'address': address}
     if action in holds and holds[action]():
         return {**ok, 'changed': False, 'verified': True, 'before': before, 'after': before, 'waited_ms': 0}
-    if by == 'agent':  # the queries above may have found a restarted Hyprland and revoked the grant
-        control.require_agent(_generation(args))
-    host.ctl('dispatch', dispatcher)
+    generation = _generation(args)
+
+    def recheck():
+        if cancel:
+            cancel.check()
+        control.require_agent(generation, refresh=True)
+
+    recheck()
+    host.ctl('dispatch', dispatcher, before_retry=recheck)
 
     after = None
 
@@ -80,9 +86,12 @@ def _window(args: dict, by: str = 'human') -> dict:
         after = row_of(budget)
         return done[action](after)
 
-    result = wait.poll(check, timeout)
+    result = wait.poll(check, timeout, cancel=cancel)
     if result['result'] == 'unavailable':
         raise MirrorError('unavailable', result['reason'], details={'before': before})
+    if result['result'] == 'cancelled':
+        raise MirrorError('cancelled', 'Confirmation cancelled after dispatch; observe before retrying',
+                          details={'before': before, 'after': after})
     if result['result'] == 'not_confirmed':
         raise MirrorError('not_confirmed', f'did not reach the requested state within {timeout:g}s; '
                                            'it may still land -- call windows before retrying',
@@ -102,7 +111,7 @@ def _spawn(argv: list[str]) -> int:
                             stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True).pid
 
 
-def _launch(args: dict) -> dict:
+def _launch(args: dict, *, cancel=None) -> dict:
     """Start a program and report the window it opened (#54).
 
     After the spawn this never raises: an error would invite a second launch.
@@ -113,6 +122,9 @@ def _launch(args: dict) -> dict:
         raise ValueError('argv must be a non-empty array of strings')
     timeout = wait._timeout(args.get('timeout'), default=5.0)
     before = {r['address'] for r in host.windows()}  # raises before anything starts
+    if cancel:
+        cancel.check()
+    control.require_agent(_generation(args), refresh=True)
     pid = _spawn(argv)
     new: list[dict] = []
 
@@ -120,7 +132,7 @@ def _launch(args: dict) -> dict:
         new[:] = [r for r in host.windows(budget) if r['address'] not in before]
         return bool(new)
 
-    result = wait.poll(check, timeout)
+    result = wait.poll(check, timeout, cancel=cancel)
     out = {'ok': True, 'pid': pid, 'waited_ms': result['waited_ms']}
     # .get: windows() keeps only the fields Hyprland sent, and nothing here may raise.
     seen = [{'address': r['address'], 'class': r.get('class'), 'title': r.get('title')} for r in new]
@@ -133,6 +145,8 @@ def _launch(args: dict) -> dict:
     elif result['result'] == 'not_confirmed':
         out['note'] = (f'no new window within {timeout:g}s; it may still appear -- '
                        'call windows, do not launch again')
+    elif result['result'] == 'cancelled':
+        out['note'] = 'Started, but confirmation was cancelled. Observe before acting.'
     else:
         out['note'] = (f"started, but windows could not be read: {result['reason']}. "
                        'Call windows; do not launch again')
@@ -185,20 +199,23 @@ def _generation(args) -> int:
     return generation
 
 
-def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
+def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None) -> dict:
     args = args or {}
+    if cancel:
+        cancel.check()
     if by == 'agent' and op in OBSERVING:
         control.watch()
     if op == 'doctor':
         return doctor()
     if op == 'status':
+        monitors = host.monitors()
         state = control.read_state()
         # `audit` names the verb rather than embedding the trail. A reader
         # asking "what happened" tries status first, and a pointer is the
         # difference between discoverable and merely present; embedding a
         # slice would put the trail in every status call including the MCP
         # one, which is the CLI-only decision in through a side door.
-        return {**state, 'monitors': host.monitors(), 'audit': 'ai-mirror audit'}
+        return {**state, 'monitors': monitors, 'audit': 'ai-mirror audit'}
     if op == 'audit':
         # NOT in OBSERVING: that marks the bar as watched for by='agent'
         # calls, and there is no agent path here -- `audit` is deliberately
@@ -265,16 +282,18 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
             data = result.stdout[:65536].decode('utf-8', 'replace') if result.returncode == 0 else ''
             return {'text': data, 'truncated': len(result.stdout) > 65536}
         if args.get('action') == 'write':
-            if by == 'agent':
-                control.require_agent(_generation(args))
+            generation = _generation(args)
+            control.require_agent(generation)
             text = args.get('text')
-            if not isinstance(text, str) or len(text.encode()) > 1 << 20:
+            data = text.encode() if isinstance(text, str) else None
+            if data is None or len(data) > 1 << 20:
                 raise ValueError('text must be a string up to 1 MiB')
             # wl-copy forks a daemon that serves the clipboard; it must not inherit our
             # stdout, which is the MCP JSON-RPC channel.
             # --type: without it wl-copy sniffs the content, and text like "d: x" is offered as
             # application/x-coff with no text target, so nothing can paste it (#92).
-            subprocess.run(['wl-copy', '--type', 'text/plain;charset=utf-8'], input=text.encode(),
+            control.require_agent(generation, refresh=True)
+            subprocess.run(['wl-copy', '--type', 'text/plain;charset=utf-8'], input=data,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10)
             return {'ok': True}
         raise ValueError('action must be read or write')
@@ -286,6 +305,9 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
         from . import a11y
         gen = control.read_state().get('generation')
         return {**a11y.find(args.get('name'), args.get('role'), args.get('app'), args.get('limit', 20)), 'generation': gen}
+    if op == 'terminal_read':
+        from . import herdr
+        return herdr.read(args.get('window'), _generation(args), args.get('pane'), mcp=by == 'agent')
     if op == 'ocr':
         from . import ocr
         region, window = args.get('region'), args.get('window')
@@ -310,7 +332,7 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
         # index: observing is not acting. A caller whose control was revoked
         # already fails on its next input with not_owner.
         from . import wait
-        return wait.until(args)
+        return wait.until(args, cancel=cancel)
     if op == 'index':
         # Read-only, and deliberately outside the ownership gate: orienting
         # before asking for control is the point of having it.
@@ -327,7 +349,7 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
             confirm = None
             if args.get('confirm') is not None:
                 from . import wait
-                confirm = wait.confirmation(args['confirm'])  # raises before anything is sent
+                confirm = wait.confirmation(args['confirm'], cancel=cancel)  # raises before anything is sent
             if needs_window(actions) and not window:
                 # A model told only "no" retries; this one says what to do.
                 raise MirrorError('invalid', 'typing must name the window it types into: '
@@ -342,21 +364,22 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
                                              'it with key ["CTRL","V"]; use key for Enter, Tab and shortcuts.')
             lines, owners = encode(actions, with_owners=True)
             if confirm is None:
-                return control.run_batch(lines, generation, window=window, owners=owners)
+                return control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel)
             _, timeout, before, finish = confirm
             try:
                 # Capped apart from timeout: a slow read must not hold the keystroke back.
                 b0 = before(1.0)
             except Exception as exc:  # noqa: BLE001 - still send; finish reports it
                 b0 = exc
-            out = control.run_batch(lines, generation, window=window, owners=owners)
+            out = control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel)
             return {**out, 'confirm': finish(b0)}
         if op == 'window':
-            return _window(args, by)
+            return _window(args, cancel=cancel)
         if op == 'launch':
-            return _launch(args)
+            return _launch(args, cancel=cancel)
         if op == 'a11y_act':
             from . import a11y
             return a11y.act(args.get('node'), args.get('action'), args.get('text'), args.get('expect'),
-                         args.get('timeout'), args.get('value'))
+                         args.get('timeout'), args.get('value'),
+                         recheck=lambda: control.require_agent(generation, refresh=True))
     raise ValueError(f'Unknown operation: {op}')
