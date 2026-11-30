@@ -4,6 +4,7 @@ on:
   push:
     branches: [master]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,3 +21,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
       - run: nix flake check -L
+  compositor:
+    # Experimental until the hosted runner has passed the guest acceptance test.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+      - name: Check guest isolation and control
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p compositor-diagnostics
+          nix run .#compositor-check -- --preflight
+          result=0
+          nix run .#compositor-check -- --diagnostics compositor-diagnostics > "$RUNNER_TEMP/ai-mirror-guest.log" 2>&1 || result=$?
+          tail -c 262144 "$RUNNER_TEMP/ai-mirror-guest.log" | tee compositor-diagnostics/guest.log
+          exit "$result"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: compositor-diagnostics
+          path: compositor-diagnostics/
+          if-no-files-found: ignore
