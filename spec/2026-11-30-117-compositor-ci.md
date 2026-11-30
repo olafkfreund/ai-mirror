@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 117
 intent: intent/2026-11-30-117-compositor-ci.md
 ---
