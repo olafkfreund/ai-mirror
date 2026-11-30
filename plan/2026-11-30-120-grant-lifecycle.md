@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 120
 spec: spec/2026-11-30-120-grant-lifecycle.md
 coders:
