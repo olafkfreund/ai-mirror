@@ -37,7 +37,22 @@
       # `ocr` (#92). English only: every language is 1.1 GiB, this adds ~41 MiB.
       tesseract = pkgs.tesseract.override { enableLanguages = [ "eng" ]; };
 
-      ai-mirror = pkgs.stdenv.mkDerivation {
+      playbackObserver = pkgs.stdenv.mkDerivation {
+        pname = "ai-mirror-playback-observer";
+        inherit version;
+        src = ./src/playback-observer;
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.pipewire ];
+        buildPhase = ''
+          $CC -Wall -Wextra -Werror main.c $(pkg-config --cflags --libs libpipewire-0.3) -o ai-mirror-playback-observer
+        '';
+        installPhase = ''
+          install -Dm755 ai-mirror-playback-observer $out/bin/ai-mirror-playback-observer
+          ${licenceFiles}
+        '';
+      };
+
+      mirrorPackage = enableAudio: pkgs.stdenv.mkDerivation {
         pname = "ai-mirror";
         inherit version;
         src = ./src;
@@ -51,13 +66,21 @@
             --set PYTHONPATH $out/lib \
             --set AI_MIRROR_HELPER ${ai-mirror-input}/bin/ai-mirror-input \
             --prefix GI_TYPELIB_PATH : ${lib.makeSearchPath "lib/girepository-1.0" [ pkgs.at-spi2-core pkgs.glib.out pkgs.gobject-introspection ]} \
-            --suffix PATH : ${lib.makeBinPath (with pkgs; [ grim wl-clipboard systemd tesseract ])}
+            --suffix PATH : ${lib.makeBinPath (with pkgs; [ grim wl-clipboard systemd tesseract ])} \
+            ${if enableAudio then ''
+              --set AI_MIRROR_AUDIO 1 \
+              --set AI_MIRROR_PLAYBACK_OBSERVER ${playbackObserver}/bin/ai-mirror-playback-observer \
+              --prefix PATH : ${lib.makeBinPath [ pkgs.pipewire pkgs.coreutils ]}
+            '' else "--unset AI_MIRROR_AUDIO"}
           makeWrapper ${python}/bin/python3 $out/libexec/ai-mirror-cursor \
             --add-flags "-m ai_mirror.cursor" --set PYTHONPATH $out/lib
           ${licenceFiles}
         '';
         meta = { mainProgram = "ai-mirror"; license = lib.licenses.mit; };
       };
+
+      ai-mirror = mirrorPackage false;
+      ai-mirror-with-audio = mirrorPackage true;
 
       # A plain directory (no symlinks inside) so omarchy-plugin-validate accepts it.
       plugin = pkgs.runCommand "ai-mirror-plugin-${version}" { } ''
@@ -90,7 +113,7 @@
       '';
     in
     {
-      packages.${system} = { inherit ai-mirror-input ai-mirror plugin cursor; default = ai-mirror; };
+      packages.${system} = { inherit ai-mirror-input ai-mirror ai-mirror-with-audio plugin cursor; default = ai-mirror; };
 
       homeManagerModules.default = { config, options, ... }:
         let cfg = config.programs.ai-mirror;
@@ -102,6 +125,7 @@
               default = "SUPER + SHIFT + ESCAPE";
               description = "Hyprland key combo that revokes agent control and releases held keys.";
             };
+            audio.enable = lib.mkEnableOption "consent-gated MCP desktop playback capture";
             a11y.enable = lib.mkOption {
               type = lib.types.bool;
               default = true;
@@ -111,7 +135,7 @@
 
           config = lib.mkIf cfg.enable (lib.mkMerge [
             {
-              home.packages = [ ai-mirror ];
+              home.packages = [ (if cfg.audio.enable then ai-mirror-with-audio else ai-mirror) ];
               home.file.".local/share/icons/ai-mirror-agent".source = "${cursor}/share/icons/ai-mirror-agent";
               # Load from ~/.config/hypr/bindings.lua with: pcall(require, "hypr.ai-mirror-binds")
               xdg.configFile."hypr/ai-mirror-binds.lua".text = ''
@@ -138,6 +162,14 @@
           cp -r ${./.} src && chmod -R u+w src && cd src
           patchShebangs bin
           XDG_RUNTIME_DIR=$TMPDIR python3 -m unittest discover -s tests -v
+          touch $out
+        '';
+        playback = pkgs.runCommand "ai-mirror-playback-check" {
+          nativeBuildInputs = [ python pkgs.dbus pkgs.jq pkgs.pipewire pkgs.wireplumber ];
+          AI_MIRROR_PLAYBACK_OBSERVER = "${playbackObserver}/bin/ai-mirror-playback-observer";
+        } ''
+          cd ${./.}
+          bash tests/check_playback.sh
           touch $out
         '';
         confirm-keys = pkgs.runCommand "ai-mirror-confirm-keys" { nativeBuildInputs = [ pkgs.nodejs ]; } ''

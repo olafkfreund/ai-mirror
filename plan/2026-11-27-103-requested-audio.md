@@ -43,3 +43,16 @@ Disable audio enablement and reconnect the affected MCP client. A code rollback 
 ## References
 
 [PipeWire recorder](https://docs.pipewire.org/page_man_pw-cat_1.html) · [PipeWire stream properties](https://docs.pipewire.org/page_man_pipewire-props_7.html)
+
+## Deviations
+
+The consent lifecycle lives in `audio.py` and the capture backend lives in
+`playback.py`. The opt-in package adds a small read-only registry observer
+linked against the pinned PipeWire library. Its core synchronization keeps
+the initial snapshot, graph change notifications and delivery check ordered.
+
+The pinned `pw-record` needs unbuffered stdout to distinguish PCM received
+before source verification. It reports exit status 1 on raw sample-count
+completion. Accept that exit only for the exact sample size, empty recorder
+stderr and a freshly verified source. MCP 2024-11-05 omits the tool because
+that revision has no audio content block.

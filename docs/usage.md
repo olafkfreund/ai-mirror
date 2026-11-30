@@ -73,6 +73,7 @@ drops queued calls and releases any grant held by the process.
 
 | Tool | Purpose |
 |---|---|
+| `audio_listen` (opt-in) | `seconds` (integer 1–5) and the active `generation`. Asks for a separate confirmation and returns an in-memory WAV of the current desktop playback mix. |
 | `status` | owner, generation, monitors `{name,x,y,w,h,scale,focused}` |
 | `control` | `mode: agent\|off` — `agent` asks the human; poll `status` until `owner` is `agent` or `off` |
 | `screenshot` | `output` (monitor name or `all`, default focused), `region [x,y,w,h]` global px, `max_size` 320–3840 (default 1280), `image`, `window` (address from `windows`: that window only, even on a hidden workspace; not with `output` or `region`). A window capture adds `window`, `visible`, `view_only` and `note` to the frame. `view_only` is true on a hidden workspace or under another window: `input` with that frame is refused (`invalid`), so switch to it and take a fresh screenshot. Do not work out global coordinates from a view-only frame's `region` and send them with `generation`: on a hidden workspace they point at whatever is on screen there. Layer surfaces (a menu, a notification) over a visible window do not make it view-only, and the image does not show them. Refused (`sensitive`) when that window is itself private, hidden or not; `invalid` for an unknown address |
@@ -224,6 +225,29 @@ ai-mirror a11y-act --generation N 3.0.2.5 set_value --value 3.5 | ai-mirror a11y
 ai-mirror doctor
 ai-mirror mcp
 ```
+
+## Desktop playback samples
+
+Set `programs.ai-mirror.audio.enable = true` in the Home Manager module and
+reconnect the MCP client after applying the configuration. The
+`ai-mirror-with-audio` flake package is also an explicit opt-in. The tool
+is available to clients negotiating MCP `2025-03-26` or later.
+
+For every capture, the person at the desktop gets a separate 15-second
+confirmation that shows the requested duration. A distinct playback indicator
+stays visible while capture runs. The normal kill switch or `ai-mirror control off`
+stops it. The active MCP server needs its own desktop grant.
+
+The sample covers the default PipeWire output sink, including playback from
+other apps, notifications and calls. The tool uses that sink's monitor and
+refuses a missing or changed source. It returns one to five seconds of mono
+16-bit PCM at 16 kHz as `audio/wav`, with no recording file. Denial, revocation,
+client cancellation, indicator loss or a change to the recorder links discards
+the sample.
+
+The TypeScript MCP client `@modelcontextprotocol/client` 2.4.0 decoded synthetic
+WAV results over stdio in legacy and 2026-07-28 modes. Availability to a model
+depends on the host application's handling of audio content.
 
 ## Accessibility per toolkit
 

@@ -26,7 +26,7 @@ class AgentIndicator(unittest.TestCase):
         for line in ('model: Quickshell.screens\n', 'omarchy-ai-mirror-frame', 'mask: Region {}', 'WlrKeyboardFocus.None', 'WlrLayer.Top',
                      'border.width: root.agent ? 4 : 0'):
             self.assertIn(line, frame)
-        self.assertNotIn('visible:', frame)
+        self.assertNotIn('visible:', frame[:frame.index('Rectangle {')])
 
     def test_cursor_configs_point_at_images_that_hold_the_hotspot(self):
         cfgs = sorted(CURSOR.glob('*.cfg'))

@@ -16,6 +16,10 @@ Item {
   readonly property bool pending: state !== null && state.owner === "pending"
   // Display only, like the bar: state.json is the gate, these just follow it (#78).
   readonly property bool agent: state !== null && state.owner === "agent"
+  property var audio: null
+  readonly property bool currentAudio: agent && audio !== null
+                                      && audio.generation === state.generation
+  readonly property bool audioRecording: currentAudio && audio.phase === "approved"
   property string wantedMode: ""
   property string appliedMode: ""
   property string runningMode: ""
@@ -32,10 +36,38 @@ Item {
   onWantedModeChanged: applyCursor()
 
   AgentCommand { id: command }
+  AgentCommand { id: indicatorCommand }
 
   AgentConfirmDialog {
-    request: root.pending ? root.state.request : null
+    request: root.pending ? root.state.request
+      : (root.currentAudio && root.audio.phase === "pending" ? root.audio : null)
     command: command
+  }
+
+  FileView {
+    id: audioFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/audio.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try { root.audio = JSON.parse(String(text() || "")) } catch (e) { root.audio = null }
+    }
+    onLoadFailed: root.audio = null
+  }
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.agent && root.audio === null
+    onTriggered: audioFile.reload()
+  }
+
+  Timer {
+    interval: 400
+    repeat: true
+    running: root.audioRecording && Quickshell.screens.length > 0
+    onTriggered: indicatorCommand.run(["_audio-ui", "visible", String(root.audio.id)])
   }
 
   FileView {
@@ -85,6 +117,21 @@ Item {
         color: "transparent"
         border.width: root.agent ? 4 : 0
         border.color: Commons.Color.urgent
+      }
+      Rectangle {
+        visible: root.audioRecording
+        anchors { top: parent.top; horizontalCenter: parent.horizontalCenter }
+        width: captureText.implicitWidth + 32
+        height: captureText.implicitHeight + 12
+        color: Commons.Color.menu.background
+        border.color: Commons.Color.urgent
+        Text {
+          id: captureText
+          anchors.centerIn: parent
+          text: "Capturing desktop playback"
+          color: Commons.Color.menu.text
+          font.bold: true
+        }
       }
     }
   }
