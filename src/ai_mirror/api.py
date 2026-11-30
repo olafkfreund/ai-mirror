@@ -467,7 +467,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         # difference between discoverable and merely present; embedding a
         # slice would put the trail in every status call including the MCP
         # one, which is the CLI-only decision in through a side door.
-        return {**state, 'monitors': monitors, 'audit': 'ai-mirror audit'}
+        return {**state, 'observation_mode': observation_mode, 'monitors': monitors, 'audit': 'ai-mirror audit'}
     if op == 'audit':
         # NOT in OBSERVING: that marks the bar as watched for by='agent'
         # calls, and there is no agent path here -- `audit` is deliberately
@@ -557,6 +557,13 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         from . import a11y
         gen = control.read_state().get('generation')
         return {**a11y.find(args.get('name'), args.get('role'), args.get('app'), args.get('limit', 20)), 'generation': gen}
+    if op == 'browser_read':
+        from . import browser
+        if by != 'agent':
+            raise MirrorError('not_owner', 'the browser reader is available only through MCP')
+        result = browser.read(_generation(args), can_observe)
+        control.watch()
+        return result
     if op == 'terminal_read':
         from . import herdr
         return herdr.read(args.get('window'), _generation(args), args.get('pane'), mcp=by == 'agent')

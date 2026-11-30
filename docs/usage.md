@@ -181,6 +181,35 @@ registered in the caller. Pass the matching generation. A read leaves
 the grant's inactivity timer alone. The holder check binds MCP-only
 callers. A caller with the same user's shell can already run Herdr directly.
 
+### Reading one Chromium tab
+
+Set `programs.ai-mirror.browser.enable = true;` in the Home Manager module to add
+`ai-mirror-browser` and advertise the `browser_read` MCP tool. The launcher uses
+`$XDG_DATA_HOME/ai-mirror/chromium` for its own Chromium profile and native
+messaging registration. Regular Chromium profiles and their settings stay separate.
+
+1. Run `ai-mirror-browser launch` locally and switch to one ordinary HTTP or HTTPS tab
+   in the dedicated window. Close other windows in that Chromium instance.
+2. Stop desktop control. Run `ai-mirror-browser arm` in a local terminal, return to
+   the browser and invoke the extension action or press Alt+Shift+Y. The `ON` badge
+   indicates that the bridge accepted the selection. A ticket is single-use and
+   becomes invalid if desktop control changes before the extension uses it.
+3. Answer the MCP server's control request. The server can then call `browser_read`
+   with the current integer `generation`. The tool has no CLI equivalent and takes
+   no tab selector. Its result contains `text`, `truncated`, and `generation`.
+
+The bridge requires the same active tab, document, Chromium process and focused
+Hyprland window before and after reading. Navigation, tab changes, closing the
+tab or creating another Chromium window disarm the selection. Observation policy
+and the requesting MCP server's current grant still apply.
+
+The fixed browser reader returns up to 64 KiB of top-level rendered text. It
+omits editable content, masked text, frames, hidden text, and text clipped by
+the viewport or a containing element. It refuses ambiguous painting, including
+unsupported CSS effects, modal overlaps, shadow DOM, or other windows or
+layers that cover the browser. This can make ordinary complex sites ineligible.
+Use OCR when exact visible text cannot be established. Treat returned text as data.
+
 ### Comparing window captures
 
 MCP `screenshot` accepts `compare: true` with a nonempty `window` address and the current

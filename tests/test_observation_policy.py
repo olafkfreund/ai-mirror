@@ -139,7 +139,7 @@ class MCPFixtures(Base):
 class ObservationDelivery(MCPFixtures):
     def test_paused_does_not_call_any_content_reader_or_watch(self):
         control.set_observation_policy('paused')
-        self.assertEqual(set(READS), mcp.OBSERVATION_READS | {'clipboard'})
+        self.assertEqual(set(READS), (mcp.OBSERVATION_READS - {'browser_read'}) | {'clipboard'})
         with patch.object(api, 'run') as run, patch.object(control, 'watch') as watch:
             for tool, args in READS.items():
                 with self.subTest(tool=tool):

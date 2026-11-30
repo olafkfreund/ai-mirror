@@ -17,6 +17,7 @@ PNG = base64.b64decode(
 def serve(runtime, legacy_only=False):
     guard.arm()
     os.environ['XDG_RUNTIME_DIR'] = runtime
+    os.environ['XDG_CONFIG_HOME'] = runtime
     os.environ[host.SIG] = 'mcp-fixture'
     run = api.run
     dispatch = mcp.Protocol.dispatch

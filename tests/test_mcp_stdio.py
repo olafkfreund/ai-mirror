@@ -119,7 +119,7 @@ class StdioTests(unittest.TestCase):
             self.assertEqual(self.request(method, meta)['error']['code'], -32601)
         result = self.request('tools/list', meta)['result']
         self.assertEqual(result['resultType'], 'complete')
-        self.assertEqual({tool['name'] for tool in result['tools']}, set(mcp.SPECS))
+        self.assertEqual({tool['name'] for tool in result['tools']}, set(mcp.SPECS) - {'browser_read'})
         self.assertEqual((result['ttlMs'], result['cacheScope']), (0, 'public'))
         self.assertEqual(self.request('tools/call', {**meta, 'name': 'missing'})['error']['code'], -32602)
         self.assertEqual(self.request('tools/call', {**meta, 'name': 'wait', 'arguments': []})['error']['code'], -32602)

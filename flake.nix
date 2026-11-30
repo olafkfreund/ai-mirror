@@ -84,6 +84,8 @@
                   --set AI_MIRROR_PLAYBACK_OBSERVER ${playbackObserverFor pkgs}/bin/ai-mirror-playback-observer \
                   --prefix PATH : ${lib.makeBinPath [ pkgs.pipewire pkgs.coreutils ]}
                 '' else "--unset AI_MIRROR_AUDIO"}
+              makeWrapper ${python}/bin/python3 $out/libexec/ai-mirror-browser \
+                --add-flags "-m ai_mirror.browser" --set PYTHONPATH $out/lib
               makeWrapper ${python}/bin/python3 $out/libexec/ai-mirror-cursor \
                 --add-flags "-m ai_mirror.cursor" --set PYTHONPATH $out/lib
               ${licenceFiles}
@@ -139,6 +141,53 @@
       python = pythonFor pkgs;
       tesseract = tesseractFor pkgs [ ];
       inherit (self.packages.${system}) ai-mirror-input ai-mirror ai-mirror-overlay plugin cursor;
+      browserLauncher = pkgs: ai-mirror:
+        let
+          browser-native = pkgs.writeShellApplication {
+            name = "ai-mirror-browser-native";
+            text = ''
+              exec ${ai-mirror}/libexec/ai-mirror-browser native "$@"
+            '';
+          };
+          browser-manifest = pkgs.replaceVars ./browser/native-host.json {
+            native = lib.getExe browser-native;
+          };
+          browser-extension = pkgs.runCommand "ai-mirror-browser-extension" { } ''
+            mkdir -p "$out"
+            cp ${./browser/manifest.json} "$out/manifest.json"
+            cp ${./browser/worker.js} "$out/worker.js"
+            cp ${./browser/viewport.js} "$out/viewport.js"
+          '';
+          browser-launcher = pkgs.writeShellApplication {
+            name = "ai-mirror-browser";
+            text = ''
+              export AI_MIRROR_BROWSER_MANIFEST=${browser-manifest}
+              export AI_MIRROR_BROWSER_EXTENSION=${browser-extension}
+              export AI_MIRROR_CHROMIUM=${lib.getExe pkgs.chromium}
+              export AI_MIRROR_CHROMIUM_EXE=${pkgs.chromium.browser}/libexec/chromium/chromium
+              exec ${ai-mirror}/libexec/ai-mirror-browser "$@"
+            '';
+          };
+        in browser-launcher;
+
+      browser-launcher = browserLauncher pkgs ai-mirror;
+      browser-reader-test = import ./tests/browser/guest.nix { inherit pkgs ai-mirror browser-launcher plugin; };
+      browser-reader-check = pkgs.writeShellApplication {
+        name = "browser-reader-check";
+        inheritPath = false;
+        runtimeInputs = [ pkgs.coreutils ];
+        text = ''
+          if [[ $# != 1 || ( "$1" != "--prove-binding" && "$1" != "--bridge" ) ]]; then
+            echo "usage: browser-reader-check --prove-binding|--bridge" >&2
+            exit 2
+          fi
+          work=$(mktemp -d)
+          trap 'rm -r -- "$work"' EXIT
+          cd "$work"
+          env -i PATH="$PATH" HOME="$work" TMPDIR="$work" ${lib.getExe browser-reader-test.driver} -o "$work"
+        '';
+      };
+
       compositor-test = import ./tests/compositor/guest.nix { inherit pkgs ai-mirror plugin; };
       compositor-check = pkgs.writeShellApplication {
         name = "compositor-check";
@@ -220,7 +269,7 @@
         let targetPkgs = nixpkgs.legacyPackages.${target};
         in packagesFor targetPkgs [ ] false // {
           ai-mirror-with-audio = (packagesFor targetPkgs [ ] true).ai-mirror;
-        } // lib.optionalAttrs (target == system) { inherit compositor-check; }
+        } // lib.optionalAttrs (target == system) { inherit compositor-check browser-reader-check; }
       );
 
       homeManagerModules.default = { config, options, pkgs, ... }:
@@ -247,6 +296,7 @@
               default = "SUPER + SHIFT + ESCAPE";
               description = "Hyprland key combo that revokes agent control and releases held keys.";
             };
+            browser.enable = lib.mkEnableOption "the ai-mirror reader for a dedicated Chromium profile";
             audio.enable = lib.mkEnableOption "consent-gated MCP desktop playback capture";
             a11y.enable = lib.mkOption {
               type = lib.types.bool;
@@ -271,6 +321,10 @@
                 message = "programs.ai-mirror.integration = nixarchy requires programs.nixarchy.plugins.";
               }];
             }
+            (lib.mkIf cfg.browser.enable {
+              home.packages = [ (browserLauncher targetPkgs ai-mirror) ];
+              xdg.configFile."ai-mirror/browser-enabled".text = "1\n";
+            })
             (lib.mkIf cfg.a11y.enable {
               home.sessionVariables = {
                 QT_LINUX_ACCESSIBILITY_ALWAYS_ON = "1";
@@ -301,6 +355,7 @@
         };
 
       checks.${system} = {
+        browser-reader = browser-reader-test;
         unittest = pkgs.runCommand "ai-mirror-unittest" { nativeBuildInputs = [ python ]; } ''
           cp -r ${./.} src && chmod -R u+w src && cd src
           patchShebangs bin
