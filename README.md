@@ -147,6 +147,7 @@ programs.ai-mirror = {
   enable = true;
   # killSwitch = "SUPER + SHIFT + ESCAPE";
   # a11y.enable = true;   # GTK/Qt accessibility so a11y_* tools see your apps
+  # ocr.languages = [ "eng" "deu" ];  # add German OCR
 };
 ```
 

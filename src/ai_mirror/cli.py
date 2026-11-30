@@ -114,6 +114,7 @@ def build_parser():
     p.add_argument('--window', help='window address, from windows')
     p.add_argument('--region', type=region)
     p.add_argument('--find', help='fuzzy match')
+    p.add_argument('--language', help='installed Tesseract language (default: eng)')
     p.add_argument('--limit', type=int, default=50)
     p = commands.add_parser('terminal-read', help='read a visible Herdr pane under an active CLI grant')
     p.add_argument('--window', required=True, help='window address, from windows')
