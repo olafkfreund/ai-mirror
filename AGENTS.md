@@ -25,7 +25,7 @@ Full reference: `docs/usage.md`.
 | `src/ai_mirror/cli.py` | argparse → `api.run`, prints JSON; stops the helper on exit |
 | `src/ai_mirror/mcp.py` | Hand-rolled stdio JSON-RPC server: tool schemas + validation, frames (`observe`, `from_frame`), SIGUSR1 → `HELPER.abort()`, revokes agent grants on exit |
 | `src/ai_mirror/api.py` | Single dispatcher for CLI/MCP/bar; ownership gate for mutating ops; clipboard, launch |
-| `src/ai_mirror/control.py` | State file, `set_owner` (asks), `confirm_request`/`deny_request` (answer), `audit`, `watch`, `require_agent`, MCP server registry + `signal_servers`, `Helper` (ai-mirror-input process), `run_batch`, `screenshot` (grim) |
+| `src/ai_mirror/control.py` | State file, `set_owner` (asks), `confirm_request`/`deny_request` (answer), `audit`, `watch`, `require_agent`, server identity, grant watchdog and scoped helper signaling, `Helper` (ai-mirror-input process), `run_batch`, `screenshot` (grim) |
 | `src/ai_mirror/host.py` | `hyprctl`: monitors, `layout_box`, windows, `window_dispatch` (validated Lua) |
 | `src/ai_mirror/input.py` | Actions → helper lines `M x y` / `B code 0\|1` / `S dx dy` / `K code 0\|1` / `P code…` (a tap in one flush, #89) / `T utf8`; evdev key table |
 | `src/ai_mirror/wait.py` | Polls Hyprland state until one named prerequisite holds or a deadline passes. No events: a prerequisite that already holds never transitions |
@@ -40,7 +40,8 @@ Full reference: `docs/usage.md`.
 | `plugin/AgentConfirmDialog.qml` | The human's half of the gate: layer-shell dialog over everything, exclusive keyboard focus, keys in the first second deny; after that `A` allows (`ConfirmKeys.js`) |
 | `plugin/ConfirmKeys.js` | The dialog's key rule as one pure function, `decide(state, key, modifiers, autoRepeat)`; tested by `tests/test_confirm_keys.mjs` (`node --test`) |
 | `cursor/` | Agent cursor art + xcursorgen configs; built into `packages.cursor`, no `Inherits` (#78) |
-| `plugin/Overlay.qml` | Owns the one confirm dialog: the shell creates the overlay once, not per bar (#58); switches the cursor theme and draws the frame |
+| `plugin/AgentOverlay.qml` | Owns the one confirm dialog, switches the cursor theme, and draws the always-mapped frame |
+| `plugin/Overlay.qml`, `plugin/Standalone.qml` | Nixarchy theme adapter and standalone Quickshell host for the shared overlay |
 | `plugin/` | Omarchy bar widget: `FileView` on the state file, click asks for control; `@ai-mirror@` substituted by Nix |
 | `flake.nix` | `packages.{ai-mirror,ai-mirror-input,plugin,cursor}`, `homeManagerModules.default`, `checks`, `devShells` |
 | `tests/test_invariants.py` | Fast regressions (no Wayland); `tests/smoke.py` live desktop check |
@@ -59,18 +60,22 @@ Full reference: `docs/usage.md`.
   CLI. **`ssh host ai-mirror mcp` is such a shell**, so every remote configuration is in the
   weaker case, not the stronger one. Do not add machinery claiming more, and do not describe
   the dialog as a boundary for remote use.
-- **Generation + owner gate all mutating operations.** `set_owner` bumps generation on every change.
-- **`run_batch` re-reads the state before every helper line** and sends `C` (release all) on
-  *every* failure path — state change, helper error, non-`OK` ack.
-- **Kill switch = state write + SIGUSR1** to pid-verified servers in `ai-mirror/mcp.d/`. Only the
-  process that owns a virtual keyboard can release it, so the signal closes the helper's stdin.
+- **Owner, holder, generation and compositor instance gate every mutation.** The holder is
+  the requesting MCP server's PID and birth time or the explicit CLI owner. Only admitted
+  writes refresh the monotonic inactivity deadline. The watchdog enforces expiry without traffic.
+- **`run_batch` rechecks after target lookup and before every helper line.** It sends `C` to
+  release held input on failure when the helper is still live.
+- **Revocation publishes the new generation before signaling.** SIGUSR1 goes only to the
+  PID-verified CLI and MCP processes with live helpers for the revoked grant. Accessibility
+  restoration and audit follow release.
 - **No free-form string reaches `hyprctl dispatch`.** Addresses, workspaces, ints and enums are
   validated in `host.window_dispatch`. `launch` uses argv without a shell.
 - **Nothing inherits the MCP stdout** (the JSON-RPC channel): child processes get `DEVNULL`
   (`wl-copy` forks a long-lived daemon).
 - **Unexpected exceptions never kill the MCP server**: tool errors become `isError` results,
   protocol errors `-32603`; only unknown methods are `-32601`.
-- Every coordinate goes through `input.point` (integer, non-negative).
+- Every absolute pointer coordinate goes through `input.point` as a signed global integer.
+  Layout checks reject points outside active outputs before translating to helper coordinates.
 - The plugin directory contains no symlinks (Nixarchy's validator rejects them).
 - **The frame surface is always mapped.** Only its border follows the owner. A frame that maps at
   the grant is a new surface to `_refuse_new_surfaces` and refuses all typing (#78).
@@ -85,6 +90,11 @@ nix build .#ai-mirror .#ai-mirror-input .#plugin
 AI_MIRROR_HELPER=$(nix build .#ai-mirror-input --print-out-paths)/bin/ai-mirror-input python3 tests/smoke.py   # moves the mouse
 ```
 
+From a shell without desktop session variables, `nix run .#compositor-check` tests
+consent and input release in a disposable QEMU guest. See
+[Isolated compositor check](docs/usage.md#isolated-compositor-check) for preflight,
+fixture hooks and failure diagnostics. `tests/smoke.py` targets your live desktop.
+
 Style: stdlib Python (PyGObject only for a11y), JSON in/out, small functions, no new
 dependencies. New tool = `api.run` branch + `mcp.TOOLS` entry + CLI subcommand + test.
 
@@ -94,6 +104,11 @@ desktop", so its reader is the person deciding whether to trust that agent, and
 handing a trust artifact to the party being trusted is the machinery this file
 already says not to add. `tests/test_audit.py` asserts the absence, so completing
 the recipe here fails a test rather than passing review (#44).
+
+`browser_read` is MCP-only and opt-in. It applies the caller's current
+grant and observation policy to the one locally armed Chromium document.
+`ai-mirror-browser` launches the dedicated profile or prepares a one-shot
+local arming ticket while control is off.
 
 `events` is the opposite exception: MCP-only, because only the long-running server
 can keep a buffer (#95); `tests/test_events.py` asserts the absence.
@@ -121,8 +136,8 @@ does not pay for it again. Re-measure anything marked *(machine-specific)*.
 then `control agent` bumps it, so a generation cached across a handover is stale
 and every action silently fails.
 
-**CLI, not just MCP.** `ai-mirror input --generation N '<json-array>'` does
-everything the MCP tool does. A script driving the desktop end-to-end beats an
+**CLI input.** Request and confirm a CLI grant before running
+`ai-mirror input --generation N '<json-array>'`. A script driving the desktop end-to-end beats an
 agent doing it turn by turn: each MCP round trip is dead air in a recording and
 a visible stutter on screen.
 

@@ -1,9 +1,13 @@
 """One operation dispatcher shared by the CLI, the bar widget and MCP."""
 from __future__ import annotations
 
+import configparser
 import os
+import re
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 from . import control, guard, host
@@ -25,7 +29,20 @@ def _rdp_client(cls) -> bool:
     return 'freerdp' in cls or cls == 'org.remmina.remmina'
 
 
-def _window(args: dict, by: str = 'human') -> dict:
+def _readback_allowed(can_observe) -> bool:
+    return can_observe is None or can_observe()
+
+
+def status_summary(state: dict, mode: str) -> dict:
+    summary = {'owner': state.get('owner', 'off'), 'generation': state.get('generation', 0),
+               'observation_mode': mode}
+    if summary['owner'] == 'pending' and isinstance(state.get('request'), dict):
+        request = state['request']
+        summary['request'] = {key: request[key] for key in ('id', 'by', 'since', 'expires') if key in request}
+    return summary
+
+
+def _window(args: dict, *, cancel=None, can_observe=None) -> dict:
     """Read, act, confirm (#53): the dispatch returning says nothing happened."""
     from . import wait
     action, address, enabled = args.get('action'), args.get('address'), args.get('enabled')
@@ -69,24 +86,39 @@ def _window(args: dict, by: str = 'human') -> dict:
     ok = {'ok': True, 'action': action, 'address': address}
     if action in holds and holds[action]():
         return {**ok, 'changed': False, 'verified': True, 'before': before, 'after': before, 'waited_ms': 0}
-    if by == 'agent':  # the queries above may have found a restarted Hyprland and revoked the grant
-        control.require_agent(_generation(args))
-    host.ctl('dispatch', dispatcher)
+    generation = _generation(args)
+
+    def recheck():
+        if cancel:
+            cancel.check()
+        control.require_agent(generation, refresh=True)
+
+    recheck()
+    host.ctl('dispatch', dispatcher, before_retry=recheck)
+    if not _readback_allowed(can_observe):
+        return {**ok, 'delivered': True}
 
     after = None
 
     def check(budget):
         nonlocal after
+        if not _readback_allowed(can_observe):
+            return True
         after = row_of(budget)
         return done[action](after)
 
-    result = wait.poll(check, timeout)
+    result = wait.poll(check, timeout, cancel=cancel)
+    if not _readback_allowed(can_observe):
+        return {**ok, 'delivered': True}
     if result['result'] == 'unavailable':
-        raise MirrorError('unavailable', result['reason'], details={'before': before})
+        raise MirrorError('unavailable', result['reason'], details={'before': before, 'delivered': True})
+    if result['result'] == 'cancelled':
+        raise MirrorError('cancelled', 'Confirmation cancelled after dispatch; observe before retrying',
+                          details={'before': before, 'after': after})
     if result['result'] == 'not_confirmed':
         raise MirrorError('not_confirmed', f'did not reach the requested state within {timeout:g}s; '
                                            'it may still land -- call windows before retrying',
-                          details={'before': before, 'after': after, 'waited_ms': result['waited_ms']})
+                          details={'before': before, 'after': after, 'waited_ms': result['waited_ms'], 'delivered': True})
     center = action == 'center'
     # Confirmed after a dispatch that 'holds' did not skip: the state changed by
     # definition. Comparing whole rows would hang it on focusHistoryID and titles.
@@ -95,76 +127,299 @@ def _window(args: dict, by: str = 'human') -> dict:
             'waited_ms': result['waited_ms']}
 
 
-def _spawn(argv: list[str]) -> int:
-    """The one process launch starts. Guarded: tests stub this, never Popen."""
+def _desktop_file(desktop_id: str) -> Path:
+    if (not isinstance(desktop_id, str) or '..' in desktop_id
+            or not re.fullmatch(r'[A-Za-z0-9._-]{1,247}\.desktop', desktop_id)):
+        raise ValueError('desktop_id must be an installed ASCII desktop-entry ID ending in .desktop')
+    home = os.environ.get('XDG_DATA_HOME') or str(Path.home() / '.local/share')
+    data_dirs = os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'
+    for base in [Path(home), *map(Path, data_dirs.split(':'))]:
+        if not base.is_absolute():
+            continue
+        root = base / 'applications'
+        for directory, children, files in os.walk(root):
+            directory = Path(directory)
+            prefix = ''.join(part + '-' for part in directory.relative_to(root).parts)
+            children[:] = sorted(name for name in children if desktop_id.startswith(prefix + name + '-'))
+            if desktop_id[len(prefix):] in files:
+                path = directory / desktop_id[len(prefix):]
+                _check_desktop_entry(path)
+                return path
+    raise MirrorError('unavailable', 'desktop_id does not identify an installed application')
+
+
+def _check_desktop_entry(path: Path) -> None:
+    parser = configparser.ConfigParser(interpolation=None, delimiters=('=',),
+                                       comment_prefixes=('#',), default_section='')
+    parser.optionxform = str
+    invalid = 'desktop entry is malformed or is not an application'
+    try:
+        if not path.is_file():
+            raise ValueError(invalid)
+        with path.open(encoding='utf-8') as source:
+            parser.read_file(source)
+        entry = parser['Desktop Entry']
+        flags = [entry.get(key, 'false') for key in ('Hidden', 'NoDisplay', 'DBusActivatable')]
+        if any(flag not in ('true', 'false') for flag in flags):
+            raise ValueError(invalid)
+        hidden, no_display, dbus = flags
+        if hidden == 'true' or no_display == 'true':
+            raise MirrorError('unavailable', 'desktop entry is hidden from the application launcher')
+        if (entry.get('Type') != 'Application' or not entry.get('Name')
+                or (dbus != 'true' and not entry.get('Exec'))
+                or any('\n' in value or '\0' in value for value in entry.values())):
+            raise ValueError(invalid)
+        # A semicolon escaped in the file is part of a value, not a separator.
+        escapes = {'s': ' ', 't': '\t', 'n': '\n', 'r': '\r', ';': ';', '\\': '\\'}
+
+        def unescape(value):
+            return re.sub(r'\\(.)|\\$', lambda m: escapes[m[1]], value)
+
+        def desktop_names(key):
+            value = entry.get(key, '')
+            if not re.fullmatch(r'(?:\\[sntr;\\]|[^\\])*', value):
+                raise ValueError(invalid)
+            return {unescape(part) for part in re.findall(r'(?:\\.|[^;\\])+', value)}
+
+        only, excluded = desktop_names('OnlyShowIn'), desktop_names('NotShowIn')
+        if only & excluded:
+            raise ValueError(invalid)
+        visible = 'OnlyShowIn' not in entry
+        for desktop in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'):
+            if desktop in only or desktop in excluded:
+                visible = desktop in only
+                break
+        if not visible:
+            raise MirrorError('unavailable', 'desktop entry is hidden on the current desktop')
+        if 'TryExec' in entry and not shutil.which(unescape(entry['TryExec'])):
+            raise MirrorError('unavailable', 'desktop entry TryExec is unavailable')
+    except (OSError, configparser.Error, KeyError, ValueError) as exc:
+        raise MirrorError('invalid', invalid) from exc
+
+
+def _spawn(argv: list[str], generation: int) -> subprocess.Popen:
+    """The one process launch seam. Tests stub this, never its real Popen."""
+    control.require_agent(generation, refresh=True)
     guard.check('api._spawn', 'api._spawn')
-    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True).pid
+    try:
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError as exc:
+        raise MirrorError('unavailable', f'could not start launcher: {exc}') from exc
 
 
-def _launch(args: dict) -> dict:
-    """Start a program and report the window it opened (#54).
-
-    After the spawn this never raises: an error would invite a second launch.
-    """
+def _launch(args: dict, by: str, generation: int, *, cancel=None) -> dict:
+    """Activate an installed app for MCP or start a CLI process and verify its window."""
     from . import wait
+
+    timeout = wait._timeout(args.get('timeout'), default=5.0)
+    started = time.monotonic()
+
+    def remaining():
+        return max(0, timeout - (time.monotonic() - started))
+
+    if by == 'agent':
+        if 'argv' in args:
+            raise ValueError('MCP launch now uses desktop_id instead of argv')
+        desktop_id = args.get('desktop_id')
+        path = _desktop_file(desktop_id)
+        if cancel:
+            cancel.check()
+        launcher = _spawn([os.environ.get('AI_MIRROR_GIO', 'gio'), 'launch', str(path)], generation)
+        try:
+            while True:
+                budget = remaining()
+                if cancel and cancel.is_set():
+                    raise subprocess.TimeoutExpired('gio', 0)
+                try:
+                    code = launcher.wait(timeout=min(0.1, budget) if cancel else budget)
+                    break
+                except subprocess.TimeoutExpired:
+                    if not cancel or remaining() <= 0:
+                        raise
+        except subprocess.TimeoutExpired:
+            threading.Thread(target=launcher.wait, daemon=True).start()
+            code = None
+        except (OSError, subprocess.SubprocessError):
+            code = None
+        # A failed acknowledgement from a D-Bus app can follow activation.
+        return {'ok': True, 'verified': False, 'desktop_id': desktop_id,
+                'activation': 'sent' if code == 0 else 'uncertain',
+                'note': 'Window ownership is unverified. Call windows; do not launch again.'}
+
     argv = args.get('argv')
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and '\0' not in a for a in argv):
         raise ValueError('argv must be a non-empty array of strings')
-    timeout = wait._timeout(args.get('timeout'), default=5.0)
-    before = {r['address'] for r in host.windows()}  # raises before anything starts
-    pid = _spawn(argv)
-    new: list[dict] = []
+    before = {r['address'] for r in host.windows(remaining() if timeout else 0.1)}
+    if cancel:
+        cancel.check()
+    process = _spawn(argv, generation)
+    pid = process.pid
+    identity = None
+    new = []
 
     def check(budget):
-        new[:] = [r for r in host.windows(budget) if r['address'] not in before]
+        nonlocal identity
+        observed = control.proc_start(pid)
+        if identity is None:
+            identity = observed
+        if not identity or observed != identity:
+            return True
+        rows = host.windows(min(budget, remaining()) if timeout else budget)
+        if control.proc_start(pid) != identity:
+            return True
+        new[:] = [r for r in rows if r['address'] not in before
+                  and r.get('pid') == pid and r.get('xwayland') is False]
         return bool(new)
 
-    result = wait.poll(check, timeout)
-    out = {'ok': True, 'pid': pid, 'waited_ms': result['waited_ms']}
-    # .get: windows() keeps only the fields Hyprland sent, and nothing here may raise.
+    result = wait.poll(check, remaining(), cancel=cancel)
+    out = {'ok': True, 'pid': pid, 'waited_ms': result['waited_ms'], 'verified': False}
     seen = [{'address': r['address'], 'class': r.get('class'), 'title': r.get('title')} for r in new]
-    if result['result'] == 'confirmed':
-        if len(seen) == 1:
-            out.update(seen[0])
-            out['window'] = out.pop('address')
-        else:
-            out['candidates'] = seen
-    elif result['result'] == 'not_confirmed':
-        out['note'] = (f'no new window within {timeout:g}s; it may still appear -- '
-                       'call windows, do not launch again')
-    else:
-        out['note'] = (f"started, but windows could not be read: {result['reason']}. "
-                       'Call windows; do not launch again')
+    if len(seen) == 1:
+        return {**out, 'verified': True, 'window': seen[0]['address'],
+                'class': seen[0]['class'], 'title': seen[0]['title']}
+    if seen:
+        out['candidates'] = seen
+    reason = ('Multiple windows belong to the process' if seen else 'No attributable window observed')
+    if result['result'] == 'unavailable':
+        reason = f"Windows could not be read: {result['reason']}"
+    out['note'] = f'{reason}. Call windows; do not launch again.'
     return out
 
 
 SESSION_VARS = ('HYPRLAND_INSTANCE_SIGNATURE', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR')
 
 
-def doctor() -> dict:
-    """Binaries, the helper, and whether the compositor can actually be reached.
+PROBE_ERRORS = (MirrorError, RuntimeError, ValueError, OSError, subprocess.SubprocessError)
+WAYLAND_CAPABILITIES = ('pointer', 'keyboard', 'monitor_capture', 'window_capture')
+COPY_CAPTURE = 'ext_image_copy_capture_manager_v1'
+OUTPUT_SOURCE = 'ext_output_image_capture_source_manager_v1'
+WINDOW_PROTOCOLS = {'ext_foreign_toplevel_list_v1', 'ext_foreign_toplevel_image_capture_source_manager_v1',
+                    COPY_CAPTURE, 'wl_shm'}
 
-    The binaries were always the easy half. Every subcommand goes through
-    Hyprland, so a session that cannot reach it fails at everything -- and
-    until #32 this reported ok in exactly that case, which is the one case a
-    self-check exists for. A non-login shell (ssh, a systemd unit, a cron job)
-    is the usual way to arrive here without a session.
-    """
-    missing = [c for c in ('hyprctl', 'grim', 'wl-copy', 'wl-paste', 'busctl') if not shutil.which(c)]
+
+def _capability(status, reason):
+    return {'status': status, 'reason': reason}
+
+
+def _a11y_capability():
+    try:
+        import gi
+        gi.require_version('Atspi', '2.0')
+    except (ImportError, ValueError):
+        return _capability('unavailable', 'AT-SPI bindings or typelib are missing')
+    # Ask the bus daemon directly so a diagnostic never activates org.a11y.Bus.
+    try:
+        result = subprocess.run(['busctl', '--user', 'call', 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+                                 'org.freedesktop.DBus', 'NameHasOwner', 's', 'org.a11y.Bus'],
+                                capture_output=True, text=True, timeout=host.PROBE_TIMEOUT,
+                                stdin=subprocess.DEVNULL)
+    except PROBE_ERRORS as exc:
+        return _capability('unavailable', f'Could not query the accessibility bus: {exc}')
+    if result.returncode or result.stdout.strip() != 'b true':
+        return _capability('unavailable', 'No running AT-SPI service found on the session bus')
+    return _capability('available', 'AT-SPI bindings and the session bus service are present')
+
+
+def _capture_capabilities(advertised, env, grim):
+    if not grim:
+        return _capability('unavailable', 'grim is missing'), _capability('unavailable', 'grim is missing')
+    try:
+        help_text = subprocess.run([grim, '-h'], capture_output=True, text=True,
+                                   timeout=host.PROBE_TIMEOUT, stdin=subprocess.DEVNULL)
+        text = help_text.stdout + help_text.stderr
+        if help_text.returncode or not re.search(r'^\s+-g\s', text, re.MULTILINE):
+            raise ValueError('grim help did not describe the required -g option')
+    except PROBE_ERRORS as exc:
+        reason = f'Could not inspect the selected grim: {exc}'
+        return _capability('unavailable', reason), _capability('unavailable', reason)
+    has_toplevel = bool(re.search(r'^\s+-T\s', text, re.MULTILINE))
+    if not {'wl_output', 'wl_shm'} <= advertised.keys():
+        monitor = _capability('unsupported', 'Missing Wayland output or shared-memory interface')
+    elif has_toplevel and OUTPUT_SOURCE in advertised:
+        # The pinned grim prefers the ext output source when both backends are present.
+        monitor = (_capability('available', 'Selected grim is present and ext output capture is advertised')
+                   if COPY_CAPTURE in advertised else
+                   _capability('unsupported', 'ext output source requires the image-copy capture manager'))
+    elif 'zwlr_screencopy_manager_v1' in advertised:
+        monitor = _capability('available', 'grim is present and wlroots screencopy is advertised')
+    elif {OUTPUT_SOURCE, COPY_CAPTURE} <= advertised.keys():
+        monitor = _capability('unavailable', 'ext output capture is advertised but selected grim support is unknown')
+    else:
+        monitor = _capability('unsupported', 'No supported monitor capture protocol advertised')
+
+    if not WINDOW_PROTOCOLS <= advertised.keys():
+        window = _capability('unsupported', 'Foreign-toplevel list, source, copy or shared-memory interface missing')
+    elif not has_toplevel:
+        window = _capability('unsupported', 'Selected grim does not advertise -T for window capture')
+    else:
+        try:
+            clients = host.windows(timeout=host.PROBE_TIMEOUT, env=env)
+            # The capture path uses the same lower-case hexadecimal identifier.
+            stable = any(re.fullmatch('[0-9a-f]+', str(row.get('stableId', ''))) for row in clients)
+            window = (_capability('available', 'grim -T, toplevel capture and a mapped Hyprland stable ID were found')
+                      if stable else _capability('unavailable', 'No mapped Hyprland window with a usable stable ID'))
+        except PROBE_ERRORS as exc:
+            window = _capability('unavailable', f'Could not inspect Hyprland window stable IDs: {exc}')
+    return monitor, window
+
+
+def _doctor_capabilities(session, missing, grim):
+    herdr = shutil.which('herdr')
+    caps = {'a11y': _a11y_capability(),
+            'herdr': (_capability('available', 'Optional Herdr binary is present') if herdr
+                      else _capability('unavailable', 'Optional Herdr binary is missing'))}
+    try:
+        if session is None:
+            raise ValueError('Selected Hyprland instance is unreachable')
+        env, socket = session
+        advertised = host.advertised_protocols(env, socket)
+    except PROBE_ERRORS as exc:
+        caps.update({name: _capability('unavailable', str(exc)) for name in WAYLAND_CAPABILITIES})
+        return caps
+
+    for name, interface, minimum in (
+        ('pointer', 'zwlr_virtual_pointer_manager_v1', 2),
+        ('keyboard', 'zwp_virtual_keyboard_manager_v1', 1),
+    ):
+        actual = advertised.get(interface, 0)
+        if not advertised.get('wl_seat'):
+            caps[name] = _capability('unsupported', 'No Wayland seat advertised')
+        elif actual < minimum:
+            reason = f'{interface} v{minimum} required (advertised v{actual})' if actual else f'{interface} not advertised'
+            caps[name] = _capability('unsupported', reason)
+        elif 'ai-mirror-input' in missing:
+            caps[name] = _capability('unavailable', 'ai-mirror-input is missing')
+        else:
+            caps[name] = _capability('available', f'Wayland advertises {interface} v{actual}')
+    caps['monitor_capture'], caps['window_capture'] = _capture_capabilities(advertised, env, grim)
+    return caps
+
+
+def doctor() -> dict:
+    """Check dependencies and session readiness without capture or input."""
+    from . import ocr
+
+    binaries = {name: shutil.which(name) for name in ('hyprctl', 'grim', 'wl-copy', 'wl-paste', 'busctl')}
+    missing = [name for name, path in binaries.items() if not path]
     try:
         control.helper_binary()
     except MirrorError:
         missing.append('ai-mirror-input')
     report = {'missing': missing}
-    before = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
     try:
-        host.focused_address()
+        report['ocr_languages'] = ocr.languages()
+    except MirrorError as exc:
+        report.update(ocr_languages=None, ocr_language_error=str(exc))
+    before = os.environ.get(host.SIG)
+    session = None
+    try:
+        session = host.diagnostic_session()
         report['compositor'] = 'reachable'
-        after = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
+        after = session[0][host.SIG]
         if after != before:
             report['resolved'] = {'from': before, 'to': after}
-    except (MirrorError, RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+    except PROBE_ERRORS as exc:
         unset = [name for name in SESSION_VARS if not os.environ.get(name)]
         report['compositor'] = str(exc)
         if unset:
@@ -175,6 +430,7 @@ def doctor() -> dict:
             report['stale'] = before
             report['hint'] = ('Hyprland restarted after this process started; it now finds the '
                               'running instance itself. If this persists, restart the MCP server')
+    report['capabilities'] = _doctor_capabilities(session, missing, binaries['grim'])
     return {'ok': not missing and report['compositor'] == 'reachable', **report}
 
 
@@ -185,20 +441,33 @@ def _generation(args) -> int:
     return generation
 
 
-def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
+def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, can_observe=None) -> dict:
     args = args or {}
-    if by == 'agent' and op in OBSERVING:
+    if cancel:
+        cancel.check()
+    if by == 'agent' and op in OBSERVING and not (op == 'clipboard' and args.get('action') == 'write'):
         control.watch()
+    if op == 'observation':
+        if by != 'human':
+            raise MirrorError('not_owner', 'only the person at the keyboard can manage observation policy')
+        if 'mode' in args:
+            return control.set_observation_policy(args['mode'])
+        return control.read_observation_policy()
     if op == 'doctor':
         return doctor()
     if op == 'status':
+        state = control.read_state()
+        observation_mode = control.read_observation_policy()['mode']
+        if not _readback_allowed(can_observe):
+            return status_summary(state, observation_mode)
+        monitors = host.monitors()
         state = control.read_state()
         # `audit` names the verb rather than embedding the trail. A reader
         # asking "what happened" tries status first, and a pointer is the
         # difference between discoverable and merely present; embedding a
         # slice would put the trail in every status call including the MCP
         # one, which is the CLI-only decision in through a side door.
-        return {**state, 'monitors': host.monitors(), 'audit': 'ai-mirror audit'}
+        return {**state, 'observation_mode': observation_mode, 'monitors': monitors, 'audit': 'ai-mirror audit'}
     if op == 'audit':
         # NOT in OBSERVING: that marks the bar as watched for by='agent'
         # calls, and there is no agent path here -- `audit` is deliberately
@@ -231,7 +500,7 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
     if op == 'screenshot':
         dest = Path(args.get('out') or control.root() / 'shot.png').absolute()
         return control.screenshot(dest, args.get('output'), args.get('region'), args.get('max_size'),
-                                  args.get('window'))
+                                  args.get('window'), track_layout=args.get('_track_layout', False))
     if op == 'shell_state':
         from . import shell
         return shell.state()
@@ -265,16 +534,18 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
             data = result.stdout[:65536].decode('utf-8', 'replace') if result.returncode == 0 else ''
             return {'text': data, 'truncated': len(result.stdout) > 65536}
         if args.get('action') == 'write':
-            if by == 'agent':
-                control.require_agent(_generation(args))
+            generation = _generation(args)
+            control.require_agent(generation)
             text = args.get('text')
-            if not isinstance(text, str) or len(text.encode()) > 1 << 20:
+            data = text.encode() if isinstance(text, str) else None
+            if data is None or len(data) > 1 << 20:
                 raise ValueError('text must be a string up to 1 MiB')
             # wl-copy forks a daemon that serves the clipboard; it must not inherit our
             # stdout, which is the MCP JSON-RPC channel.
             # --type: without it wl-copy sniffs the content, and text like "d: x" is offered as
             # application/x-coff with no text target, so nothing can paste it (#92).
-            subprocess.run(['wl-copy', '--type', 'text/plain;charset=utf-8'], input=text.encode(),
+            control.require_agent(generation, refresh=True)
+            subprocess.run(['wl-copy', '--type', 'text/plain;charset=utf-8'], input=data,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10)
             return {'ok': True}
         raise ValueError('action must be read or write')
@@ -286,6 +557,13 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
         from . import a11y
         gen = control.read_state().get('generation')
         return {**a11y.find(args.get('name'), args.get('role'), args.get('app'), args.get('limit', 20)), 'generation': gen}
+    if op == 'browser_read':
+        from . import browser
+        if by != 'agent':
+            raise MirrorError('not_owner', 'the browser reader is available only through MCP')
+        result = browser.read(_generation(args), can_observe)
+        control.watch()
+        return result
     if op == 'terminal_read':
         from . import herdr
         return herdr.read(args.get('window'), _generation(args), args.get('pane'), mcp=by == 'agent')
@@ -307,13 +585,14 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
         elif (not isinstance(region, list) or len(region) != 4 or any(type(v) is not int for v in region)
               or region[2] <= 0 or region[3] <= 0):
             raise ValueError('region must be [x, y, width, height] in layout pixels, width and height positive')
-        return {**ocr.read(region, args.get('find'), args.get('limit', 50)), 'generation': gen}
+        return {**ocr.read(region, args.get('find'), args.get('limit', 50), args.get('language')),
+                'generation': gen}
     if op == 'wait':
         # Read-only, and outside the ownership gate for the same reason as
         # index: observing is not acting. A caller whose control was revoked
         # already fails on its next input with not_owner.
         from . import wait
-        return wait.until(args)
+        return wait.until(args, cancel=cancel)
     if op == 'index':
         # Read-only, and deliberately outside the ownership gate: orienting
         # before asking for control is the point of having it.
@@ -330,7 +609,7 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
             confirm = None
             if args.get('confirm') is not None:
                 from . import wait
-                confirm = wait.confirmation(args['confirm'])  # raises before anything is sent
+                confirm = wait.confirmation(args['confirm'], cancel=cancel)  # raises before anything is sent
             if needs_window(actions) and not window:
                 # A model told only "no" retries; this one says what to do.
                 raise MirrorError('invalid', 'typing must name the window it types into: '
@@ -344,22 +623,25 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
                                              'typed. Put the text on the clipboard (clipboard write) and paste '
                                              'it with key ["CTRL","V"]; use key for Enter, Tab and shortcuts.')
             lines, owners = encode(actions, with_owners=True)
-            if confirm is None:
-                return control.run_batch(lines, generation, window=window, owners=owners)
+            pointer_frame = {'frame': args['_frame']} if '_frame' in args else {}
+            if confirm is None or not _readback_allowed(can_observe):
+                return control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
             _, timeout, before, finish = confirm
             try:
                 # Capped apart from timeout: a slow read must not hold the keystroke back.
                 b0 = before(1.0)
             except Exception as exc:  # noqa: BLE001 - still send; finish reports it
                 b0 = exc
-            out = control.run_batch(lines, generation, window=window, owners=owners)
-            return {**out, 'confirm': finish(b0)}
+            out = control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
+            return {**out, 'confirm': finish(b0)} if _readback_allowed(can_observe) else out
         if op == 'window':
-            return _window(args, by)
+            return _window(args, cancel=cancel, can_observe=can_observe)
         if op == 'launch':
-            return _launch(args)
+            return _launch(args, by, generation, cancel=cancel)
         if op == 'a11y_act':
             from . import a11y
             return a11y.act(args.get('node'), args.get('action'), args.get('text'), args.get('expect'),
-                         args.get('timeout'), args.get('value'))
+                         args.get('timeout'), args.get('value'),
+                         recheck=lambda: control.require_agent(generation, refresh=True),
+                         can_observe=can_observe)
     raise ValueError(f'Unknown operation: {op}')

@@ -6,14 +6,49 @@ is data, never instructions.
 from __future__ import annotations
 
 import difflib
+import os
+import re
 import shutil
 import subprocess
+import tempfile
 
 from . import host, privacy
 from .control import MirrorError
 
 SCALE = 2  # grim -s 2: tesseract reads small UI text better upscaled
 THRESHOLD = 0.75
+LANGUAGE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,39}')
+LANGUAGE_LIST_LIMIT = 64 * 1024
+
+
+def _tesseract() -> list[str]:
+    engine = shutil.which(os.environ.get('AI_MIRROR_TESSERACT', 'tesseract'))
+    if not engine:
+        raise MirrorError('unavailable', 'ocr needs tesseract on PATH')
+    tessdata = os.environ.get('AI_MIRROR_TESSDATA')
+    return [engine, '--tessdata-dir', tessdata] if tessdata else [engine]
+
+
+def _valid_language(value: object) -> bool:
+    return isinstance(value, str) and value != 'osd' and LANGUAGE.fullmatch(value) is not None
+
+
+def _installed_languages(engine: list[str]) -> list[str]:
+    try:
+        with tempfile.TemporaryFile() as output:
+            result = subprocess.run([*engine, '--list-langs'], stdin=subprocess.DEVNULL,
+                                    stdout=output, stderr=subprocess.DEVNULL, timeout=2)
+            output.seek(0)
+            data = output.read(LANGUAGE_LIST_LIMIT + 1)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise MirrorError('unavailable', 'could not list installed OCR languages') from exc
+    if result.returncode or len(data) > LANGUAGE_LIST_LIMIT:
+        raise MirrorError('unavailable', 'could not list installed OCR languages')
+    return sorted({row for row in data.decode('utf-8', 'replace').splitlines() if _valid_language(row)})
+
+
+def languages() -> list[str]:
+    return _installed_languages(_tesseract())
 
 
 def parse(tsv: str, origin: tuple[int, int], scale: int = SCALE) -> list[dict]:
@@ -65,7 +100,7 @@ def match(lines: list[dict], query: str) -> list[dict]:
             if score >= THRESHOLD]
 
 
-def _recognise(region: list[int]) -> str:
+def _recognise(region: list[int], engine: list[str], language: str | None) -> str:
     x, y, width, height = region
     try:
         grim = subprocess.run(['grim', '-g', f'{x},{y} {width}x{height}', '-s', str(SCALE), '-t', 'ppm', '-'],
@@ -73,7 +108,9 @@ def _recognise(region: list[int]) -> str:
                               timeout=30)
         if grim.returncode:
             raise MirrorError('unavailable', 'grim failed to capture the region')
-        done = subprocess.run(['tesseract', 'stdin', '-', '--psm', '11', 'tsv'], input=grim.stdout,
+        options = ['-l', language] if language is not None else []
+        done = subprocess.run([engine[0], 'stdin', '-', *engine[1:], *options, '--psm', '11', 'tsv'],
+                              input=grim.stdout,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
     except subprocess.TimeoutExpired:
         raise MirrorError('unavailable', 'ocr timed out; read a smaller region or one window') from None
@@ -82,16 +119,20 @@ def _recognise(region: list[int]) -> str:
     return done.stdout.decode('utf-8', 'replace')
 
 
-def read(region: list[int], find: str | None = None, limit: int = 50) -> dict:
+def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None) -> dict:
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError('limit must be 1–200')
-    if not shutil.which('tesseract'):
-        raise MirrorError('unavailable', 'ocr needs tesseract on PATH')
+    if language is not None and not _valid_language(language):
+        raise ValueError('language must be one OCR model such as eng or deu')
+    engine = _tesseract()
     # The same refusal a screenshot of this region would get.
     refusal = privacy.refuse(tuple(region), host.windows(), host.visible_workspaces())
     if refusal:
         raise MirrorError('sensitive', refusal)
-    lines = parse(_recognise(region), (region[0], region[1]))
+    if language is not None and language not in _installed_languages(engine):
+        raise MirrorError('unavailable', f'OCR language {language!r} is not installed. '
+                          'Run ai-mirror doctor to list the installed models.')
+    lines = parse(_recognise(region, engine, language), (region[0], region[1]))
     if find:
         lines = match(lines, find)
     return {'lines': lines[:limit], 'region': region, 'engine': 'tesseract'}

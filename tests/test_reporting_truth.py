@@ -182,8 +182,9 @@ class Doctor(Base):
         import os
         from unittest.mock import patch
         from ai_mirror import api
-        with patch.object(api.host, 'focused_address',
+        with patch.object(api.host, 'diagnostic_session',
                           side_effect=RuntimeError('Hyprland: HYPRLAND_INSTANCE_SIGNATURE not set!')), \
+             patch.object(api, '_doctor_capabilities', return_value={}), \
              patch.dict(os.environ, {'HYPRLAND_INSTANCE_SIGNATURE': '', 'WAYLAND_DISPLAY': ''}):
             report = api.doctor()
         self.assertFalse(report['ok'])
@@ -193,7 +194,8 @@ class Doctor(Base):
     def test_a_reachable_compositor_passes(self):
         from unittest.mock import patch
         from ai_mirror import api
-        with patch.object(api.host, 'focused_address', return_value=None), \
+        with patch.object(api.host, 'diagnostic_session', return_value=({api.host.SIG: 'test_sig'}, 'wayland-1')), \
+             patch.object(api, '_doctor_capabilities', return_value={}), \
              patch.object(api.shutil, 'which', return_value='/bin/true'), \
              patch.object(api.control, 'helper_binary', return_value='/bin/true'):
             report = api.doctor()
@@ -506,8 +508,9 @@ class ContinuousPresence(Base):
         from unittest.mock import patch
         from ai_mirror import control
         generation = self._grant_with(['omarchy-background', 'omarchy-bar'])
-        with patch.object(control, '_write', side_effect=AssertionError('wrote with nothing to change')):
+        with patch.object(control, '_write', wraps=control._write) as write:
             self.assertIsNone(self._check_with(['omarchy-background', 'omarchy-bar'], generation))
+        self.assertEqual(write.call_count, 1)  # only the admitted input refresh
 
     def test_a_surface_that_went_and_came_back_is_refused(self):
         generation = self._grant_with(['omarchy-background', 'omarchy-bar', 'notification'])
@@ -742,7 +745,7 @@ class SetValue(Base):
         with self.assertRaises(MirrorError) as c:
             self._set(5, read=[4.0])
         self.assertEqual(c.exception.code, 'not_confirmed')
-        self.assertEqual(c.exception.details, {'value': 4.0, 'wanted': 5})
+        self.assertEqual(c.exception.details, {'value': 4.0, 'wanted': 5, 'delivered': True})
 
     def test_float32_rounding_is_within_tolerance(self):
         out, _ = self._set(0.7, read=[0.6999999880], step=0.0)

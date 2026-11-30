@@ -250,13 +250,15 @@ while `left`/`right` work (#37). GNOME apps never paste on middle click
 
 **Do:** in Chrome, `CTRL+W` for a tab, `CTRL+click` for a background tab.
 
-## What you launch dies with your terminal
+## Launching an application
 
-`launch` children share the MCP server's systemd scope, which is its
-terminal's (measured: tmux, foot). Close that terminal and they go too.
+Use its installed desktop-entry ID with MCP `launch`. The entry decides how
+the application starts and may activate an existing process. Use `windows`
+to observe the result.
 
-**Do:** `["uwsm-app", "--", "<app>", …]` gives each app its own scope, as
-`omarchy-launch-*` do. `launch` does not add it for you.
+For explicit programs or flags, the human CLI accepts
+`ai-mirror launch --generation N -- uwsm-app -- program arg`. The wrapper
+runs the application in its own systemd scope.
 
 ## Reading terminal text
 

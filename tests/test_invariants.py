@@ -26,7 +26,7 @@ class FakeHelper(control.Helper):
         self.sent, self.acks, self.on_cmd = [], list(acks or []), on_cmd
         self.origin = origin
 
-    def start(self):
+    def start(self, box=None):
         pass
 
     @property
@@ -48,7 +48,9 @@ def bus_result(returncode=0, stdout='', stderr=''):
 
 
 def grant(by='agent'):
-    """Ask for control and answer yes, as the human does from the bar dialog."""
+    """Arrange fresh control, including for repeated operations within one test."""
+    if control.read_state().get('owner') == 'agent':
+        control.set_owner('off', 'human')
     return control.confirm_request(control.set_owner('agent', by)['request']['id'])
 
 
@@ -67,6 +69,12 @@ class Base(unittest.TestCase):
         alive = patch.object(control, '_instance_running', lambda sig: True)
         alive.start()
         self.addCleanup(alive.stop)
+        watchdog = patch.object(control, '_start_watchdog', return_value=None)
+        watchdog.start()
+        self.addCleanup(watchdog.stop)
+        layout = patch.object(host, 'pointer_layout', return_value=('test_sig', LAYOUT))
+        layout.start()
+        self.addCleanup(layout.stop)
         self.addCleanup(guard.disarm)
         # set_owner('agent') enables accessibility, so every test that takes
         # control would otherwise write org.a11y.Status on the real session
@@ -127,18 +135,22 @@ class ControlTests(Base):
     def test_moves_are_offset_by_layout_origin(self):
         gen = grant()['generation']
         helper = FakeHelper(origin=(-1920, 0))
-        control.run_batch(['M 0 10', 'K 30 1'], gen, helper)
+        outputs = [{**LAYOUT[0], 'x': -1920}]
+        with patch.object(host, 'pointer_layout', return_value=('test_sig', outputs)):
+            control.run_batch(['M 0 10', 'K 30 1'], gen, helper)
         self.assertEqual(helper.sent, ['M 1920 10', 'K 30 1'])
 
-    def test_kill_switch_signals_registered_servers_and_skips_stale(self):
+    def test_kill_switch_signals_only_helpers_for_this_grant(self):
         child = subprocess.Popen([sys.executable, '-c', 'import signal,time\nsignal.pause()'])
         self.addCleanup(child.kill)
         time.sleep(0.2)
-        control.atomic_write_json(control.servers_dir() / f'{child.pid}.json',
-                                  {'pid': child.pid, 'start': control.proc_start(child.pid)})
-        stale = control.servers_dir() / '999999.json'
+        state = grant()
+        records = control.root() / 'input.d'
+        control.atomic_write_json(records / f'{child.pid}.json', {
+            'pid': child.pid, 'start': control.proc_start(child.pid),
+            'generation': state['generation'], 'instance': state['instance'], 'holder': None})
+        stale = records / '999999.json'
         control.atomic_write_json(stale, {'pid': 999999, 'start': 'x'})
-        grant()
         control.set_owner('off', 'human')
         self.assertEqual(child.wait(timeout=5), -signal.SIGUSR1)
         self.assertFalse(stale.exists())
@@ -226,7 +238,7 @@ class ConfirmGate(Base):
 
     def test_a_grant_nobody_uses_ends(self):
         granted = control.confirm_request(self.ask())
-        with patch.object(control, 'now', lambda: time.time() + control.IDLE_LIMIT + 1):
+        with patch.object(control, 'monotonic', return_value=granted['idle_deadline']):
             with self.assertRaises(control.MirrorError) as err:
                 control.require_agent(granted['generation'])
         self.assertEqual(err.exception.code, 'not_owner')
@@ -234,10 +246,10 @@ class ConfirmGate(Base):
 
     def test_using_the_grant_keeps_it_alive(self):
         granted = control.confirm_request(self.ask())
-        later = time.time() + control.IDLE_LIMIT - 10
-        with patch.object(control, 'now', lambda: later):
+        later = granted['idle_deadline'] - 10
+        with patch.object(control, 'monotonic', return_value=later):
             control.run_batch(['M 1 1'], granted['generation'], FakeHelper())
-        with patch.object(control, 'now', lambda: later + control.IDLE_LIMIT - 10):
+        with patch.object(control, 'monotonic', return_value=later + control.IDLE_LIMIT - 10):
             control.require_agent(granted['generation'])
 
     def test_turning_control_off_withdraws_a_pending_request(self):
@@ -283,12 +295,22 @@ class InputTests(unittest.TestCase):
                                        {'type': 'key_up', 'keys': ['CTRL', 'A']}]),
                          ['K 29 1', 'K 30 1', 'K 29 0', 'K 30 0'])
 
-    def test_bug2_every_coordinate_rejects_negatives(self):
-        for bad in ({'type': 'drag', 'x': 10, 'y': 10, 'to_x': -5, 'to_y': 10},
-                    {'type': 'drag', 'x': 10, 'y': 10, 'path': [[1, 1], [2, -1]]},
-                    {'type': 'drag', 'x': 10, 'y': 10, 'path': [[1, '1']]},
-                    {'type': 'mouse_down', 'x': -1, 'y': 0},
-                    {'type': 'scroll', 'dy': 1, 'x': 0, 'y': -3}):
+    def test_all_pointer_points_can_use_signed_global_coordinates(self):
+        for action, expected in (
+            ({'type': 'drag', 'x': 10, 'y': 10, 'to_x': -5, 'to_y': 10}, 'M -5 10'),
+            ({'type': 'drag', 'x': 10, 'y': 10, 'path': [[1, 1], [2, -1]]}, 'M 2 -1'),
+            ({'type': 'mouse_down', 'x': -1, 'y': 0}, 'M -1 0'),
+            ({'type': 'scroll', 'dy': 1, 'x': 0, 'y': -3}, 'M 0 -3'),
+        ):
+            with self.subTest(action=action):
+                self.assertIn(expected, input.encode([action]))
+
+    def test_invalid_absolute_coordinate_types_and_bounds(self):
+        for bad in ({'type': 'drag', 'x': 10, 'y': 10, 'path': [[1, '1']]},
+                    {'type': 'move', 'x': True, 'y': 0},
+                    {'type': 'move', 'x': 3.5, 'y': 0},
+                    {'type': 'move', 'x': 2**31, 'y': 0},
+                    {'type': 'move', 'x': 0, 'y': -2**31 - 1}):
             with self.assertRaises(ValueError):
                 input.encode([bad])
 
@@ -338,14 +360,16 @@ class McpTests(Base):
                     mcp.from_frame(bad)
 
     def test_bug4_unexpected_errors_never_kill_the_server(self):
+        protocol = mcp.Protocol()
+        protocol.dispatch('initialize', {'protocolVersion': '2025-11-25'}, None)
         with patch.object(api, 'run', side_effect=KeyError('boom')):
-            result = mcp.handle(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
-                                            'params': {'name': 'windows', 'arguments': {}}}))
+            result = protocol.handle({'id': 1, 'method': 'tools/call',
+                                      'params': {'name': 'windows', 'arguments': {}}})
         self.assertTrue(result['result']['isError'])
-        with patch.object(mcp, 'dispatch', side_effect=AssertionError('x')):
-            result = mcp.handle('{"jsonrpc":"2.0","id":2,"method":"ping"}')
+        with patch.object(protocol, 'dispatch', side_effect=AssertionError('x')):
+            result = protocol.handle({'id': 2, 'method': 'ping'})
         self.assertEqual(result['error']['code'], -32603)
-        self.assertEqual(mcp.handle('{"jsonrpc":"2.0","id":3,"method":"missing"}')['error']['code'], -32601)
+        self.assertEqual(protocol.handle({'id': 3, 'method': 'missing'})['error']['code'], -32601)
 
     def test_a11y_act_value_schema_and_cli(self):
         base = {'node': '1.0', 'action': 'set_value', 'generation': 1}
@@ -370,22 +394,6 @@ class McpTests(Base):
         control.set_owner('off', 'human')
         with self.assertRaises(control.MirrorError):
             api.run('clipboard', {'action': 'write', 'text': 'x', 'generation': gen}, by='agent')
-
-    def test_stdio_lists_tools_and_agent_grant_ends_with_server(self):
-        requests = [{'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25'}},
-                    {'method': 'notifications/initialized'},
-                    {'id': 2, 'method': 'tools/list'},
-                    {'id': 3, 'method': 'tools/call', 'params': {'name': 'control', 'arguments': {'mode': 'agent'}}}]
-        data = '\n'.join(json.dumps({'jsonrpc': '2.0', **r}) for r in requests) + '\n'
-        result = subprocess.run([str(Path(__file__).resolve().parents[1] / 'bin/ai-mirror'), 'mcp'],
-                                input=data, text=True, capture_output=True, check=True)
-        rows = [json.loads(line) for line in result.stdout.splitlines()]
-        self.assertEqual(rows[0]['result']['protocolVersion'], '2025-11-25')
-        self.assertEqual({t['name'] for t in rows[1]['result']['tools']}, set(mcp.SPECS))
-        self.assertEqual(json.loads(rows[2]['result']['content'][0]['text'])['owner'], 'pending')
-        self.assertEqual(control.read_state()['owner'], 'off')
-        self.assertEqual(list(control.servers_dir().iterdir()), [])
-        self.assertEqual(result.stderr, '')
 
     def test_untrusted_input_is_named_as_data(self):
         # a guard against the text being trimmed, not a test of model behaviour (#49)
@@ -763,11 +771,13 @@ class A11yEnablement(Base):
         control.set_owner('off', 'human')
         self.assertEqual(self.bus_writes, [('ScreenReaderEnabled', 'false')])
 
-    def test_regrant_keeps_the_first_grants_record(self):
+    def test_second_request_cannot_replace_live_grant_or_its_restoration_record(self):
         grant('human')
-        first = control.read_state()['a11y_before']
-        grant('agent')  # asking again from a live grant must not lose the record
-        self.assertEqual(control.read_state()['a11y_before'], first)
+        record = control.root() / 'a11y-restore.json'
+        before = record.read_text()
+        with self.assertRaises(control.MirrorError):
+            control.set_owner('agent', 'agent')
+        self.assertEqual(record.read_text(), before)
 
     def test_taking_control_survives_a_broken_bus(self):
         with patch.object(a11y, '_busctl', lambda *a: bus_result(1, stderr='no bus')):
@@ -779,12 +789,10 @@ class A11yEnablement(Base):
         self.assertEqual(control.read_state()['owner'], 'pending')
         self.assertEqual(self.bus_writes, [])
 
-    def test_a_denied_request_puts_back_a_live_grant(self):
-        grant('human')
-        self.bus_writes.clear()
+    def test_denying_does_not_enable_accessibility(self):
         pending = control.set_owner('agent', 'agent')
         control.deny_request(pending['request']['id'])
-        self.assertEqual(self.bus_writes, [(p, 'false') for p in a11y.A11Y_PROPS])
+        self.assertEqual(self.bus_writes, [])
 
 
 class A11yCoverage(Base):

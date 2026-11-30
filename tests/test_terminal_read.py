@@ -34,11 +34,11 @@ class TerminalReadTests(Base):
         self.client_state.mkdir()
         self.proc_boot(int(time.time()) + 60)
         self.state = {'owner': 'agent', 'held_by': dict(SERVER), 'generation': 7,
-                      'last_input': 100, 'since': 'first grant'}
+                      'idle_deadline': 700, 'instance': os.environ[host.SIG], 'since': 'first grant'}
         self.clock = 200
         self.stub(control, 'SERVER', new=SERVER)
         self.stub(control, 'read_state', side_effect=lambda: copy.deepcopy(self.state))
-        self.stub(control, 'now', side_effect=lambda: self.clock)
+        self.stub(control, 'monotonic', side_effect=lambda: self.clock)
         self.watch = self.stub(control, 'watch')
         self.stub(control, 'require_agent', side_effect=AssertionError('read must leave idle time alone'))
         self.stub(control, '_write', side_effect=AssertionError('read must leave grant state alone'))
@@ -56,6 +56,8 @@ class TerminalReadTests(Base):
 
         self.stub(herdr, 'PROC', new=self.proc)
         self.stub(control, 'proc_start', new=self.proc_start)
+        self.process(SERVER['pid'], b'ai-mirror', b'mcp')
+        (self.proc / str(SERVER['pid']) / 'stat').write_text(SERVER['start'])
         self.process(100, b'kitty', b'--', b'herdr')
         (self.proc / '100' / 'exe').symlink_to('/nix/store/fixture-kitty/bin/.kitty-wrapped')
         self.children(100, '100', '200')
@@ -143,7 +145,7 @@ class TerminalReadTests(Base):
         grant = self.state.copy()
         for state, code in [
             ({'owner': 'off'}, 'not_owner'),
-            (grant | {'last_input': self.clock - control.IDLE_LIMIT - 1}, 'not_owner'),
+            (grant | {'idle_deadline': self.clock - 1}, 'not_owner'),
             (grant | {'generation': 8}, 'stale_generation'),
             ({key: value for key, value in grant.items() if key != 'held_by'}, 'not_owner'),
             (grant | {'held_by': SERVER | {'start': 'different'}}, 'not_owner'),
@@ -165,7 +167,7 @@ class TerminalReadTests(Base):
             self.state['held_by'] = None
             self.assertEqual(api.run('terminal_read', ARGS)['text'], TEXT)
         self.assertEqual(self.spawn.call_count, 3)
-        self.assertEqual(self.state['last_input'], 100)
+        self.assertEqual(self.state['idle_deadline'], 700)
 
     def test_mcp_contract_and_cli_example(self):
         self.assertTrue(mcp.SPECS['terminal_read']['annotations']['readOnlyHint'])
@@ -301,7 +303,7 @@ class TerminalReadTests(Base):
                       {'pane': SPLIT, 'rect': RECT, 'focused': False}],
         })
         self.assertEqual(self.read(pane=SPLIT)['pane'], SPLIT)
-        self.assertEqual(self.state['last_input'], 100)
+        self.assertEqual(self.state['idle_deadline'], 700)
         self.watch.assert_not_called()
 
     def test_pane_from_another_tab_or_hidden_by_zoom(self):
@@ -358,7 +360,7 @@ class TerminalReadTests(Base):
             (grant | {'held_by': SERVER | {'start': 'replacement'}}, 'not_owner'),
             (grant | {'generation': 8}, 'stale_generation'),
             (grant | {'since': 'replacement'}, 'unavailable'),
-            (grant | {'last_input': self.clock - control.IDLE_LIMIT - 1}, 'not_owner'),
+            (grant | {'idle_deadline': self.clock - 1}, 'not_owner'),
         ]:
             with self.subTest(code=code, state=state):
                 self.state = grant

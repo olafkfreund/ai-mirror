@@ -119,7 +119,7 @@ def _title_of(address: str, budget: float):
                  if c['address'] == address), None)
 
 
-def confirmation(spec) -> tuple:
+def confirmation(spec, *, cancel=None) -> tuple:
     """Validate an `input` confirm spec -> (name, timeout, before, finish).
 
     `before(budget)` reads the state ahead of the send; it may raise.
@@ -194,7 +194,7 @@ def confirmation(spec) -> tuple:
         if held_before:
             return {'result': 'not_confirmed', 'polls': 0, 'predicate': name,
                     'waited_ms': 0, 'held_before': True}
-        result = poll(check, timeout)
+        result = poll(check, timeout, cancel=cancel)
         return {'result': result.pop('result'), 'polls': result.pop('polls'),
                 'predicate': name, **result}
 
@@ -220,7 +220,7 @@ def _timeout(value, default: float = DEFAULT_TIMEOUT) -> float:
     return min(seconds, MAX_TIMEOUT)
 
 
-def until(args: dict | None = None) -> dict:
+def until(args: dict | None = None, *, cancel=None) -> dict:
     """Poll one predicate until it holds, or the deadline passes."""
     args = args or {}
     named = [k for k in PREDICATES if args.get(k) not in (None, '')]
@@ -234,20 +234,21 @@ def until(args: dict | None = None) -> dict:
     absent = bool(args.get('absent'))
     timeout = _timeout(args.get('timeout'))
 
-    result = poll(lambda budget: check(value, budget) is not absent, timeout)
+    result = poll(lambda budget: check(value, budget) is not absent, timeout, cancel=cancel)
     # `predicate` sits after `polls`, where it always has.
     return {'result': result.pop('result'), 'polls': result.pop('polls'),
             'predicate': name, **result}
 
 
-def poll(check, timeout: float) -> dict:
+def poll(check, timeout: float, *, cancel=None) -> dict:
     """Call `check(budget)` until it is true, or the deadline passes."""
     started, polls = time.monotonic(), 0
 
     def elapsed_ms() -> int:
         return round((time.monotonic() - started) * 1000)
 
-    while True:
+    pause = cancel.wait if cancel else time.sleep
+    while not (cancel and cancel.is_set()):
         polls += 1
         try:
             # Each probe gets only what is left of the caller's budget.
@@ -267,4 +268,5 @@ def poll(check, timeout: float) -> dict:
         if left <= 0:
             return {'result': 'not_confirmed', 'polls': polls,
                     'waited_ms': elapsed_ms()}
-        time.sleep(min(INTERVAL, left))
+        pause(min(INTERVAL, left))
+    return {'result': 'cancelled', 'polls': polls, 'waited_ms': elapsed_ms()}

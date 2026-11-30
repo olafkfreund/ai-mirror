@@ -1,15 +1,20 @@
 """#40: a grant belongs to whoever was granted it, and only they may end it."""
+import json
 import os
 from pathlib import Path
+import select
+import subprocess
 import sys
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from ai_mirror import control
+from ai_mirror import api, control, host
 from ai_mirror.control import MirrorError
 
-from test_invariants import Base, grant
+from test_invariants import Base, FakeHelper, grant
 
 
 class Registration(Base):
@@ -38,7 +43,7 @@ class Recording(Base):
         control.SERVER = None
         super().tearDown()
 
-    def test_a_cli_grant_is_held_by_nobody(self):
+    def test_a_cli_grant_is_explicit(self):
         granted = grant()
         self.assertIsNone(granted['held_by'])
         self.assertIn('held_by', granted)  # null, not absent: a CLI caller holds it
@@ -65,13 +70,7 @@ class Releasing(Base):
         super().tearDown()
 
     def as_a_server(self):
-        """This process's identity, without registering it.
-
-        register_server also publishes a pid file, and releasing control
-        SIGUSR1s every pid in that directory -- including this one, which ends
-        the test run. The identity is what these tests are about; the signal is
-        not.
-        """
+        """Use this process's identity without involving subprocess lifecycle."""
         control.SERVER = {'pid': os.getpid(), 'start': control.proc_start(os.getpid())}
         return control.SERVER
 
@@ -201,6 +200,308 @@ class Audit(Base):
         control.set_owner('off', 'human')
         off = [line for line in self._lines() if line['event'] == 'off'][-1]
         self.assertEqual(off['holder'], os.getpid())
+
+
+class Lifecycle(Base):
+    def worker(self, call):
+        errors = []
+
+        def run():
+            try:
+                call()
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 3)
+        return thread, errors
+
+    def test_other_server_cannot_replace_pending_or_active_grant(self):
+        holder = {'pid': os.getpid(), 'start': control.proc_start(os.getpid())}
+        other = {'pid': os.getppid(), 'start': control.proc_start(os.getppid())}
+        with patch.object(control, 'SERVER', holder):
+            pending = control.set_owner('agent', 'agent')
+            self.assertEqual(control.set_owner('agent', 'agent'), pending)
+        with patch.object(control, 'SERVER', other):
+            for mode in ('agent', 'off'):
+                with self.assertRaisesRegex(MirrorError, 'not_owner'):
+                    control.set_owner(mode, 'agent')
+        state = control.confirm_request(pending['request']['id'])
+        for server in (holder, other, None):
+            with patch.object(control, 'SERVER', server):
+                with self.assertRaisesRegex(MirrorError, 'not_owner'):
+                    control.set_owner('agent', 'agent')
+        self.assertEqual(control.read_state(), state)
+
+    def test_legacy_grant_denies_writes_and_can_be_requested_again(self):
+        state = grant()
+        state.pop('held_by')
+        control._write(state)
+        with self.assertRaisesRegex(MirrorError, 'must be renewed'):
+            control.require_agent(state['generation'])
+        self.assertEqual(control.set_owner('agent', 'agent')['owner'], 'pending')
+
+    def test_old_exit_cannot_release_a_later_grant_even_to_same_holder(self):
+        holder = {'pid': os.getpid(), 'start': control.proc_start(os.getpid())}
+        with patch.object(control, 'SERVER', holder):
+            old = grant()['generation']
+            new = grant()
+            self.assertFalse(control.release_if_held(holder, old))
+            self.assertEqual(control.read_state(), new)
+
+    def test_stop_during_slow_confirmation_invalidates_the_exact_request(self):
+        pending = control.set_owner('agent', 'agent')
+        preflight, resume = threading.Event(), threading.Event()
+
+        def baseline():
+            preflight.set()
+            if not resume.wait(3):
+                raise AssertionError('stop was held by the compositor query')
+            return []
+
+        with patch.object(control, '_baseline_layers', baseline):
+            thread, errors = self.worker(lambda: control.confirm_request(pending['request']['id']))
+            self.assertTrue(preflight.wait(3))
+            try:
+                self.assertEqual(control.set_owner('off', 'human')['owner'], 'off')
+                new = control.set_owner('agent', 'agent')
+            finally:
+                resume.set()
+            thread.join(3)
+        self.assertEqual([error.code for error in errors], ['bad_request'])
+        self.assertEqual(control.read_state(), new)
+
+    def test_stop_serializes_with_an_admitted_refresh(self):
+        grant_state = grant()
+        refreshing, resume, stopping = threading.Event(), threading.Event(), threading.Event()
+        original = control._write
+
+        def write(state):
+            if state.get('owner') == 'agent':
+                refreshing.set()
+                if not resume.wait(3):
+                    raise AssertionError('refresh stalled')
+            return original(state)
+
+        def stop():
+            stopping.set()
+            control.set_owner('off', 'human')
+
+        with patch.object(control, '_write', write):
+            refresh, errors = self.worker(lambda: control.require_agent(grant_state['generation'], refresh=True))
+            try:
+                self.assertTrue(refreshing.wait(3))
+                stopper, stop_errors = self.worker(stop)
+                self.assertTrue(stopping.wait(3))
+                self.assertEqual(control._load()['owner'], 'agent')
+            finally:
+                resume.set()
+            refresh.join(3)
+            stopper.join(3)
+        self.assertEqual(errors + stop_errors, [])
+        self.assertEqual(control.read_state()['owner'], 'off')
+        self.assertEqual(control.read_state()['generation'], grant_state['generation'] + 1)
+
+    def test_stop_publishes_and_signals_before_slow_or_failed_cleanup(self):
+        generation = grant()['generation']
+        signalled, cleanup, resume = threading.Event(), threading.Event(), threading.Event()
+
+        def signal(state):
+            self.assertEqual(control._load()['owner'], 'off')
+            self.assertEqual(state['generation'], generation)
+            signalled.set()
+
+        def delayed(*args):
+            self.assertTrue(signalled.is_set())
+            cleanup.set()
+            if not resume.wait(3):
+                raise AssertionError('cleanup stalled')
+            raise OSError('cleanup failed')
+
+        with patch.object(control, 'signal_helpers', signal), patch.object(control, '_cleanup_a11y', delayed):
+            stopper, errors = self.worker(lambda: control.set_owner('off', 'human'))
+            try:
+                self.assertTrue(cleanup.wait(3))
+                with self.assertRaises(MirrorError):
+                    control.run_batch(['K 30 1'], generation, FakeHelper())
+            finally:
+                resume.set()
+            stopper.join(3)
+        self.assertEqual(errors, [])
+        self.assertEqual(control.read_state()['owner'], 'off')
+
+    def test_stale_or_foreign_helper_record_does_not_receive_the_signal(self):
+        state = grant()
+        record = {'pid': os.getpid(), 'start': control.proc_start(os.getpid()),
+                  'instance': state['instance'], 'generation': state['generation'], 'holder': None}
+        for fields in ({'generation': state['generation'] - 1}, {'instance': 'other'},
+                       {'start': 'reused'}, {'holder': {'pid': 1}}):
+            control.atomic_write_json(control._helper_record(), record | fields)
+            with patch.object(control.os, 'pidfd_open') as open_pid:
+                control.signal_helpers(state)
+            open_pid.assert_not_called()
+
+    def test_status_expires_at_same_monotonic_deadline_as_the_write_gate(self):
+        state = grant()
+        with patch.object(host, 'monitors', return_value=[]), \
+                patch.object(control, 'monotonic', return_value=state['idle_deadline']):
+            status = api.run('status')
+            self.assertEqual((status['owner'], status['generation']), ('off', state['generation'] + 1))
+            with self.assertRaisesRegex(MirrorError, 'went unused'):
+                control.require_agent(state['generation'])
+
+    def test_watchdog_start_failure_rolls_back_provisional_accessibility(self):
+        pending = control.set_owner('agent', 'agent')
+        with patch.object(control, '_start_watchdog', side_effect=MirrorError('unavailable')):
+            with self.assertRaisesRegex(MirrorError, 'unavailable'):
+                control.confirm_request(pending['request']['id'])
+        self.assertEqual(control._load()['owner'], 'off')
+        self.assertEqual(self.bus, {'ScreenReaderEnabled': False, 'IsEnabled': False})
+        self.assertFalse((control.root() / 'a11y-restore.json').exists())
+
+
+class WatchdogProcess(Base):
+    def setUp(self):
+        super().setUp()
+        # A named, disposable process stands in for the compositor. The child
+        # env carries no real display or bus and all paths live under this test.
+        self.env = {'PATH': os.environ['PATH'], 'XDG_RUNTIME_DIR': os.environ['XDG_RUNTIME_DIR'],
+                    host.SIG: os.environ[host.SIG], 'PYTHONPATH': str(Path(control.__file__).parents[1]),
+                    'DBUS_SESSION_BUS_ADDRESS': f'unix:path={os.environ["XDG_RUNTIME_DIR"]}/no-session'}
+        compositor = self.child(
+            "import ctypes, signal; ctypes.CDLL(None).prctl(15, b'Hyprland-test', 0, 0, 0); "
+            "print('ready', flush=True); signal.pause()")
+        self.assertEqual(self.line(compositor), 'ready')
+        path = Path(self.env['XDG_RUNTIME_DIR']) / 'hypr' / self.env[host.SIG] / 'hyprland.lock'
+        path.parent.mkdir(parents=True)
+        path.write_text(f'{compositor.pid}\n')
+        executable = Path(self.env['XDG_RUNTIME_DIR']) / 'fake-helper'
+        self.input_log = executable.with_suffix('.log')
+        executable.write_text(f'#!{sys.executable}\n' + '''
+import os
+from pathlib import Path
+import sys
+
+log = Path(os.environ['XDG_RUNTIME_DIR']) / 'fake-helper.log'
+print('READY', flush=True)
+for line in sys.stdin:
+    if line.strip() == 'K 30 1':
+        log.write_text('pressed')
+    print('OK', flush=True)
+if log.exists():
+    log.write_text('released')
+''')
+        executable.chmod(0o700)
+        self.env['AI_MIRROR_HELPER'] = str(executable)
+
+    def child(self, code, *args):
+        proc = subprocess.Popen([sys.executable, '-c', code, *args], env=self.env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+        def cleanup():
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=3)
+
+        self.addCleanup(cleanup)
+        return proc
+
+    def line(self, proc):
+        self.assertTrue(select.select([proc.stdout], [], [], 5)[0], 'child did not report readiness')
+        return proc.stdout.readline().strip()
+
+    def confirm(self, pending, startup_failure=False):
+        code = ("from ai_mirror import cli, control; import sys; "
+                "control.IDLE_LIMIT=2; control._baseline_layers=lambda: []; "
+                "control._a11y_setup=lambda _: {}; ")
+        if startup_failure:
+            code += "control.sys.executable='/does-not-exist'; "
+        child = self.child(code + "sys.exit(cli.main(sys.argv[1:]))",
+                           'control', 'confirm', pending['request']['id'])
+        result, _ = child.communicate(timeout=5)
+        return child.returncode, json.loads(result)
+
+    def wait_off(self):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            state = control._load()  # a status call would itself perform expiry
+            if state['owner'] == 'off':
+                return state
+            time.sleep(.05)
+        self.fail('detached watchdog did not revoke')
+
+    def wait_released(self):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if self.input_log.read_text() == 'released':
+                return
+            time.sleep(.05)
+        self.fail('helper did not receive EOF and release held input')
+
+    def held_cli_helper(self, generation):
+        proc = self.child(
+            "from ai_mirror import control, host; import signal, sys; "
+            "host.layout_box=lambda: (0, 0, 20, 20); control.IDLE_LIMIT=2; "
+            "signal.signal(signal.SIGUSR1, lambda *_: control.HELPER.abort()); "
+            "control.run_batch(['K 30 1'], int(sys.argv[1])); "
+            "print('holding', flush=True); signal.pause()",
+            str(generation))
+        self.assertEqual(self.line(proc), 'holding')
+        self.assertEqual(self.input_log.read_text(), 'pressed')
+        return proc
+
+    def held_mcp_helper(self):
+        proc = self.child(
+            "from ai_mirror import control, host, mcp; import signal, sys; "
+            "host.layout_box=lambda: (0, 0, 20, 20); control.IDLE_LIMIT=2; "
+            "signal.signal(signal.SIGUSR1, mcp.release); control.register_server(); "
+            "print('registered', flush=True); "
+            "control.run_batch(['K 30 1'], int(sys.stdin.readline())); "
+            "print('holding', flush=True); signal.pause()")
+        self.assertEqual(self.line(proc), 'registered')
+        identity = {'pid': proc.pid, 'start': control.proc_start(proc.pid)}
+        with patch.object(control, 'SERVER', identity):
+            pending = control.set_owner('agent', 'agent')
+        code, granted = self.confirm(pending)
+        self.assertEqual(code, 0, granted)
+        proc.stdin.write(str(granted['generation']) + '\n')
+        proc.stdin.flush()
+        self.assertEqual(self.line(proc), 'holding')
+        self.assertEqual(self.input_log.read_text(), 'pressed')
+        return proc
+
+    def test_watchdog_survives_cli_confirm_and_releases_a_cli_hold(self):
+        code, granted = self.confirm(control.set_owner('agent', 'agent'))
+        self.assertEqual(code, 0, granted)
+        self.held_cli_helper(granted['generation'])
+        self.assertIn('unused', self.wait_off()['why'])
+        self.wait_released()
+
+    def test_watchdog_releases_an_idle_mcp_hold(self):
+        self.held_mcp_helper()
+        self.assertIn('unused', self.wait_off()['why'])
+        self.wait_released()
+
+    def test_human_stop_releases_an_mcp_hold(self):
+        self.held_mcp_helper()
+        self.assertEqual(control.set_owner('off', 'human')['owner'], 'off')
+        self.wait_released()
+
+    def test_hard_mcp_exit_revokes_before_the_idle_deadline(self):
+        holder = self.held_mcp_helper()
+        deadline = control._load()['idle_deadline']
+        holder.kill()
+        holder.wait(timeout=3)
+        final = self.wait_off()
+        self.assertIn('server exited', final['why'])
+        self.assertLess(time.monotonic(), deadline)
+        self.wait_released()
+
+    def test_real_confirmation_subprocess_fails_closed_without_watchdog(self):
+        code, result = self.confirm(control.set_owner('agent', 'agent'), startup_failure=True)
+        self.assertEqual((code, result['error']['code']), (1, 'unavailable'))
+        self.assertEqual(control._load()['owner'], 'off')
 
 
 if __name__ == '__main__':

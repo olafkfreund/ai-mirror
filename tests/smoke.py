@@ -6,6 +6,7 @@ closes it and turns agent control off. Keep your hands off for ~10 seconds.
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -64,12 +65,15 @@ def main():
             assert exc.code in ('not_owner', 'stale_generation'), exc
         print('PASS: launch, windows, focus, frame input, Unicode typing, clipboard, kill switch')
     finally:
-        state = take_control()
-        if window and any(w['address'] == window['address'] for w in api.run('windows')['windows']):
-            api.run('window', {'generation': state['generation'], 'action': 'close', 'address': window['address']})
         control.set_owner('off', 'human')
-        control.HELPER.stop()
-        print('control:', control.read_state()['owner'], '(was generation', state['generation'], ')')
+        try:
+            if window and any(w['address'] == window['address'] for w in api.run('windows')['windows']):
+                state = take_control()
+                api.run('window', {'generation': state['generation'], 'action': 'close', 'address': window['address']})
+        finally:
+            control.set_owner('off', 'human')
+            control.HELPER.stop()
+            print('control:', control.read_state()['owner'])
 
 
 def check_index():
@@ -219,6 +223,7 @@ def check_wait():
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGUSR1, mcp.release)
     check_index()
     check_wait()
     main()

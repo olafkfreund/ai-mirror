@@ -39,12 +39,12 @@ def key_code(name) -> int:
 
 
 def point(action, kx='x', ky='y'):
-    """Every coordinate pair is validated here: integers, never negative."""
+    """Validate signed global coordinates before layout-relative translation."""
     x, y = action.get(kx), action.get(ky)
     if type(x) is not int or type(y) is not int:
         raise ValueError(f'{kx} and {ky} must be integers')
-    if x < 0 or y < 0:
-        raise ValueError('Coordinates cannot be negative')
+    if not (-2**31 <= x < 2**31 and -2**31 <= y < 2**31):
+        raise ValueError('Coordinates must fit in a signed 32-bit integer')
     return x, y
 
 

@@ -25,9 +25,46 @@ BarWidget {
   // be seen without hovering. Stale ten seconds after the last look.
   property double lastLook: 0
   property double now: Date.now() / 1000
-  readonly property bool watching: !root.on && root.now - root.lastLook < 10
+  property string observationMode: "paused"
+  property bool observationMissing: true
+  readonly property bool watching: !root.on && root.observationMode !== "paused" && root.now - root.lastLook < 10
+  readonly property string observationHint:
+    root.observationMode === "paused" ? "Observation paused. Right-click to resume."
+      : root.observationMode === "grant-only" ? "Observation requires control. Right-click to pause."
+      : "Observation allowed. Right-click to pause."
 
   AgentCommand { id: command }
+  AgentCommand { id: observationCommand }
+
+  FileView {
+    id: observationFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/observation.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      root.observationMissing = false
+      root.observationMode = "paused"
+      try {
+        const policy = JSON.parse(String(text()))
+        const modes = ["normal", "grant-only"]
+        if (policy && Number.isInteger(policy.revision) && policy.revision > 0
+            && modes.includes(policy.resume_mode)
+            && (policy.mode === "paused" || policy.mode === policy.resume_mode))
+          root.observationMode = policy.mode
+      } catch (e) {}
+    }
+    onLoadFailed: function(error) {
+      root.observationMissing = error === FileViewError.FileNotFound
+      root.observationMode = root.observationMissing ? "normal" : "paused"
+    }
+  }
+  Timer {
+    interval: 3000
+    repeat: true
+    running: root.observationMissing
+    onTriggered: observationFile.reload()
+  }
 
   FileView {
     id: looks
@@ -84,6 +121,7 @@ BarWidget {
     iconComponent: Component {
       Item {
         AgentMark {
+          id: mark
           anchors.centerIn: parent
           iconSize: Style.bar.iconCanvas * 0.92
           color: root.on
@@ -92,20 +130,35 @@ BarWidget {
                    ? Commons.Color.accent
                    : (root.bar ? root.bar.barForeground : Commons.Color.foreground)
           active: root.on
-          opacity: root.on || root.watching ? 1.0 : (root.pending ? 0.8 : 0.45)
+          opacity: root.on || root.watching || root.observationMode === "paused" ? 1.0 : (root.pending ? 0.8 : 0.45)
           Behavior on opacity { NumberAnimation { duration: 160 } }
+        }
+        Text {
+          anchors.right: mark.right
+          anchors.bottom: mark.bottom
+          visible: root.observationMode === "paused"
+          text: "Ⅱ"
+          font.pixelSize: Math.max(7, mark.iconSize / 2)
+          color: mark.color
         }
       }
     }
 
-    interactive: !command.busy
-    tooltipText: command.error || (root.on
-      ? "An AI agent controls keyboard and mouse (since " + root.state.since + "). Click to stop."
+    interactive: !command.busy || !observationCommand.busy
+    tooltipText: (root.on
+      ? "An AI agent controls keyboard and mouse (since " + root.state.since + "). Left-click to stop."
       : root.pending
         ? "An agent is asking to use this desktop. Answer the dialog."
         : root.watching
           ? "An agent is reading the screen. It cannot type or click."
-          : "ai-mirror: agent control is off. Click to ask for agent control.")
-    onPressed: command.run(["control", root.on ? "off" : "agent"])
+          : "ai-mirror: agent control is off. Left-click to ask for agent control.")
+      + " " + root.observationHint
+      + (command.error || observationCommand.error ? " " + (command.error || observationCommand.error) : "")
+    onPressed: function(mouseButton) {
+      if (mouseButton === Qt.LeftButton)
+        command.run(["control", root.on ? "off" : "agent"])
+      else if (mouseButton === Qt.RightButton)
+        observationCommand.toggleObservation(root.observationMode === "paused")
+    }
   }
 }

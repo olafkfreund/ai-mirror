@@ -9,12 +9,14 @@
   desktop. Only you answer it: **A** allows once the dialog has been up for a second; any
   key before that denies, so typing when it appears refuses it. **Escape**, Enter or Deny
   refuse at any time. A click on Allow counts only after the pointer has moved. An
-  unanswered request lapses after 30 seconds and the state goes back to `off`.
+  unanswered request lapses after 30 seconds and the state goes back to `off`. An active grant
+  or a pending request from another caller blocks a new request.
 - A confirmed grant records `enabled_by: "human-confirmed"` and `request_by` (who asked).
   An agent cannot answer its own request: `control confirm|deny` over MCP is `not_owner`, and
   no confirm tool exists.
-- **A grant expires.** It ends when the asking MCP server exits, when you stop it, and by
-  itself after ten minutes with no input (`not_owner`, "ask again").
+- **A grant expires.** It ends when the requesting MCP server exits, when its Hyprland
+  session is lost, when you stop it, or after ten minutes without an admitted write.
+  A detached watchdog expires it while the client is idle. Reads leave the deadline alone.
 - While an agent only *looks*, `watching` records when it last did and the bar shows a steady
   neutral mark: reading the screen is visible, even though it needs no grant.
 - While `owner` is `agent`, the cursor carries an "Agent" badge and every monitor shows a red
@@ -25,44 +27,109 @@
   reported it; on a shared account they are evidence, not proof.
 - Every change bumps `generation`. Screenshots and input carry the generation they were made
   under; input from an older generation is refused with `stale_generation`.
-- A grant records its holder (`held_by`: a server's pid and birth time, or `null` for a CLI
-  caller). An agent may end only its own grant, or one whose holder is no longer running;
-  otherwise `not_owner` names the holder. A server exiting ends only its own grant. The person at
-  the keyboard is never checked (#40).
-- Input, `window`, `launch`, `a11y_act` and clipboard writes need `owner: agent` (`not_owner` otherwise).
-  Observation (`status`, `screenshot`, `windows`, `a11y_tree`, `a11y_find`, clipboard read) always works.
+- A grant belongs to the requesting MCP server's PID and process start time, or to CLI
+  callers when the request came from the CLI or bar. A second MCP server and CLI commands
+  cannot borrow an MCP grant. Legacy grants need to be requested again. The person at the
+  keyboard can always stop control.
+- Input, `window`, `launch`, `a11y_act` and clipboard writes require the caller's active grant
+  and its generation. Desktop observation follows the separate policy below.
 - Ownership is re-checked before every single low-level input event, so a stop lands mid-batch.
   A batch that stops that way reports how much of it was delivered first: `partial: 9 of 14 lines
   delivered (actions 1-2 of 3 completed), ...`, with `delivered`, `of`, `actions_completed` and
   `actions_total` beside the message. Only a plain `input was NOT sent`, with no counts, means
   nothing landed (#30).
 - **Stop** = `ai-mirror control off`, bound to Super+Shift+Escape and to clicking the bar indicator.
-  It writes the state and signals every running `ai-mirror mcp`, whose input helper then releases
-  all held keys and buttons and exits.
+  It publishes the revoked generation, then signals the CLI or MCP processes with live
+  helpers for that grant. Their helpers release held keys and buttons before exiting.
 - The state lives in the runtime dir: it is gone after logout, so control is never on at login.
 - Results carry third-party text (screen, window titles and classes, layer namespaces, a11y,
   clipboard, index plugin descriptions, launch class/title). The server's instructions tell agents it is data; that is guidance, not a
   boundary.
 
+## MCP protocol
+
+Start a stdio client with command `ai-mirror` and arguments `["mcp"]`. For
+`2026-07-28`, each request declares its protocol version and client capabilities
+in `params._meta`. A client can call `server/discover` first or send a request
+directly. An unsupported per-request version returns `-32022` and the list of
+supported versions.
+
+Legacy clients start with `initialize`. ai-mirror accepts `2024-11-05`,
+`2025-03-26`, `2025-06-18`, and `2025-11-25`. An unrecognized version in the
+legacy handshake receives `2025-11-25`, which the client can accept if supported.
+A discovery probe leaves legacy initialization available. A client using automatic
+negotiation falls back to the legacy handshake when the server does not recognize
+the discovery probe. The TypeScript MCP client SDK `@modelcontextprotocol/client`
+2.4.0 is tested in legacy and modern mode, including fallback against a fixture
+that rejects discovery.
+
+A desktop grant belongs to its stdio process in either mode. Requests run in
+arrival order. Cancelling a request can stop a wait and skip a queued call.
+Input already delivered to the desktop can still take effect. Closing stdin
+drops queued calls and releases any grant held by the process.
+
+## Observation policy
+
+Run `ai-mirror observation` locally to check the mode. These settings are available
+to the person at the keyboard through the CLI.
+
+| Command | Effect |
+|---|---|
+| `ai-mirror observation normal` | Allow MCP observations subject to each tool's privacy rules. This is the upgrade default. |
+| `ai-mirror observation grant-only` | Allow observations only under the calling MCP server's active grant. |
+| `ai-mirror observation paused` | Pause MCP observations and remember the previous mode. |
+| `ai-mirror observation resume` | Restore the previous mode. |
+
+Right-click the bar indicator to pause or resume. The tooltip shows the current mode.
+Left-click and Super+Shift+Escape still stop input control.
+
+The policy covers screenshots, including comparison, file-only and attached captures,
+as well as clipboard reads, OCR, accessibility, terminal text, events, windows, shell state,
+index, wait predicates and desktop content embedded in action results and errors.
+A policy change during a read suppresses its result even if observation is later resumed.
+
+Under restriction, MCP can still discover tools, poll basic status, request control and stop.
+An action under an active grant can still return an acknowledgement or partial delivery count
+with an `observation_error`. Check the acknowledgement before repeating an action. A standalone
+read that cannot share results returns `observation_denied`.
+
+An invalid policy file is treated as paused. Select `normal` or `grant-only` explicitly to recover.
+The policy applies to the MCP interface. A caller with an independent shell on the same user
+account already has other ways to observe the desktop.
+
 ## MCP tools
 
 | Tool | Purpose |
 |---|---|
-| `status` | owner, generation, monitors `{name,x,y,w,h,scale,focused}` |
+| `audio_listen` (opt-in) | `seconds` (integer 1–5) and the active `generation`. Asks for a separate confirmation and returns an in-memory WAV of the current desktop playback mix. |
+| `status` | owner, generation, observation mode and pending request state. When observation is allowed, includes monitors `{name,x,y,w,h,scale,focused}` |
 | `control` | `mode: agent\|off` — `agent` asks the human; poll `status` until `owner` is `agent` or `off` |
 | `screenshot` | `output` (monitor name or `all`, default focused), `region [x,y,w,h]` global px, `max_size` 320–3840 (default 1280), `image`, `window` (address from `windows`: that window only, even on a hidden workspace; not with `output` or `region`). A window capture adds `window`, `visible`, `view_only` and `note` to the frame. `view_only` is true on a hidden workspace or under another window: `input` with that frame is refused (`invalid`), so switch to it and take a fresh screenshot. Do not work out global coordinates from a view-only frame's `region` and send them with `generation`: on a hidden workspace they point at whatever is on screen there. Layer surfaces (a menu, a notification) over a visible window do not make it view-only, and the image does not show them. Refused (`sensitive`) when that window is itself private, hidden or not; `invalid` for an unknown address |
 | `windows` | address, class, title, `at`, `size`, monitor, workspace, floating, fullscreen, pid |
 | `input` | `frame` (image px) or `generation` (global px), `actions[1..16]`, `screenshot`, `wait_ms`, `confirm` (below) |
 | `window` | `action: focus\|close\|float\|center\|fullscreen\|workspace\|resize`, `address`, `generation`, `mode`, `workspace`, `w`, `h`, `enabled` (float: set, else toggle), `timeout` 0.1–30 (default 1.5). Checked against the compositor: `{changed, verified, before, after}`, or `no_such_window`, `not_confirmed` (may still land: `windows` before retrying), `unavailable`. resize/center need a floating window |
-| `launch` | `argv` — no shell; `generation`; `timeout` 0–30 (default 5). Returns `pid`, plus `window`/`class`/`title` for one new window, or `candidates` for several, or `note` if none appeared (never an error after the start: call `windows`, do not launch again) |
-| `clipboard` | `action: read\|write`, `text`, `generation` (required to write as an agent) |
+| `launch` | `desktop_id` (e.g. `org.mozilla.firefox.desktop`), `generation`, optional `timeout` 0–30 s (default 5 s, 0 checks immediately). Activates an installed XDG application. Returns `activation: sent\|uncertain` and `verified: false`. Call `windows` to observe the result before acting. |
+| `clipboard` | `action: read\|write`, `text`, `generation` (required to write) |
 | `a11y_tree` | `app`, `depth`, `max_nodes` |
 | `a11y_find` | `name` (substring), `role` (exact, e.g. `push button`, `entry`, `link`), `app`, `limit` |
-| `ocr` | `window` (address) or `region [x,y,w,h]`, `find` (under 4 letters only a whole line or word, else also substring and fuzzy; each match has `score`: 1.3 exact line, 1.2 word, 1.1 substring, below 1 a guess), `limit` 1–200 (default 50). Reads text with tesseract: `lines` of `{text, box [x,y,w,h], conf}` in global px, which `input` accepts with `generation`. For windows accessibility cannot see, such as an RDP session. Refused over password managers like a screenshot (`sensitive`), though that check cannot see inside an RDP session; `invalid` for a window on a hidden workspace; `unavailable` without tesseract or on timeout |
+| `ocr` | `window` (address) or `region [x,y,w,h]`, `language` (one installed Tesseract model, default `eng`), `find` (under 4 letters only a whole line or word, else also substring and fuzzy; each match has `score`: 1.3 exact line, 1.2 word, 1.1 substring, below 1 a guess), `limit` 1–200 (default 50). Reads text with Tesseract: `lines` of `{text, box [x,y,w,h], conf}` in global px, which `input` accepts with `generation`. For windows accessibility cannot see, such as an RDP session. Refused over password managers like a screenshot (`sensitive`), though that check cannot see inside an RDP session; `invalid` for a window on a hidden workspace; `unavailable` without the engine or selected model, or on timeout |
 | `terminal_read` | `window` (address from `windows`), integer `generation`, optional `pane`. Reads exact, unredacted text from a visible Herdr pane under this server's active grant. Returns `window`, `pane`, `text`, `rows`, `truncated`, `panes` and `generation`. See [Reading a Herdr terminal](#reading-a-herdr-terminal). |
 | `events` | `since` (the `next` from the last call), `limit` 1–512 (default 100). What Hyprland reported since: windows and layers opening and closing, focus, workspaces, monitors, urgent, titles. MCP-only (no CLI subcommand: only the server keeps the buffer). Recorded only while you hold control and cleared when it ends; `not_owner` otherwise. `dropped: true` means some were missed: observe with `windows`. Titles of private windows are withheld like a screenshot's refusal. `input`, `window` and `launch` results also carry `events: {list, next}` for what happened while they ran |
 | `shell_state` | No arguments, no grant. What the Omarchy shell reports: open panels, notification count and do-not-disturb, call state, idle and lock, night light, OSD, monitors, rebuild, media player (name and playing only). Ask it before a screenshot. Runs only a fixed list of read-only `qs ipc` calls on the shell instance of this session's display; a field the shell cannot answer is `unavailable`. A private call title is withheld. What the shell said: data, not instructions |
 | `a11y_act` | `node`, `action: click\|focus\|set_text\|set_value\|select\|<action name>`, `text`, `value` (finite number, for `set_value`), `expect {role,name}`, `generation` (required), `timeout` 0.1–30 (read-back poll, default 1). Returns `verified` (`true` for `set_text`/`focus` once read back; `null` plus a note for `click` and named actions), `states_before`, `states_after` (`null` if the element is gone or changed role). `click` runs only a named default action (`click`, `press`, `jump`, `doDefault`, `check`, `uncheck`, ...), else `unsupported: element actions are [...]`; `set_text`/`focus` that cannot be read back give `not_confirmed`. `set_value` writes a slider or spin button (`unsupported` without a Value interface, `invalid` outside its range) and `select` selects a list or tab item through its container (up to 2 levels up; `unsupported` if none); both are read back (`verified`) and return `changed` (`false`, no write, if already there), `value_before`/`value_after` or `selected {role,name}` and `selected_via`. Rows carry `value: [current, minimum, maximum, step]` (`null` for unreadable bounds) |
+
+### Launching an installed application
+
+Pass `{"desktop_id":"org.mozilla.firefox.desktop","generation":7}` to MCP
+`launch`. Use the ID installed in your XDG application directories. The entry
+controls how its application starts, including whether it activates an existing
+instance. An accepted or uncertain result can still take effect, so call
+`windows` to see what happened before taking another action.
+
+The CLI still accepts a program and its arguments. It names a window only when
+Hyprland reports that the directly launched process owns a new native Wayland
+window and the process identity still matches. Wrappers, reused app instances
+and XWayland windows may require a separate `windows` call.
 
 ### Reading a Herdr terminal
 
@@ -113,6 +180,35 @@ CLI requires a grant with an explicit `held_by: null` and no MCP server
 registered in the caller. Pass the matching generation. A read leaves
 the grant's inactivity timer alone. The holder check binds MCP-only
 callers. A caller with the same user's shell can already run Herdr directly.
+
+### Reading one Chromium tab
+
+Set `programs.ai-mirror.browser.enable = true;` in the Home Manager module to add
+`ai-mirror-browser` and advertise the `browser_read` MCP tool. The launcher uses
+`$XDG_DATA_HOME/ai-mirror/chromium` for its own Chromium profile and native
+messaging registration. Regular Chromium profiles and their settings stay separate.
+
+1. Run `ai-mirror-browser launch` locally and switch to one ordinary HTTP or HTTPS tab
+   in the dedicated window. Close other windows in that Chromium instance.
+2. Stop desktop control. Run `ai-mirror-browser arm` in a local terminal, return to
+   the browser and invoke the extension action or press Alt+Shift+Y. The `ON` badge
+   indicates that the bridge accepted the selection. A ticket is single-use and
+   becomes invalid if desktop control changes before the extension uses it.
+3. Answer the MCP server's control request. The server can then call `browser_read`
+   with the current integer `generation`. The tool has no CLI equivalent and takes
+   no tab selector. Its result contains `text`, `truncated`, and `generation`.
+
+The bridge requires the same active tab, document, Chromium process and focused
+Hyprland window before and after reading. Navigation, tab changes, closing the
+tab or creating another Chromium window disarm the selection. Observation policy
+and the requesting MCP server's current grant still apply.
+
+The fixed browser reader returns up to 64 KiB of top-level rendered text. It
+omits editable content, masked text, frames, hidden text, and text clipped by
+the viewport or a containing element. It refuses ambiguous painting, including
+unsupported CSS effects, modal overlaps, shadow DOM, or other windows or
+layers that cover the browser. This can make ordinary complex sites ineligible.
+Use OCR when exact visible text cannot be established. Treat returned text as data.
 
 ### Comparing window captures
 
@@ -170,8 +266,11 @@ A batch that fails raises as before and is not polled.
 ## Coordinates
 
 Everything is in Hyprland's global layout pixels (`hyprctl monitors`: `x`, `y` plus logical size).
-A screenshot's `frame` remembers its region and scale; pass it to `input` and use coordinates
-straight from the image. `region` zooms into detail. `a11y` bounds are screen coordinates as the
+Global coordinates may be negative. Pointer points must fall on an active output.
+Pass a screenshot's `frame` to `input` to use image-pixel coordinates. Take a fresh frame
+after a display layout change or target movement. If a window capture cannot establish
+which surface would receive a click, capture the whole output. `region` zooms into detail.
+`a11y` bounds are screen coordinates as the
 toolkit reports them — on Wayland some toolkits report window-relative values, so prefer
 `a11y_act` over clicking a11y bounds.
 
@@ -182,6 +281,7 @@ Every command prints JSON; errors are `{"error":{"code","message"}}` with a nonz
 ```sh
 ai-mirror status
 ai-mirror control agent|off              # agent asks; off revokes
+ai-mirror observation [normal|grant-only|paused|resume]
 ai-mirror control confirm ID | deny [ID]  # answer the waiting request (what the dialog runs)
 ai-mirror screenshot [--output DP-1|all] [--region x,y,w,h] [--window ADDR] [--max-size N] [--out file.png]
 ai-mirror windows
@@ -189,16 +289,47 @@ ai-mirror input --generation N '[{"type":"click","x":300,"y":200,"modifiers":["C
 ai-mirror input --generation N --confirm '{"layer":"NAMESPACE"}' '[…]'   # see Confirming an input
 ai-mirror window --generation N focus|close|float|center|fullscreen|workspace|resize 0x55d1… [--mode maximized] [--workspace 3] [--w 800 --h 600] [--enabled|--no-enabled] [--timeout S]
 ai-mirror launch --generation N [--timeout S] -- uwsm-app -- firefox https://example.com
-ai-mirror clipboard read | ai-mirror clipboard write "text"
+ai-mirror clipboard read | ai-mirror clipboard write --generation N "text"
 ai-mirror a11y-tree [--app firefox] [--depth 12] [--max-nodes 400]
 ai-mirror a11y-find --name Save [--role "push button"]
-ai-mirror ocr --window 0x55d1… --find Notepad
+ai-mirror ocr --window 0x55d1… --language eng --find Notepad
 ai-mirror terminal-read --window 0x55d1 --generation 7 --pane w1:p2
 ai-mirror a11y-act --generation N 3.0.2.1 click | ai-mirror a11y-act --generation N 3.0.2.4 set_text --text hello [--expect '{"role":"entry"}'] [--timeout S]
 ai-mirror a11y-act --generation N 3.0.2.5 set_value --value 3.5 | ai-mirror a11y-act --generation N 3.0.2.6.1 select
 ai-mirror doctor
 ai-mirror mcp
 ```
+
+## OCR languages
+
+The default package includes English. Add models through Home Manager with
+`programs.ai-mirror.ocr.languages = [ "eng" "deu" ];` and select one model
+per request with `--language deu` in the CLI or `"language": "deu"` in MCP.
+`ai-mirror doctor` reports the available model codes in `ocr_languages`.
+
+## Desktop playback samples
+
+Set `programs.ai-mirror.audio.enable = true` in the Home Manager module and
+reconnect the MCP client after applying the configuration. The
+`ai-mirror-with-audio` flake package is also an explicit opt-in. The tool
+is available to clients negotiating MCP `2025-03-26` or later.
+
+For every capture, the person at the desktop gets a separate 15-second
+confirmation that shows the requested duration. A distinct playback indicator
+stays visible while capture runs. The normal kill switch or `ai-mirror control off`
+stops it. The active MCP server needs its own desktop grant, and the
+observation policy must allow capture throughout the request.
+
+The sample covers the default PipeWire output sink, including playback from
+other apps, notifications and calls. The tool uses that sink's monitor and
+refuses a missing or changed source. It returns one to five seconds of mono
+16-bit PCM at 16 kHz as `audio/wav`, with no recording file. Denial, revocation,
+client cancellation, indicator loss or a change to the recorder links discards
+the sample.
+
+The TypeScript MCP client `@modelcontextprotocol/client` 2.4.0 decoded synthetic
+WAV results over stdio in legacy and 2026-07-28 modes. Availability to a model
+depends on the host application's handling of audio content.
 
 ## Accessibility per toolkit
 
@@ -209,10 +340,43 @@ and `toolkit-accessibility`; ai-mirror also sets the AT-SPI `IsEnabled` flag on 
 - Firefox: restart it after `IsEnabled` is set.
 - Chromium, Chrome, Electron (VS Code, Slack…): start with `--force-renderer-accessibility`.
 
+## Desktop compatibility
+
+| Configuration | Verification |
+|---|---|
+| Nixarchy on x86_64 Linux | Home Manager evaluated with Nixarchy's plugin option. The shared overlay passed consent, input, physical revoke and held-key release in an isolated x86_64 QEMU guest. |
+| Plain Hyprland on x86_64 Linux | Home Manager evaluated. Pinned Hyprland 0.56.2 accepted the generated Lua with `--verify-config`. The standalone package pins Quickshell 0.3.1. Both the standalone QML entry point and the packaged launcher passed consent, input, physical revoke and held-key release in an isolated x86_64 QEMU guest. |
+| aarch64 Linux | Flake packages and the plain Home Manager branch evaluated for aarch64. The local build stopped at a platform mismatch because a dependency required an aarch64 builder. Runtime support remains unverified. |
+| GNOME and KDE | Portal backends are a future integration. |
+
+Use `ai-mirror doctor` from the Hyprland session to check the selected
+compositor, display socket and dependencies. Its `capabilities` entries give
+a status and reason for each probe. `available` reflects the prerequisites
+observed by the probe. `unsupported` means a required interface or feature is
+absent. `unavailable` means the probe could not establish readiness, for example
+after a timeout, with a mismatched socket or without a mapped window to inspect.
+
+- Input needs a Wayland seat, virtual-keyboard v1, virtual-pointer v2 and the
+  ai-mirror input helper. The pointer and keyboard checks report their own
+  protocol versions. The helper needs both.
+- Monitor capture needs grim and either wlroots screencopy or the ext output
+  capture source and image-copy manager. Window capture also needs grim's
+  `-T`, the ext foreign-toplevel list and capture source, and a usable
+  Hyprland stable ID.
+- AT-SPI readiness checks the bindings and whether the session service is already
+  present. Herdr is optional and is used for terminal reads.
+
+A GNOME or KDE backend would need the desktop's implementation of the
+RemoteDesktop and ScreenCast portals. A session would request keyboard and pointer
+devices and the user's chosen capture sources, wait for confirmation, and use the
+granted devices and PipeWire streams. Closing or revoking the portal session
+would have to stop capture and input and release held keys. [RemoteDesktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html) · [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)
+
 ## Troubleshooting
 
-- `not_owner` — ask for control (`control agent`) and wait for the human to allow it; after ten
-  idle minutes a grant ends and has to be asked for again. `stale_generation` — control changed;
+- `not_owner` means this caller has no active grant. Check `status` for a pending answer or an
+  existing grant before requesting control. After expiry, ask again. `stale_generation` means
+  the generation changed;
   take a new screenshot. `wrong_target` — control is still yours, but the thing you aimed at is not
   the one that can be typed into: another window has focus, or a surface is up that is not part of
   the desktop as far as this grant is concerned, and may hold the keyboard (#31, #29). Observe and
@@ -221,8 +385,9 @@ and `toolkit-accessibility`; ai-mirror also sets the AT-SPI `IsEnabled` flag on 
   the refusal says whether a surface opened since the grant or was there, went and came back (#39).
 - `doctor` says `ok: false` with `compositor` and `unset` when the shell has no desktop session —
   the usual cause of every command failing at once over ssh (#32). `demo/rz` shows what to export.
-- After a Hyprland restart ai-mirror finds the running instance itself and `doctor` shows
-  `resolved`; a grant made before the restart is revoked, so ask again (#81).
+- After a Hyprland restart, `doctor` shows `resolved` when its probes can locate
+  the new instance. The diagnostic leaves grants and the caller's environment alone.
+  An old grant is revoked by the normal control lifecycle (#81).
 - Background use: `a11y_act` needs no pointer, so it can work in a window on a workspace you are not
   looking at, and your cursor and focus stay put. Page-owned ARIA state (`aria-selected`) and
   Chrome spin buttons answer `not_confirmed`: screenshot to check, and do not repeat the action.
@@ -233,15 +398,49 @@ and `toolkit-accessibility`; ai-mirror also sets the AT-SPI `IsEnabled` flag on 
   background tab) while `left` and `right` work in the same window. GNOME applications do not paste
   on middle click either, because GNOME sets `gtk-enable-primary-paste = false`; that is the
   desktop, not the event. Use `CTRL+W` and `CTRL+click` in Chrome (#37).
-- No dialog appears — the bar widget draws it, so enable the plugin
-  (`omarchy plugin enable olafkfreund.ai-mirror --section right`). With it disabled, nobody can
-  answer and every request lapses after 30 seconds; `ai-mirror control confirm ID` from a terminal
-  (the id is in `ai-mirror status`) is the way out.
+- No dialog appears on Nixarchy. Enable the shared overlay through the plugin
+  with `omarchy plugin enable olafkfreund.ai-mirror --section right`.
+  On plain Hyprland, confirm the Lua import is loaded and the standalone
+  `ai-mirror-overlay` is running. Unanswered requests lapse after 30 seconds.
 - `ai-mirror-input helper not found` — use the flake package, or set `AI_MIRROR_HELPER`.
-- Indicator missing — `omarchy plugin enable olafkfreund.ai-mirror --section right`.
-- Kill switch key does nothing — add `pcall(require, "hypr.ai-mirror-binds")` to `bindings.lua`.
+- Kill switch key does nothing. Run `ai-mirror control off`. Check the Nixarchy
+  import `pcall(require, "hypr.ai-mirror-binds")` in `bindings.lua` or the plain
+  Hyprland import `require("ai-mirror-binds")` in `hyprland.lua`.
 - `ai-mirror doctor` lists missing runtime commands.
 - Badge or frame stuck, or missing — both are drawn by the shell; restart it after
   `control off` (mid-grant, the frame comes back as a new surface and typing is refused), and the first
   state read restores the cursor saved before the badge was applied. An ordinary shell restart
   leaves your cursor alone. The theme is installed by the Home Manager module (#78).
+
+## Isolated compositor check
+
+Run the check on x86_64 Linux with read/write access to `/dev/kvm`, from a shell
+without desktop credentials.
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE \
+    -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SYSTEM_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \
+    nix run .#compositor-check
+```
+
+The disposable QEMU guest uses its own Wayland socket, D-Bus and synthetic
+keyboard seat. A virtual DRM adapter supplies buffers for the software-rendered
+Hyprland output. The check captures one guest frame, then exercises the
+packaged consent dialog, input helper and keyboard stop binding.
+
+- `--preflight` checks the runtime guard without booting a guest.
+- `--check-isolation` boots the guest and proves rendering and overlay mapping
+  before any fixture input.
+- `--layout FILE` supplies a fixture Lua file. The runner creates the
+  `FIXTURE` headless output for it.
+- `--shell ENTRY.qml` selects an entry from the packaged plugin directory.
+- `--diagnostics DIR` saves a guest screenshot on failure if the display is
+  still available. The runner prints bounded guest diagnostics.
+
+The isolated check passed on the GitHub-hosted x86_64 Ubuntu runner.
+GitHub Actions runs the experimental job on manual dispatch. The regular
+`nix flake check` job runs the fast checks. `tests/smoke.py` targets your live
+desktop and can move the mouse.
+
+The check requires KVM. Under software emulation the guest rendered a frame,
+then layer IPC timed out before the first consent key.

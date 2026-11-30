@@ -1,8 +1,11 @@
 """#24: a keystroke must not land in a window nobody chose."""
 import json
+import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
+from threading import Thread
 import unittest
 from unittest.mock import patch
 
@@ -10,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from ai_mirror import api, control, host, input as input_mod
 from ai_mirror.control import MirrorError
 
-from test_invariants import Base, FakeHelper, grant
+from test_invariants import Base, FakeHelper, LAYOUT, grant
 
 WINDOW = '0x5d811eac1ea0'
 OTHER = '0x5d811e970e00'
@@ -19,6 +22,51 @@ OTHER = '0x5d811e970e00'
 def typed(helper):
     """Input lines the helper actually sent. 'C' is cancel's own line, not input."""
     return [line for line in helper.sent if line != 'C']
+
+
+class PointerLayoutIPC(Base):
+    def setUp(self):
+        read_layout = host.pointer_layout
+        super().setUp()
+        self.enterContext(patch.object(host, 'pointer_layout', read_layout))
+
+    def test_direct_query_requests_only_monitor_geometry(self):
+        address = Path(os.environ['XDG_RUNTIME_DIR']) / 'hypr' / os.environ[host.SIG] / '.socket.sock'
+        address.parent.mkdir(parents=True)
+        request = []
+        reply = [{'name': 'AUX', 'id': 2, 'x': -800, 'y': 120, 'width': 750,
+                  'height': 1000, 'scale': 1.25, 'transform': 1}]
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(address))
+            server.listen()
+            server.settimeout(2)
+
+            def respond():
+                connection, _ = server.accept()
+                with connection:
+                    request.append(connection.recv(32))
+                    connection.sendall(json.dumps(reply).encode())
+
+            thread = Thread(target=respond)
+            thread.start()
+            try:
+                signature, monitors = host.pointer_layout()
+            finally:
+                thread.join(timeout=2)
+        self.assertEqual(request, [b'j/monitors'])
+        self.assertEqual(signature, 'test_sig')
+        self.assertEqual(monitors, [{'name': 'AUX', 'id': 2, 'x': -800, 'y': 120,
+                                     'w': 800, 'h': 600, 'scale': 1.25, 'transform': 1}])
+
+    def test_missing_socket_uses_existing_monitor_resolver(self):
+        def resolved():
+            os.environ[host.SIG] = 'new_sig'
+            return [dict(monitor, id=index, scale=1, transform=0)
+                    for index, monitor in enumerate(LAYOUT)]
+
+        with patch.object(host, 'monitors', side_effect=resolved):
+            signature, _ = host.pointer_layout()
+        self.assertEqual(signature, 'new_sig')
 
 
 class FocusedAddress(Base):
@@ -111,6 +159,46 @@ class FocusIsVerified(Base):
             control.run_batch(['M 1 1'], self.granted['generation'], helper)
         self.assertEqual(helper.sent, ['M 1 1'])
 
+    def test_gap_and_exclusive_edges_refuse_before_motion(self):
+        for line in ('M 1 2000', 'M 5120 400', 'M 2000 2520'):
+            with self.subTest(line=line):
+                helper = FakeHelper()
+                with self.assertRaises(MirrorError) as caught:
+                    control.run_batch([line, 'B 272 1'], self.granted['generation'], helper)
+                self.assertEqual(caught.exception.code, 'invalid')
+                self.assertEqual(helper.sent, ['C'])
+
+    def test_layout_change_during_drag_cancels_releases_and_reports_progress(self):
+        helper = FakeHelper()
+        first = ('test_sig', LAYOUT)
+        changed = ('test_sig', [{**LAYOUT[0], 'x': -1}])
+        with patch.object(host, 'pointer_layout', side_effect=[first, first, first, changed]):
+            with self.assertRaises(MirrorError) as caught:
+                control.run_batch(['M 1 1', 'B 272 1', 'M 2 2', 'B 272 0'],
+                                  self.granted['generation'], helper, owners=[0] * 4)
+        self.assertEqual(caught.exception.code, 'stale_frame')
+        self.assertEqual(caught.exception.details['delivered'], 2)
+        self.assertEqual(helper.sent, ['M 1 1', 'B 272 1', 'C'])
+
+    def test_pointer_frame_refuses_replaced_window_and_new_overlay(self):
+        original = {'window': WINDOW, 'stable_id': 'a1', 'region': [0, 0, 100, 100],
+                    'output': 'DP-2', 'view_only': False}
+        frame = {'_layout': ('test_sig', LAYOUT), '_target': original}
+        cases = [
+            ({**original, 'stable_id': 'a2'}, []),
+            ({**original, 'region': [0, 1, 100, 100]}, []),
+            (original, [{'level': 3, 'namespace': 'popup', 'rect': [0, 0, 50, 50]}]),
+        ]
+        for current, layers in cases:
+            with self.subTest(current=current, layers=layers), \
+                    patch.object(control, '_window_capture', return_value=current), \
+                    patch.object(host, 'layers', return_value=layers):
+                helper = FakeHelper()
+                with self.assertRaises(MirrorError) as caught:
+                    control.run_batch(['M 10 10', 'B 272 1'], self.granted['generation'], helper, frame=frame)
+                self.assertEqual(caught.exception.code, 'wrong_target')
+                self.assertEqual(helper.sent, ['C'])
+
 
 class ApiRequiresWindowForTyping(Base):
     def setUp(self):
@@ -130,7 +218,7 @@ class ApiRequiresWindowForTyping(Base):
         # control.HELPER would not reach it. Record the call instead.
         seen = {}
 
-        def record(lines, generation, helper=None, window=None, owners=None):
+        def record(lines, generation, helper=None, window=None, owners=None, *, cancel=None):
             seen.update(lines=lines, window=window)
             return {'ok': True}
 

@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CURSOR = ROOT / 'cursor'
-QML = (ROOT / 'plugin' / 'Overlay.qml').read_text()
+QML = (ROOT / 'plugin' / 'AgentOverlay.qml').read_text()
 
 
 class AgentIndicator(unittest.TestCase):
@@ -26,7 +26,9 @@ class AgentIndicator(unittest.TestCase):
         for line in ('model: Quickshell.screens\n', 'omarchy-ai-mirror-frame', 'mask: Region {}', 'WlrKeyboardFocus.None', 'WlrLayer.Top',
                      'border.width: root.agent ? 4 : 0'):
             self.assertIn(line, frame)
-        self.assertNotIn('visible:', frame)
+        window_settings = frame[:frame.index('Rectangle {')]
+        self.assertNotIn('visible:', window_settings)
+        self.assertIn('visible: root.audioRecording || (root.standaloneIndicator && root.agent)', frame)
 
     def test_cursor_configs_point_at_images_that_hold_the_hotspot(self):
         cfgs = sorted(CURSOR.glob('*.cfg'))

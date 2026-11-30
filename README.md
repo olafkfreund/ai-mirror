@@ -76,7 +76,7 @@ ai-mirror is that, with three rules:
 |---|---|
 | **See** | `screenshot` any monitor, all monitors or a zoomed region · `windows` (titles, classes, geometry) · `status` |
 | **Act** | `input`: move, click (1–3×), drag along a path, scroll, type any Unicode, key combos, hold keys or buttons, shift-click / ctrl-drag via `modifiers` |
-| **Manage** | `window`: focus, close, float, center, fullscreen / maximize, move to workspace, resize · `launch` apps · `clipboard` read/write |
+| **Manage** | `window`: focus, close, float, center, fullscreen / maximize, move to workspace, resize · `launch` installed apps by desktop-entry ID · `clipboard` read/write |
 | **Understand** | `a11y_tree` / `a11y_find` list buttons, fields and links by role and name · `a11y_act` clicks, fills, sets sliders and picks list items **without the pointer**, and reads values, text and selections back |
 | **Switch** | `control` on/off — the agent *asks*, you allow or deny in a dialog, and you can always take it away |
 
@@ -112,30 +112,30 @@ flowchart LR
   H --> D[Your Hyprland desktop]
   G --> D
   K[Super+Shift+Esc / bar click] -- ai-mirror control off --> C
-  K -. SIGUSR1 .-> M
+  K -. SIGUSR1 to live grant helpers .-> M
   C -- inotify --> B[Bar indicator]
 ```
 
-- **One switch, one number.** `$XDG_RUNTIME_DIR/ai-mirror/state.json` records whether the agent
-  owns input and a `generation` that increases on every change. Screenshots carry the generation
-  they were taken under; input from an older one is refused. The file lives in the runtime
-  directory, so control is always off after you log in.
+- A confirmed grant belongs to the requesting MCP server or to the CLI, and to one Hyprland
+  session. Writes need its current generation. The grant ends after ten minutes without a
+  write, when its MCP server exits, when the session is lost, or when you stop it.
 - **Checked before every event.** A batch of clicks and keys is re-checked against the switch
   before each individual key or button event, so a stop lands in the middle of a batch, not after it.
-- **Releasing held keys is the hard part.** Only the process that owns a virtual keyboard can
-  release its keys. The kill switch therefore flips the state *and* signals every running MCP
-  server; each closes its input helper, which releases every key and button on the way out.
+- The kill switch and idle watchdog revoke the generation before signaling the CLI or MCP
+  processes with live input helpers for that grant. Each closes its helper, releasing held
+  keys and buttons.
 - **Native input.** A 440-line C helper speaks Wayland's virtual-keyboard and virtual-pointer
   protocols directly, types any Unicode character regardless of your keyboard layout, and keeps
   one device alive so modifier state stays consistent.
 - **Coordinates just work.** Agents click on pixels of a scaled or cropped screenshot; ai-mirror maps
   them to global layout pixels across mixed monitor layouts (verified on a gapped three-monitor setup).
 - **No strings into the compositor.** Window commands are built only from validated addresses,
-  numbers and enums; `launch` uses an argument list, never a shell.
+  numbers and enums. MCP `launch` accepts an installed desktop-entry ID such as
+  `org.mozilla.firefox.desktop`. The CLI accepts a program and arguments.
 
 ## Install
 
-ai-mirror is a flake with a Home Manager module that plugs into Nixarchy's plugin system.
+ai-mirror is a flake with a Home Manager module for Nixarchy and a standalone Hyprland integration under runtime verification.
 
 ```nix
 # your system flake
@@ -145,14 +145,18 @@ inputs.ai-mirror.url = "github:olafkfreund/ai-mirror";
 imports = [ inputs.ai-mirror.homeManagerModules.default ];
 programs.ai-mirror = {
   enable = true;
+  # integration = "auto";   # auto, nixarchy, or hyprland
   # killSwitch = "SUPER + SHIFT + ESCAPE";
   # a11y.enable = true;   # GTK/Qt accessibility so a11y_* tools see your apps
+  # ocr.languages = [ "eng" "deu" ];  # add German OCR
 };
 ```
 
-The module installs the `ai-mirror` command, registers the bar plugin through
-`programs.nixarchy.plugins` (validated at build time), writes the kill-switch binding and
-enables toolkit accessibility. After rebuilding, once:
+The module installs the `ai-mirror` command, writes the kill-switch binding and
+enables toolkit accessibility. `auto` registers the bar plugin when the
+`programs.nixarchy.plugins` option exists and selects standalone Hyprland otherwise.
+
+On Nixarchy, after rebuilding:
 
 ```sh
 # 1. load the kill switch: add this line to ~/.config/hypr/bindings.lua
@@ -165,14 +169,50 @@ omarchy plugin enable olafkfreund.ai-mirror --section right
 claude mcp add ai-mirror -- ai-mirror mcp
 ```
 
-Log out and back in once so apps pick up the accessibility settings. Other MCP clients use a
-stdio server with command `ai-mirror` and args `["mcp"]`.
+For plain Hyprland, select `integration = "hyprland"` and add
+`require("ai-mirror-binds")` to `~/.config/hypr/hyprland.lua`. The generated
+Lua starts `ai-mirror-overlay` at Hyprland startup. In an existing Hyprland
+session, run `ai-mirror-overlay` in a terminal to start it once. After a rebuild,
+log out and back in so apps pick up the accessibility settings.
+
+Use the kill switch (default Super+Shift+Escape) or `ai-mirror control off` to
+revoke control.
+
+Other MCP clients use a
+stdio server with command `ai-mirror` and args `["mcp"]`. It supports MCP `2026-07-28`
+and the handshake-based revisions `2025-11-25`, `2025-06-18`, `2025-03-26`, and
+`2024-11-05`. The TypeScript MCP client SDK `@modelcontextprotocol/client` 2.4.0
+is tested in both modes. [Protocol negotiation and fallback](docs/usage.md#mcp-protocol).
+[Desktop compatibility evidence](docs/usage.md#desktop-compatibility).
 
 Try it without installing anything:
 
 ```sh
 nix run github:olafkfreund/ai-mirror -- status
 ```
+
+## Observation controls
+
+Right-click the bar indicator to pause MCP observations or resume the previous mode.
+Left-click still stops active input control. Run `ai-mirror observation` to check the mode
+or `ai-mirror observation grant-only` to require the requesting MCP server's active grant.
+The upgrade default is `normal`.
+
+Pausing hides desktop content and readback from MCP while keeping tool discovery, status,
+control requests and stop available. Actions under an active grant can still complete and
+return acknowledgements. The setting applies to MCP clients. A client with the same user's
+shell can access the desktop through other commands.
+
+## Optional Chromium reader
+
+Set `programs.ai-mirror.browser.enable = true;` to add the dedicated Chromium launcher.
+Run `ai-mirror-browser launch`, open the tab you want to share, and stop any existing
+desktop control. Run `ai-mirror-browser arm` locally and use the extension's action
+or Alt+Shift+Y in that tab. The extension shows `ON` when armed.
+
+The next granted MCP session can use `browser_read` with its current generation.
+Only the active, visible, armed document is eligible. Use OCR when a site or window
+layout makes visibility ambiguous. See [the Chromium reader reference](docs/usage.md#reading-one-chromium-tab).
 
 ## Using it yourself
 

@@ -1,5 +1,6 @@
 """Change-aware capture through MCP, with no compositor or desktop input."""
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from ai_mirror import control, guard, host, mcp
 from test_invariants import Base
 from test_window_capture import win
 
-ME = {'pid': 1, 'start': 2}
+ME = {'pid': os.getpid(), 'start': control.proc_start(os.getpid())}
 
 
 def png(width=800, height=600, pixel=b'\xff'):
@@ -30,10 +31,11 @@ class Comparison(Base):
         super().setUp()
         self.addCleanup(setattr, mcp, 'COMPARISON', None)
         mcp.COMPARISON = None
-        self.state = {'owner': 'agent', 'held_by': ME, 'generation': 1, 'last_input': control.now()}
+        self.state = {'owner': 'agent', 'held_by': ME, 'generation': 1, 'instance': os.environ[host.SIG], 'idle_deadline': control.monotonic() + control.IDLE_LIMIT}
         self.rows = [win('0xa')]
         self.png = png()
         for obj, name, value in ((control, 'SERVER', ME), (control, 'read_state', lambda: self.state),
+                                 (control, '_load', lambda: self.state),
                                  (host, 'windows', lambda: self.rows),
                                  (host, 'monitors', lambda: [{'id': 1, 'name': 'DP-1'}]),
                                  (host, 'visible_workspaces', lambda: {'1'}),
@@ -116,15 +118,15 @@ class Comparison(Base):
                               ({'held_by': {'pid': 9}}, 'not_owner'),
                               ({'held_by': None}, 'not_owner'),
                               ({'generation': 2}, 'stale_generation'),
-                              ({'last_input': control.now() - control.IDLE_LIMIT - 1}, 'not_owner')):
+                              ({'instance': os.environ[host.SIG], 'idle_deadline': control.monotonic() - 1}, 'not_owner')):
             self.state.update({'owner': 'agent', 'held_by': ME, 'generation': 1,
-                               'last_input': control.now()})
+                               'instance': os.environ[host.SIG], 'idle_deadline': control.monotonic() + control.IDLE_LIMIT})
             self.capture()
             self.state.update(changes)
             self.assertEqual(self.capture()[1]['code'], code)
             self.assertIsNone(mcp.COMPARISON)
         self.state.update({'owner': 'agent', 'held_by': ME, 'generation': 2,
-                           'last_input': control.now()})
+                           'instance': os.environ[host.SIG], 'idle_deadline': control.monotonic() + control.IDLE_LIMIT})
         result = mcp.call_tool('screenshot', {'compare': True, 'window': '0xa', 'generation': 2})
         self.assertEqual(json.loads(result['content'][0]['text'])['comparison']['status'], 'baseline')
 

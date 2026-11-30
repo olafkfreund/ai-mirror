@@ -12,6 +12,9 @@ Item {
     process.command = ["@ai-mirror@"].concat(args)
     process.running = true
   }
+  function toggleObservation(paused) {
+    run(["observation", paused ? "resume" : "paused"])
+  }
   Process {
     id: process
     stdout: StdioCollector {

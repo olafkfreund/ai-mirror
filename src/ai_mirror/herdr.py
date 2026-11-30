@@ -7,7 +7,7 @@ import re
 import stat
 import subprocess
 
-from . import control, events, host, privacy
+from . import control, host, privacy
 from .control import MirrorError
 
 PROC = Path('/proc')
@@ -22,10 +22,7 @@ SOCKET_OVERRIDES = {b'HERDR_SOCKET_PATH', b'HERDR_CLIENT_SOCKET_PATH'}
 def _grant(generation, mcp):
     state = control.read_state()
     holder = state.get('held_by')
-    eligible = (events.held(state) if mcp else
-                control.SERVER is None and 'held_by' in state and holder is None)
-    if (not eligible or state.get('owner') != 'agent'
-            or control.now() - state.get('last_input', 0) > control.IDLE_LIMIT):
+    if not control.holds_grant(state, mcp=mcp):
         raise MirrorError('not_owner', "terminal read needs this caller's active agent grant")
     if generation != state.get('generation'):
         raise MirrorError('stale_generation', 'terminal read generation changed')

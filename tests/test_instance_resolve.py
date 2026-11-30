@@ -137,6 +137,17 @@ class Resolve(Base):
         self.assertEqual(sig, LIVE)  # the process still follows the live instance
         self.assertEqual(self.switches, [('old_1_1', LIVE)])
 
+    def test_a_dispatch_retry_rechecks_after_resolving_the_same_instance(self):
+        guard.disarm()
+        fake = Fake([done(err=LOST, code=1), done('ok')])
+        refused = control.MirrorError('not_owner')
+        with patch.dict(os.environ, {SIG: LIVE}), patch.object(subprocess, 'run', fake), \
+                patch.object(control, 'require_agent', side_effect=refused) as check:
+            with self.assertRaisesRegex(control.MirrorError, 'not_owner'):
+                host.ctl('dispatch', 'x', before_retry=lambda: control.require_agent(1))
+        check.assert_called_once_with(1)
+        self.assertEqual(fake.count('hyprctl', 'dispatch'), 1)
+
     def test_resolve_timeouts_are_the_callers(self):
         seen = []
         fake = Fake([done(err=LOST, code=1), done('[]')], systemd='')
@@ -149,7 +160,7 @@ class Resolve(Base):
 
 
 class Grants(Base):
-    """The stamp is checked against whether that Hyprland is alive, never against our own env."""
+    """The grant is bound to a live compositor and the caller’s session signature."""
 
     def setUp(self):
         super().setUp()
@@ -177,9 +188,11 @@ class Grants(Base):
             return grant()
 
     def test_a_grant_and_a_request_carry_their_instance(self):
-        self.assertEqual(self.granted_under('A')['instance'], 'A')
+        self.lock('A')
         with patch.dict(os.environ, {SIG: 'A'}):
-            self.assertEqual(control.set_owner('agent', 'agent')['instance'], 'A')
+            pending = control.set_owner('agent', 'agent')
+            self.assertEqual(pending['instance'], 'A')
+            self.assertEqual(control.confirm_request(pending['request']['id'])['instance'], 'A')
 
     def test_a_request_from_a_stale_environment_is_not_stamped_with_it(self):
         with patch.dict(os.environ, {SIG: 'gone'}):  # no lock file: not running
@@ -231,23 +244,26 @@ class Grants(Base):
         (Path(os.environ['XDG_RUNTIME_DIR']) / 'hypr/A/hyprland.lock').unlink()
         self.assertEqual(control.read_state()['owner'], 'off')
 
-    def test_a_fresh_grant_survives_a_server_that_still_has_the_old_env(self):
-        # Stamped B by the answering CLI; this process still says A, and A is dead.
+    def test_a_mismatched_caller_cannot_use_or_revoke_a_live_grant(self):
         self.lock('B')
         granted = self.granted_under('B')
         with patch.dict(os.environ, {SIG: 'A'}):
             state = control.read_state()
+            with self.assertRaises(control.MirrorError) as caught:
+                control.require_agent(granted['generation'])
+        self.assertEqual(caught.exception.code, 'not_owner')
         self.assertEqual((state['owner'], state['generation']), ('agent', granted['generation']))
 
     def test_a_live_instance_is_kept(self):
         self.granted_under('A')
-        self.assertEqual(control.read_state()['owner'], 'agent')
+        with patch.dict(os.environ, {SIG: 'A'}):
+            self.assertEqual(control.read_state()['owner'], 'agent')
 
-    def test_a_grant_without_a_stamp_is_kept(self):
+    def test_a_grant_without_a_stamp_requires_renewal(self):
         state = self.granted_under('A')
         state.pop('instance')
         control._write(state)
-        self.assertEqual(control.read_state()['owner'], 'agent')
+        self.assertEqual(control.read_state()['owner'], 'off')
 
     def test_a_pending_request_is_revoked_too(self):
         self.lock('A')
@@ -270,21 +286,23 @@ class Grants(Base):
 
 
 class Doctor(Base):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(api, '_doctor_capabilities', return_value={}))
+
     def test_resolved_is_reported(self):
-        def find():
-            os.environ[SIG] = 'new'
-            return '0x1'
-        with patch.dict(os.environ, {SIG: 'old'}), patch.object(api.host, 'focused_address', side_effect=find):
+        with patch.dict(os.environ, {SIG: 'old'}), \
+             patch.object(api.host, 'diagnostic_session', return_value=({SIG: 'new'}, 'wayland-1')):
             report = api.doctor()
         self.assertEqual(report['resolved'], {'from': 'old', 'to': 'new'})
 
     def test_nothing_is_reported_when_nothing_changed(self):
-        with patch.dict(os.environ, {SIG: 'old'}), patch.object(api.host, 'focused_address', return_value='0x1'):
+        with patch.dict(os.environ, {SIG: 'old'}), patch.object(api.host, 'diagnostic_session', return_value=({SIG: 'old'}, 'wayland-1')):
             self.assertNotIn('resolved', api.doctor())
 
     def test_stale_is_reported_when_resolving_fails(self):
         with patch.dict(os.environ, {SIG: 'old'}), \
-             patch.object(api.host, 'focused_address', side_effect=RuntimeError('Hyprland: ' + LOST)):
+             patch.object(api.host, 'diagnostic_session', side_effect=RuntimeError('Hyprland: ' + LOST)):
             report = api.doctor()
         self.assertFalse(report['ok'])
         self.assertEqual(report['stale'], 'old')
@@ -294,7 +312,7 @@ class Doctor(Base):
         for why in ('Hyprland: Hyprland is not running for this user (hyprctl instances is empty)',
                     'Hyprland: 2 Hyprland instances are running (a, b); set X'):
             with patch.dict(os.environ, {SIG: 'old'}), \
-                 patch.object(api.host, 'focused_address', side_effect=RuntimeError(why)):
+                 patch.object(api.host, 'diagnostic_session', side_effect=RuntimeError(why)):
                 report = api.doctor()
             self.assertNotIn('stale', report)
             self.assertNotIn('restart the MCP server', report.get('hint', ''))

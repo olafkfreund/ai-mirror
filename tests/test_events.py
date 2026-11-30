@@ -1,7 +1,7 @@
 """What happened between calls (#95)."""
 from pathlib import Path
-import io
 import json
+import os
 import socket
 from types import SimpleNamespace
 import sys
@@ -12,11 +12,13 @@ from ai_mirror import api, cli, events, mcp
 
 from test_invariants import Base
 
-ME = {'pid': 1, 'start': 2}
+ME = {'pid': os.getpid(), 'start': events.control.proc_start(os.getpid())}
 
 
 def state(owner='agent', held_by=ME, generation=1):
-    return {'owner': owner, 'held_by': held_by, 'generation': generation}
+    return {'owner': owner, 'held_by': held_by, 'generation': generation,
+            'instance': os.environ[events.host.SIG],
+            'idle_deadline': events.control.monotonic() + events.control.IDLE_LIMIT}
 
 
 class Pure(Base):
@@ -253,7 +255,7 @@ class Caused(Base):
         if recording:
             rec.clear(1)
 
-        def run(name, args, by):
+        def run(name, args, by, **kwargs):
             rec.add('workspacev2', '2,2')
             return {'ok': True}
         with patch.object(mcp.events, 'RECORDER', rec), patch.object(mcp.api, 'run', run):
@@ -275,7 +277,7 @@ class Startup(Base):
         order = []
         with patch.object(mcp.host, 'resolve', lambda: order.append('resolve')), \
                 patch.object(mcp.events, 'start', lambda: order.append('start')), \
-                patch('sys.stdin', io.StringIO('')), patch('signal.signal'):
+                patch.object(mcp.Stdio, 'serve'), patch('signal.signal'):
             mcp.main()
         self.assertEqual(order, ['resolve', 'start'])
 
@@ -285,6 +287,6 @@ class Startup(Base):
             raise RuntimeError('Hyprland is not running')
         with patch.object(mcp.host, 'resolve', fail), \
                 patch.object(mcp.events, 'start', lambda: order.append('start')), \
-                patch('sys.stdin', io.StringIO('')), patch('signal.signal'):
+                patch.object(mcp.Stdio, 'serve'), patch('signal.signal'):
             mcp.main()
         self.assertEqual(order, ['start'])

@@ -2,9 +2,6 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Hyprland
-import qs.Commons
-import qs.Commons as Commons
-import qs.Ui
 import "ConfirmKeys.js" as ConfirmKeys
 
 // The human's half of the control gate: an agent asking for the desktop puts a
@@ -17,9 +14,12 @@ import "ConfirmKeys.js" as ConfirmKeys
 // both buttons run the CLI, and the state file is what actually changes.
 Item {
   id: root
+  property AgentAppearance appearance: AgentAppearance {}
+  required property string killKey
   property var request: null        // {id, by, since, expires} from state.json, or null
   property var command: null        // the Widget's Command; one process at a time is plenty
   readonly property bool opened: request !== null
+  readonly property bool playback: request !== null && typeof request.seconds === "number"
   property bool ready: false
   property bool pointerArmed: false
   property var pointerStart: null
@@ -29,6 +29,10 @@ Item {
 
   function answer(mode, via, key, mods) {
     if (!command || !request) return
+    if (playback) {
+      command.run(["_audio-ui", mode, String(request.id)])
+      return
+    }
     var argv = ["control", mode, String(request.id), "--via", via]
     if (via === "dialog-key") argv.push("--key", String(key), "--mods", String(mods))
     command.run(argv)
@@ -86,18 +90,19 @@ Item {
       }
     }
 
-    BorderSurface {
+    Rectangle {
       anchors.centerIn: parent
-      width: Math.min(Style.space(620), parent.width - Style.gapsOut * 2)
-      height: content.implicitHeight + Style.spacing.panelPadding * 2
-      color: Commons.Color.menu.background
-      radius: Style.cornerRadius
-      borderSpec: Border.surfaceSpec("menu", "border", Commons.Color.urgent, Math.max(1, Style.space(2)))
-      padding: Style.spacing.panelPadding
+      width: Math.min(root.appearance.width, parent.width - root.appearance.outerGap * 2)
+      height: content.implicitHeight + root.appearance.padding * 2
+      color: root.appearance.background
+      radius: root.appearance.radius
+      border.color: root.appearance.urgent
+      border.width: root.appearance.borderWidth
 
       Item {
         id: keys
         anchors.fill: parent
+        anchors.margins: root.appearance.padding
         focus: true
         Keys.onPressed: function (event) {
           var a = ConfirmKeys.decide({ ready: root.ready }, event.key, event.modifiers, event.isAutoRepeat)
@@ -108,48 +113,51 @@ Item {
         Column {
           id: content
           anchors.fill: parent
-          spacing: Style.spacing.md
+          spacing: root.appearance.spacing
 
           Text {
             width: parent.width
-            text: "Let an AI agent use this desktop?"
-            color: Commons.Color.menu.text
-            font { family: Style.font.menuFamily; pixelSize: Math.round(Style.font.title * 1.4); bold: true }
+            text: root.playback ? "Allow desktop playback capture?" : "Let an AI agent use this desktop?"
+            color: root.appearance.foreground
+            font { family: root.appearance.fontFamily; pixelSize: root.appearance.titleSize; bold: true }
             textFormat: Text.PlainText
           }
           Text {
             width: parent.width
             wrapMode: Text.WordWrap
-            text: "It will have your keyboard and mouse, and can do anything you can do. "
-                + "Super+Shift+Escape takes it back at any moment.\n\n"
+            text: root.playback
+                ? "Capture " + root.request.seconds + " seconds of desktop playback, including other apps and calls. "
+                  + root.killKey + " stops it. This request expires in " + root.secondsLeft + "s."
+                : "It will have your keyboard and mouse, and can do anything you can do. "
+                + root.killKey + " takes it back at any moment.\n\n"
                 + "Asked by: " + (root.request ? root.request.by : "") + "  ·  expires in "
                 + root.secondsLeft + "s"
-            color: Commons.Color.menu.text
-            font { family: Style.font.menuFamily; pixelSize: Math.round(Style.font.caption * 1.3) }
+            color: root.appearance.foreground
+            font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize }
             textFormat: Text.PlainText
           }
           Text {
             width: parent.width
             visible: !root.ready
             text: "Keys pressed now deny this."
-            color: Commons.Color.menu.text
-            font { family: Style.font.menuFamily; pixelSize: Math.round(Style.font.caption * 1.3) }
+            color: root.appearance.foreground
+            font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize }
             textFormat: Text.PlainText
           }
           Row {
-            spacing: Style.spacing.md
+            spacing: root.appearance.spacing
             Text {
               text: "  Deny (Esc)  "
-              color: Commons.Color.menu.selectedText
-              font { family: Style.font.menuFamily; pixelSize: Math.round(Style.font.caption * 1.3); bold: true }
-              padding: Style.spacing.sm
+              color: root.appearance.selected
+              font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize; bold: true }
+              padding: root.appearance.smallGap
               MouseArea { anchors.fill: parent; onClicked: root.answer("deny", "dialog-click") }
             }
             Text {
               text: "  Allow (A)  "
-              color: Commons.Color.urgent
-              font { family: Style.font.menuFamily; pixelSize: Math.round(Style.font.caption * 1.3) }
-              padding: Style.spacing.sm
+              color: root.appearance.urgent
+              font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize }
+              padding: root.appearance.smallGap
               MouseArea { anchors.fill: parent; onClicked: if (root.pointerArmed) root.answer("confirm", "dialog-click") }
             }
           }

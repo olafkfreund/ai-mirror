@@ -1,6 +1,7 @@
 """The ai-mirror command. Every operation prints JSON for humans, agents and the bar."""
 import argparse
 import json
+import signal
 import subprocess
 import sys
 
@@ -64,6 +65,8 @@ def build_parser():
     commands = parser.add_subparsers(dest='op', required=True)
     for name in ('status', 'doctor', 'windows', 'shell_state', 'mcp'):
         commands.add_parser(name)
+    p = commands.add_parser('observation', help='show or change the local observation policy')
+    p.add_argument('mode', nargs='?', choices=[*control.OBSERVATION_MODES, 'resume'])
     p = commands.add_parser('control', help='agent: ask the human for control; off: revoke and release held keys; '
                                             'confirm/deny: answer the waiting request')
     p.add_argument('mode', choices=['agent', 'off', 'confirm', 'deny'])
@@ -100,6 +103,7 @@ def build_parser():
     p.add_argument('argv', nargs=argparse.REMAINDER, help='program and arguments after --')
     p = commands.add_parser('clipboard')
     p.add_argument('action', choices=['read', 'write'])
+    p.add_argument('--generation', type=int, help='required for write')
     p.add_argument('text', nargs='?')
     p = commands.add_parser('a11y-tree')
     p.add_argument('--app')
@@ -114,6 +118,7 @@ def build_parser():
     p.add_argument('--window', help='window address, from windows')
     p.add_argument('--region', type=region)
     p.add_argument('--find', help='fuzzy match')
+    p.add_argument('--language', help='installed Tesseract language (default: eng)')
     p.add_argument('--limit', type=int, default=50)
     p = commands.add_parser('terminal-read', help='read a visible Herdr pane under an active CLI grant')
     p.add_argument('--window', required=True, help='window address, from windows')
@@ -148,6 +153,18 @@ def build_parser():
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) == 4 and argv[0] == '_watchdog':
+        return control.watchdog(int(argv[1]), int(argv[2]), argv[3])
+    if len(argv) == 3 and argv[0] == '_audio-ui':
+        from . import audio
+
+        try:
+            print(json.dumps(audio.ui(argv[1], argv[2])))
+            return 0
+        except (MirrorError, ValueError, OSError) as exc:
+            print(json.dumps({'error': {'code': getattr(exc, 'code', 'unavailable'), 'message': str(exc)}}))
+            return 1
     args = vars(build_parser().parse_args(argv))
     op = args.pop('op').replace('-', '_')
     if op == 'mcp':
@@ -162,6 +179,9 @@ def main(argv=None):
     # trust what an agent did, so it reads without jq unless asked. --json
     # passes the records through unchanged for anything that wants them.
     as_audit = op == 'audit' and not args.pop('json', False)
+    previous = None
+    if op == 'input':
+        previous = signal.signal(signal.SIGUSR1, lambda *_: control.HELPER.abort())
     try:
         # `control agent` is an agent asking, whatever the transport: the person
         # at the keyboard answers it with confirm/deny, and the dialog tells them
@@ -186,8 +206,12 @@ def main(argv=None):
     except KeyboardInterrupt:
         return 130
     finally:
-        control.HELPER.stop()  # a CLI batch never leaves keys held
-        a11y.release_bus()  # nor accessibility switched on just to read it
+        try:
+            control.HELPER.stop()  # a CLI batch never leaves keys held
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGUSR1, previous)
+            a11y.release_bus()
 
 
 if __name__ == '__main__':
