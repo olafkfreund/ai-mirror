@@ -8,7 +8,7 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       inherit (pkgs) lib;
-      version = "3.1.0";
+      version = "4.0.0";
       pythonFor = packages: packages.python3.withPackages (p: [ p.pygobject3 ]);
 
       # English ships by default. The Home Manager option adds languages per installation.
