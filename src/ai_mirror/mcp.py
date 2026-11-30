@@ -4,11 +4,16 @@ import copy
 import hashlib
 import json
 import math
+import os
+import select
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__, api, control, events, host
@@ -33,9 +38,16 @@ READ_ONLY = {'status', 'screenshot', 'windows', 'a11y_tree', 'a11y_find', 'ocr',
              'index', 'wait', 'events', 'shell_state'}
 DESTRUCTIVE = {'control', 'input', 'window', 'launch', 'a11y_act'}
 
-
-class MethodNotFound(Exception):
-    pass
+LEGACY_VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
+MODERN_VERSION = '2026-07-28'
+SUPPORTED_VERSIONS = (MODERN_VERSION, *LEGACY_VERSIONS)
+PROTOCOL_VERSION = 'io.modelcontextprotocol/protocolVersion'
+CLIENT_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities'
+SERVER_INFO = {'name': 'ai-mirror', 'version': __version__}
+MAX_LINE = 8 << 20
+MAX_PENDING = 16
+MAX_PENDING_BYTES = 16 << 20
+CACHE_HINT = {'ttlMs': 0, 'cacheScope': 'public'}
 
 
 def tool(name, description, properties=None, required=None):
@@ -263,8 +275,10 @@ def validate(name, args):
             raise ValueError(f'Invalid value for {key}')
 
 
-def call_tool(name, args):
+def call_tool(name, args, cancel=None):
     try:
+        if cancel:
+            cancel.check()
         validate(name, args)
         if name == 'screenshot':
             if args.get('compare'):
@@ -277,14 +291,15 @@ def call_tool(name, args):
         wait_ms = run_args.pop('wait_ms', 150)
         acting = name in ('input', 'window', 'launch')
         before = events.RECORDER.cursor() if acting else 0
-        result = api.run(name, run_args, by='agent')
+        options = {'cancel': cancel} if cancel else {}
+        result = api.run(name, run_args, by='agent', **options)
         if followup:
-            time.sleep(wait_ms / 1000)
+            (cancel.wait if cancel else time.sleep)(wait_ms / 1000)
         if acting and events.RECORDER.generation is not None:
             got = events.RECORDER.since(before, 512)
             result = {**result, 'events': {'list': got['events'], 'next': got['next']}}
         content = [text(result)]
-        if followup:
+        if followup and not (cancel and cancel.is_set()):
             try:
                 content.extend(observe({}))
             except (MirrorError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -296,45 +311,272 @@ def call_tool(name, args):
         return {'content': [text(failure)], 'isError': True}
 
 
-def dispatch(method, params):
-    if method == 'initialize':
-        requested = params.get('protocolVersion')
-        return {'protocolVersion': requested if requested in ('2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25') else '2025-11-25',
-                'capabilities': {'tools': {}},
-                'serverInfo': {'name': 'ai-mirror', 'version': __version__},
-                'instructions': INSTRUCTIONS}
-    if method == 'ping':
-        return {}
-    if method == 'tools/list':
-        return {'tools': TOOLS}
-    if method == 'tools/call':
-        return call_tool(params.get('name'), params.get('arguments', {}))
-    raise MethodNotFound(method)
+class ProtocolError(Exception):
+    def __init__(self, code, message, data=None):
+        self.error = {'code': code, 'message': message}
+        if data is not None:
+            self.error['data'] = data
 
 
-def handle(line):
-    request = None
+def parse(line):
+    def reject_constant(_):
+        raise ValueError('JSON number must be finite')
+
     try:
-        request = json.loads(line)
-        if not isinstance(request, dict) or request.get('jsonrpc') != '2.0' or not isinstance(request.get('method'), str):
-            raise ValueError('Invalid JSON-RPC request')
-        if 'id' not in request:
-            return None
-        params = request.get('params', {})
-        if not isinstance(params, dict):
-            raise ValueError('params must be an object')
-        response = {'result': dispatch(request['method'], params)}
-    except json.JSONDecodeError:
-        response = {'error': {'code': -32700, 'message': 'Parse error'}}
-    except MethodNotFound:
-        response = {'error': {'code': -32601, 'message': 'Method not found'}}
-    except (TypeError, ValueError):
-        response = {'error': {'code': -32600, 'message': 'Invalid request'}}
-    except Exception as exc:
-        response = {'error': {'code': -32603, 'message': f'Internal error: {type(exc).__name__}'}}
-    response.update(jsonrpc='2.0', id=request.get('id') if isinstance(request, dict) else None)
-    return response
+        request = json.loads(line.decode('utf-8'), parse_constant=reject_constant)
+    except (ValueError, RecursionError):
+        return {}, ProtocolError(-32700, 'Parse error')
+    if not isinstance(request, dict):
+        return {}, ProtocolError(-32600, 'Invalid request')
+    if (request.get('jsonrpc') != '2.0' or not isinstance(request.get('method'), str) or
+            ('id' in request and type(request['id']) not in (int, str))):
+        return request, ProtocolError(-32600, 'Invalid request')
+    return request, None
 
+
+class Protocol:
+    def __init__(self):
+        self.era = None
+
+    def dispatch(self, method, params, cancel):
+        meta = params.get('_meta', {})
+        if not isinstance(meta, dict):
+            raise ProtocolError(-32602, '_meta must be an object')
+        modern = PROTOCOL_VERSION in meta
+        if modern:
+            requested = meta[PROTOCOL_VERSION]
+            if not isinstance(requested, str):
+                raise ProtocolError(-32602, 'protocolVersion must be a string')
+            if requested != MODERN_VERSION:
+                raise ProtocolError(-32022, 'Unsupported protocol version',
+                                    {'supported': SUPPORTED_VERSIONS, 'requested': requested})
+            if not isinstance(meta.get(CLIENT_CAPABILITIES), dict):
+                raise ProtocolError(-32602, 'clientCapabilities must be an object')
+            if method in ('initialize', 'ping'):
+                raise ProtocolError(-32601, 'Method not found')
+            if method == 'server/discover':
+                return self.complete({'supportedVersions': SUPPORTED_VERSIONS,
+                                      'capabilities': {'tools': {}}, 'instructions': INSTRUCTIONS, **CACHE_HINT})
+            if self.era == 'legacy':
+                raise ProtocolError(-32600, 'Process already initialized for legacy MCP')
+            self.era = 'modern'
+        elif method == 'server/discover' or self.era == 'modern':
+            raise ProtocolError(-32602, 'Missing protocolVersion')
+        elif method == 'initialize':
+            if self.era == 'legacy':
+                raise ProtocolError(-32600, 'Process already initialized')
+            requested = params.get('protocolVersion')
+            if not isinstance(requested, str):
+                raise ProtocolError(-32602, 'protocolVersion must be a string')
+            self.era = 'legacy'
+            return {'protocolVersion': requested if requested in LEGACY_VERSIONS else LEGACY_VERSIONS[0],
+                    'capabilities': {'tools': {}}, 'serverInfo': SERVER_INFO, 'instructions': INSTRUCTIONS}
+        elif self.era is None and method in ('tools/list', 'tools/call'):
+            raise ProtocolError(-32602, 'Initialize legacy MCP or supply modern request metadata')
+
+        if method == 'ping':
+            result = {}
+        elif method == 'tools/list':
+            if modern and 'cursor' in params and not isinstance(params['cursor'], str):
+                raise ProtocolError(-32602, 'cursor must be a string')
+            result = {'tools': TOOLS, **(CACHE_HINT if modern else {})}
+        elif method == 'tools/call':
+            name, args = params.get('name'), params.get('arguments', {})
+            if modern and (not isinstance(name, str) or name not in SPECS or not isinstance(args, dict)):
+                raise ProtocolError(-32602, 'Unknown tool or malformed tools/call request')
+            result = call_tool(name, args, cancel)
+        else:
+            raise ProtocolError(-32601, 'Method not found')
+        return self.complete(result) if modern else result
+
+    @staticmethod
+    def complete(result):
+        return {**result, 'resultType': 'complete',
+                '_meta': {'io.modelcontextprotocol/serverInfo': SERVER_INFO}}
+
+    def handle(self, request, error=None, cancel=None):
+        response = {'jsonrpc': '2.0'}
+        request_id = request.get('id')
+        if type(request_id) in (str, int) or self.era != 'modern':
+            response['id'] = request_id if type(request_id) in (str, int) else None
+        try:
+            if error:
+                raise error
+            params = request.get('params', {})
+            if not isinstance(params, dict):
+                raise ProtocolError(-32602, 'params must be an object')
+            response['result'] = self.dispatch(request['method'], params, cancel)
+        except ProtocolError as exc:
+            response['error'] = exc.error
+        except Exception as exc:
+            response['error'] = {'code': -32603, 'message': f'Internal error: {type(exc).__name__}'}
+        return response
+
+
+class Cancellation:
+    """An fd wakes pipe readers and can be set by the SIGUSR1 handler without a lock."""
+
+    def __init__(self):
+        self.reader, self.writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        self.cancelled = False
+
+    def set(self):
+        if not self.cancelled:
+            self.cancelled = True
+            os.write(self.writer, b'1')
+
+    def fileno(self):
+        return self.reader
+
+    def is_set(self):
+        return self.cancelled
+
+    def wait(self, timeout):
+        return bool(select.select([self], [], [], timeout)[0])
+
+    def check(self):
+        if self.cancelled:
+            raise MirrorError('cancelled', 'Request cancelled')
+
+    def close(self):
+        os.close(self.reader)
+        os.close(self.writer)
+
+
+@dataclass
+class Pending:
+    request: dict
+    error: ProtocolError | None
+    size: int
+    abandoned: bool = False
+
+
+class Stdio:
+    def __init__(self):
+        self.protocol = Protocol()
+        self.ready = threading.Condition()
+        self.queue = deque()
+        self.pending_bytes = 0
+        self.closing = Cancellation()
+        self.active = None
+        self.cancel = None
+
+    def _cancel(self, params):
+        if not isinstance(params, dict) or type(params.get('requestId')) not in (int, str):
+            return
+        request_id = params['requestId']
+        for pending in (self.active, *self.queue):
+            if pending is not None and pending.request.get('id') == request_id:
+                if pending.error is None and pending.request['method'] != 'initialize':
+                    pending.abandoned = True
+                    if pending is self.active:
+                        self.cancel.set()
+                return
+
+    def enqueue(self, line):
+        request, error = parse(line)
+        size = len(line) + 1  # Include the framing newline.
+        with self.ready:
+            if self.closing.is_set():
+                return False
+            if not error and 'id' not in request:
+                if request['method'] == 'notifications/cancelled':
+                    self._cancel(request.get('params'))
+                return True
+            if type(request.get('id')) in (int, str) and any(
+                    p is not None and p.request.get('id') == request['id']
+                    for p in (self.active, *self.queue)):
+                # A reply using the duplicate ID could be mistaken for the original.
+                return True
+            if len(self.queue) >= MAX_PENDING or self.pending_bytes + size > MAX_PENDING_BYTES:
+                return False
+            self.pending_bytes += size
+            self.queue.append(Pending(request, error, size))
+            self.ready.notify()
+            return True
+
+    def read(self, input_fd):
+        line = bytearray()
+        try:
+            while not self.closing.is_set():
+                readable, _, _ = select.select([input_fd, self.closing], [], [])
+                if self.closing in readable or not (chunk := os.read(input_fd, 65536)):
+                    return
+                parts = chunk.split(b'\n')
+                for part in parts[:-1]:
+                    line.extend(part)
+                    if len(line) >= MAX_LINE or not self.enqueue(line):
+                        return
+                    line.clear()
+                line.extend(parts[-1])
+                if len(line) >= MAX_LINE:
+                    return
+        except OSError:
+            pass
+        finally:
+            self.stop()
+
+    def stop(self):
+        with self.ready:
+            self.closing.set()
+            if self.cancel:
+                self.cancel.set()
+            self.queue.clear()
+            self.ready.notify()
+
+    def serve(self, input_fd, output_fd):
+        os.set_blocking(output_fd, False)
+        reader = threading.Thread(target=self.read, args=(input_fd,), name='ai-mirror-stdin')
+        reader.start()
+        try:
+            self.dispatch_queued(output_fd)
+        finally:
+            self.stop()
+            reader.join()
+
+    def dispatch_queued(self, output):
+        while True:
+            with self.ready:
+                self.ready.wait_for(lambda: self.queue or self.closing.is_set())
+                if self.closing.is_set():
+                    return
+                request = self.queue.popleft()
+                self.pending_bytes -= request.size
+                if request.abandoned:
+                    continue
+                self.cancel = Cancellation()
+                self.active = request
+            try:
+                if self.closing.is_set():
+                    return
+                response = self.protocol.handle(request.request, request.error, self.cancel)
+            finally:
+                with self.ready:
+                    cancel, self.cancel = self.cancel, None
+                    self.active = None
+                    cancel.close()
+            if not request.abandoned:
+                self.write(output, response)
+
+    def write(self, output, response):
+        data = memoryview((json.dumps(response, separators=(',', ':')) + '\n').encode('utf-8'))
+        while data and not self.closing.is_set():
+            closed, writable, _ = select.select([self.closing], [output], [])
+            if writable and not closed:
+                try:
+                    data = data[os.write(output, data):]
+                except BlockingIOError:
+                    pass
+
+    def terminate(self, *_):
+        # Let the reader notify the condition under its lock.
+        self.closing.set()
+        self.kill()
+
+    def kill(self, *_):
+        if self.cancel:
+            self.cancel.set()
+        release()
 
 def release(*_):
     global COMPARISON
@@ -343,21 +585,23 @@ def release(*_):
 
 
 def main():
-    signal.signal(signal.SIGUSR1, release)
+    transport = Stdio()
+    signal.signal(signal.SIGUSR1, transport.kill)
+    signal.signal(signal.SIGTERM, transport.terminate)
     control.register_server()
     try:
         try:
-            # On this thread, before the reader exists: a server started after
-            # a restart inherits a stale signature and the reader never resolves it.
+            # Resolve on the main thread before starting the event reader (#95).
             host.resolve()
         except Exception:
             pass  # no Hyprland: the tools report it, as before
         events.start()
-        for line in sys.stdin:
-            response = handle(line)
-            if response is not None:
-                print(json.dumps(response, ensure_ascii=False), flush=True)
+        transport.serve(sys.stdin.fileno(), sys.stdout.fileno())
+    except BrokenPipeError:
+        pass
     finally:
+        transport.stop()
+        transport.closing.close()
         global COMPARISON
         COMPARISON = None
         from . import a11y

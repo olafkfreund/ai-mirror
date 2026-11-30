@@ -616,22 +616,33 @@ def _bind_helper(generation: int) -> None:
 
 
 def signal_helpers(state: dict) -> None:
-    """Called under the control lock after publishing off and before another grant."""
-    for path in (root() / 'input.d').glob('*.json'):
+    """Release input and interrupt work owned by the revoked grant."""
+    holder = _holder(state)
+    records = list((root() / 'input.d').glob('*.json'))
+    holder_pid = _holder_pid(holder)
+    if type(holder_pid) is int:
+        records.insert(0, servers_dir() / f'{holder_pid}.json')
+    signalled = set()
+    for path in records:
         try:
             data = json.loads(path.read_text())
             pid = data['pid']
+            if pid in signalled:
+                continue
             if not _holder_running(data):
                 path.unlink(missing_ok=True)
                 continue
-            if any(data.get(key) != state.get(key) for key in ('generation', 'instance')):
-                continue
-            if data.get('holder') != _holder(state):
+            if path.parent.name == 'mcp.d':
+                if data != holder:
+                    continue
+            elif (data.get('holder') != holder
+                  or any(data.get(key) != state.get(key) for key in ('generation', 'instance'))):
                 continue
             with_pidfd = os.pidfd_open(pid)
             try:
                 if _holder_running(data):
                     signal.pidfd_send_signal(with_pidfd, signal.SIGUSR1)
+                    signalled.add(pid)
             finally:
                 os.close(with_pidfd)
         except (OSError, ValueError, KeyError, TypeError):
@@ -1030,7 +1041,7 @@ def _partial(exc: MirrorError, delivered: int, lines: list[str],
 
 
 def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
-              window: str | None = None, owners: list[int] | None = None) -> dict:
+              window: str | None = None, owners: list[int] | None = None, *, cancel=None) -> dict:
     """Run encoded input; recheck ownership and focus before every line, release on any failure.
 
     `window` follows `helper` rather than preceding it because callers already
@@ -1042,6 +1053,8 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
     pressed, action, closed = set(), None, False
     try:
         require_agent(generation)
+        if cancel:
+            cancel.check()
         helper.start()
         helper.bind(generation)
         ox, oy = helper.origin
@@ -1068,6 +1081,8 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
             if line.startswith('M ') and (ox or oy):
                 x, y = map(int, line[2:].split())
                 line = f'M {x - ox} {y - oy}'
+            if cancel:
+                cancel.check()
             require_agent(generation, refresh=True)
             try:
                 ack = helper.cmd(line)

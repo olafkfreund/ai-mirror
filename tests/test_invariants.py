@@ -345,14 +345,16 @@ class McpTests(Base):
                     mcp.from_frame(bad)
 
     def test_bug4_unexpected_errors_never_kill_the_server(self):
+        protocol = mcp.Protocol()
+        protocol.dispatch('initialize', {'protocolVersion': '2025-11-25'}, None)
         with patch.object(api, 'run', side_effect=KeyError('boom')):
-            result = mcp.handle(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
-                                            'params': {'name': 'windows', 'arguments': {}}}))
+            result = protocol.handle({'id': 1, 'method': 'tools/call',
+                                      'params': {'name': 'windows', 'arguments': {}}})
         self.assertTrue(result['result']['isError'])
-        with patch.object(mcp, 'dispatch', side_effect=AssertionError('x')):
-            result = mcp.handle('{"jsonrpc":"2.0","id":2,"method":"ping"}')
+        with patch.object(protocol, 'dispatch', side_effect=AssertionError('x')):
+            result = protocol.handle({'id': 2, 'method': 'ping'})
         self.assertEqual(result['error']['code'], -32603)
-        self.assertEqual(mcp.handle('{"jsonrpc":"2.0","id":3,"method":"missing"}')['error']['code'], -32601)
+        self.assertEqual(protocol.handle({'id': 3, 'method': 'missing'})['error']['code'], -32601)
 
     def test_a11y_act_value_schema_and_cli(self):
         base = {'node': '1.0', 'action': 'set_value', 'generation': 1}
@@ -377,22 +379,6 @@ class McpTests(Base):
         control.set_owner('off', 'human')
         with self.assertRaises(control.MirrorError):
             api.run('clipboard', {'action': 'write', 'text': 'x', 'generation': gen}, by='agent')
-
-    def test_stdio_lists_tools_and_agent_grant_ends_with_server(self):
-        requests = [{'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25'}},
-                    {'method': 'notifications/initialized'},
-                    {'id': 2, 'method': 'tools/list'},
-                    {'id': 3, 'method': 'tools/call', 'params': {'name': 'control', 'arguments': {'mode': 'agent'}}}]
-        data = '\n'.join(json.dumps({'jsonrpc': '2.0', **r}) for r in requests) + '\n'
-        result = subprocess.run([str(Path(__file__).resolve().parents[1] / 'bin/ai-mirror'), 'mcp'],
-                                input=data, text=True, capture_output=True, check=True)
-        rows = [json.loads(line) for line in result.stdout.splitlines()]
-        self.assertEqual(rows[0]['result']['protocolVersion'], '2025-11-25')
-        self.assertEqual({t['name'] for t in rows[1]['result']['tools']}, set(mcp.SPECS))
-        self.assertEqual(json.loads(rows[2]['result']['content'][0]['text'])['owner'], 'pending')
-        self.assertEqual(control.read_state()['owner'], 'off')
-        self.assertEqual(list(control.servers_dir().iterdir()), [])
-        self.assertEqual(result.stderr, '')
 
     def test_untrusted_input_is_named_as_data(self):
         # a guard against the text being trimmed, not a test of model behaviour (#49)

@@ -54,12 +54,14 @@ class FinalWriteGate(Base):
         foreign = {'pid': os.getppid(), 'start': control.proc_start(os.getppid())}
         with patch.object(control, 'SERVER', holder):
             state = grant()
+        protocol = mcp.Protocol()
+        protocol.handle({'id': 0, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25'}})
         with patch.object(control, 'SERVER', foreign), patch.object(host, 'windows') as windows:
             for op, args in OPS.items():
-                response = mcp.handle(json.dumps({
+                response = protocol.handle({
                     'id': 1, 'jsonrpc': '2.0', 'method': 'tools/call',
                     'params': {'name': op, 'arguments': {**args, 'generation': state['generation']}},
-                }))['result']
+                })['result']
                 self.assertTrue(response['isError'])
                 self.assertEqual(json.loads(response['content'][0]['text'])['code'], 'not_owner')
             windows.assert_not_called()

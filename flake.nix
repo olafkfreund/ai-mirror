@@ -145,6 +145,19 @@
           node --test tests/test_confirm_keys.mjs
           touch $out
         '';
+        mcp-stdio = pkgs.buildNpmPackage {
+          pname = "ai-mirror-mcp-stdio-test";
+          version = "1";
+          src = ./tests/mcp-sdk;
+          npmDepsHash = "sha256-bDFMNxgJlsXgqrx/kuWyjeemIRh5mfmsLcMBCjmYJXo=";
+          nativeBuildInputs = [ python ];
+          dontNpmBuild = true;
+          doCheck = true;
+          checkPhase = ''
+            node stdio.mjs ${./.}/tests/mcp_stdio_server.py
+          '';
+          installPhase = "touch $out";
+        };
         # Every output someone can install carries the licence it ships under.
         licence = pkgs.runCommand "ai-mirror-licence-check" { } ''
           for installed in ${ai-mirror} ${ai-mirror-input} ${plugin} ${cursor}; do
