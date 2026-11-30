@@ -173,6 +173,18 @@ Try it without installing anything:
 nix run github:olafkfreund/ai-mirror -- status
 ```
 
+## Observation controls
+
+Right-click the bar indicator to pause MCP observations or resume the previous mode.
+Left-click still stops active input control. Run `ai-mirror observation` to check the mode
+or `ai-mirror observation grant-only` to require the requesting MCP server's active grant.
+The upgrade default is `normal`.
+
+Pausing hides desktop content and readback from MCP while keeping tool discovery, status,
+control requests and stop available. Actions under an active grant can still complete and
+return acknowledgements. The setting applies to MCP clients. A client with the same user's
+shell can access the desktop through other commands.
+
 ## Using it yourself
 
 Everything the agent does is also a CLI command that prints JSON:
