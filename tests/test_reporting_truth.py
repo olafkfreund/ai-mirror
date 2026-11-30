@@ -182,8 +182,9 @@ class Doctor(Base):
         import os
         from unittest.mock import patch
         from ai_mirror import api
-        with patch.object(api.host, 'focused_address',
+        with patch.object(api.host, 'diagnostic_session',
                           side_effect=RuntimeError('Hyprland: HYPRLAND_INSTANCE_SIGNATURE not set!')), \
+             patch.object(api, '_doctor_capabilities', return_value={}), \
              patch.dict(os.environ, {'HYPRLAND_INSTANCE_SIGNATURE': '', 'WAYLAND_DISPLAY': ''}):
             report = api.doctor()
         self.assertFalse(report['ok'])
@@ -193,7 +194,8 @@ class Doctor(Base):
     def test_a_reachable_compositor_passes(self):
         from unittest.mock import patch
         from ai_mirror import api
-        with patch.object(api.host, 'focused_address', return_value=None), \
+        with patch.object(api.host, 'diagnostic_session', return_value=({api.host.SIG: 'test_sig'}, 'wayland-1')), \
+             patch.object(api, '_doctor_capabilities', return_value={}), \
              patch.object(api.shutil, 'which', return_value='/bin/true'), \
              patch.object(api.control, 'helper_binary', return_value='/bin/true'):
             report = api.doctor()

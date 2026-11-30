@@ -286,21 +286,23 @@ class Grants(Base):
 
 
 class Doctor(Base):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(api, '_doctor_capabilities', return_value={}))
+
     def test_resolved_is_reported(self):
-        def find():
-            os.environ[SIG] = 'new'
-            return '0x1'
-        with patch.dict(os.environ, {SIG: 'old'}), patch.object(api.host, 'focused_address', side_effect=find):
+        with patch.dict(os.environ, {SIG: 'old'}), \
+             patch.object(api.host, 'diagnostic_session', return_value=({SIG: 'new'}, 'wayland-1')):
             report = api.doctor()
         self.assertEqual(report['resolved'], {'from': 'old', 'to': 'new'})
 
     def test_nothing_is_reported_when_nothing_changed(self):
-        with patch.dict(os.environ, {SIG: 'old'}), patch.object(api.host, 'focused_address', return_value='0x1'):
+        with patch.dict(os.environ, {SIG: 'old'}), patch.object(api.host, 'diagnostic_session', return_value=({SIG: 'old'}, 'wayland-1')):
             self.assertNotIn('resolved', api.doctor())
 
     def test_stale_is_reported_when_resolving_fails(self):
         with patch.dict(os.environ, {SIG: 'old'}), \
-             patch.object(api.host, 'focused_address', side_effect=RuntimeError('Hyprland: ' + LOST)):
+             patch.object(api.host, 'diagnostic_session', side_effect=RuntimeError('Hyprland: ' + LOST)):
             report = api.doctor()
         self.assertFalse(report['ok'])
         self.assertEqual(report['stale'], 'old')
@@ -310,7 +312,7 @@ class Doctor(Base):
         for why in ('Hyprland: Hyprland is not running for this user (hyprctl instances is empty)',
                     'Hyprland: 2 Hyprland instances are running (a, b); set X'):
             with patch.dict(os.environ, {SIG: 'old'}), \
-                 patch.object(api.host, 'focused_address', side_effect=RuntimeError(why)):
+                 patch.object(api.host, 'diagnostic_session', side_effect=RuntimeError(why)):
                 report = api.doctor()
             self.assertNotIn('stale', report)
             self.assertNotIn('restart the MCP server', report.get('hint', ''))

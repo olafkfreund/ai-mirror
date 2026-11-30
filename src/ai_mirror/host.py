@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+from pathlib import Path
 
 from . import guard
 
@@ -13,24 +14,23 @@ WORKSPACE_RE = re.compile(r'[0-9]{1,3}|special(:[A-Za-z0-9_-]{1,32})?')
 SIG = 'HYPRLAND_INSTANCE_SIGNATURE'
 LOST = ("Couldn't connect", 'HYPRLAND_INSTANCE_SIGNATURE not set')
 on_switch = None  # (old, new) callback; control sets it, host cannot import control
+PROBE_TIMEOUT = 2
 
 
-def resolve(timeout=5) -> tuple[str | None, str] | None:
-    """Point this process at the live Hyprland instance after a restart.
-
-    Returns (old, new) when the environment changed, None when the inherited
-    signature was already live. The environment is the cache: children inherit it.
-    """
+def _live_instances(timeout):
     result = subprocess.run(['hyprctl', 'instances', '-j'], capture_output=True, text=True, timeout=timeout)
     try:
-        live = {i['instance']: i for i in json.loads(result.stdout)}
+        live = {i['instance']: i for i in json.loads(result.stdout)} if not result.returncode else {}
     except (ValueError, TypeError, KeyError):
         live = {}
     if not live:
         raise RuntimeError('Hyprland: Hyprland is not running for this user (hyprctl instances is empty)')
-    old = os.environ.get(SIG)
+    return live
+
+
+def _select_instance(live, old, timeout):
     if old in live:
-        return None
+        return old
     try:
         shown = subprocess.run(['systemctl', '--user', 'show-environment'],
                                capture_output=True, text=True, timeout=timeout).stdout
@@ -38,12 +38,20 @@ def resolve(timeout=5) -> tuple[str | None, str] | None:
         shown = ''
     systemd = next((l.split('=', 1)[1] for l in shown.splitlines() if l.startswith(SIG + '=')), None)
     if systemd in live:
-        new = systemd
-    elif len(live) == 1:
-        new = next(iter(live))
-    else:
-        raise RuntimeError(f'Hyprland: {len(live)} Hyprland instances are running ({", ".join(live)}); '
-                           f'set {SIG} to the one to drive')
+        return systemd
+    if len(live) == 1:
+        return next(iter(live))
+    raise RuntimeError(f'Hyprland: {len(live)} Hyprland instances are running ({", ".join(live)}); '
+                       f'set {SIG} to the one to drive')
+
+
+def resolve(timeout=5) -> tuple[str | None, str] | None:
+    """Point this process at the live Hyprland instance after a restart."""
+    live = _live_instances(timeout)
+    old = os.environ.get(SIG)
+    new = _select_instance(live, old, timeout)
+    if new == old:
+        return None
     os.environ[SIG] = new
     sock = live[new].get('wl_socket')
     if sock and os.environ.get('WAYLAND_DISPLAY') != sock:
@@ -53,17 +61,17 @@ def resolve(timeout=5) -> tuple[str | None, str] | None:
     return old, new
 
 
-def ctl(*args, timeout=10, before_retry=None):
+def ctl(*args, timeout=10, env=None, before_retry=None):
     # Callers with their own deadline pass what is left of it: a caller waiting
     # 0.1s for something must not be held for ten by one slow query.
     if args and args[0] == 'dispatch':
         # Queries are left alone on purpose: reading where the windows are
         # disturbs nothing, and guarding it would mock every harmless call.
         guard.check('host.ctl dispatch', 'host.ctl')
-    run = lambda: subprocess.run(['hyprctl', *args], capture_output=True, text=True, timeout=timeout)
+    run = lambda: subprocess.run(['hyprctl', *args], capture_output=True, text=True, timeout=timeout, env=env)
     result = run()
     # A connect failure means a dispatch never ran, so the retry cannot repeat it.
-    if result.returncode and any(m in result.stderr + result.stdout for m in LOST):
+    if env is None and result.returncode and any(m in result.stderr + result.stdout for m in LOST):
         switched = resolve(min(timeout, 5))
         if switched and args[0] == 'dispatch':
             # The grant that allowed this dispatch was for the old instance.
@@ -74,6 +82,52 @@ def ctl(*args, timeout=10, before_retry=None):
     if result.returncode or (args[0] == 'dispatch' and result.stdout.strip() != 'ok'):
         raise RuntimeError('Hyprland: ' + (result.stderr or result.stdout).strip())
     return result.stdout
+
+
+def diagnostic_session():
+    """Read the selected instance with a child environment and no revocation hook."""
+    env = os.environ.copy()
+    live = _live_instances(PROBE_TIMEOUT)
+    env[SIG] = _select_instance(live, env.get(SIG), PROBE_TIMEOUT)
+    active = json.loads(ctl('activewindow', '-j', timeout=PROBE_TIMEOUT, env=env))
+    if not isinstance(active, dict):
+        raise ValueError('Hyprland activewindow response is not an object')
+    return env, live[env[SIG]].get('wl_socket')
+
+
+def advertised_protocols(env, selected_socket):
+    """Read Wayland globals on the same socket as the selected Hyprland instance."""
+    if not isinstance(selected_socket, str) or not selected_socket:
+        raise ValueError('Selected Hyprland instance did not report a Wayland socket')
+    if 'WAYLAND_SOCKET' in env:
+        raise ValueError('Inherited WAYLAND_SOCKET prevents verifying the Wayland display')
+    runtime = env.get('XDG_RUNTIME_DIR')
+    display = env.get('WAYLAND_DISPLAY') or 'wayland-0'
+
+    def socket_path(name):
+        path = Path(name)
+        if not path.is_absolute():
+            if not runtime:
+                raise ValueError('XDG_RUNTIME_DIR is missing for the Wayland socket')
+            path = Path(runtime) / path
+        return path.resolve()
+
+    actual = socket_path(display)
+    if actual != socket_path(selected_socket):
+        raise ValueError('WAYLAND_DISPLAY does not match the selected Hyprland instance')
+    if not actual.is_socket():
+        raise ValueError('Selected Hyprland Wayland socket is unavailable')
+    probe = subprocess.run(['wayland-info'], capture_output=True, text=True, timeout=PROBE_TIMEOUT,
+                           stdin=subprocess.DEVNULL, env=env)
+    if probe.returncode:
+        raise RuntimeError('wayland-info could not read the selected display')
+    advertised = {}
+    for name, version in re.findall(r"^interface: '([a-z0-9_]+)', +version: +([0-9]+), +name: +[0-9]+$",
+                                    probe.stdout, re.MULTILINE):
+        advertised[name] = max(advertised.get(name, 0), int(version))
+    if not advertised:
+        raise ValueError('wayland-info returned no recognizable registry entries')
+    return advertised
 
 
 def monitors(timeout=10) -> list[dict]:
@@ -152,10 +206,13 @@ def cursor_position() -> tuple[int, int]:
     return x, y
 
 
-def windows(timeout=10) -> list[dict]:
+def windows(timeout=10, *, env=None) -> list[dict]:
     keys = ('address', 'class', 'title', 'at', 'size', 'monitor', 'floating', 'fullscreen', 'focusHistoryID', 'pid', 'stableId', 'xwayland')
     rows = []
-    for w in json.loads(ctl('clients', '-j', timeout=timeout)):
+    clients = json.loads(ctl('clients', '-j', timeout=timeout, env=env))
+    if not isinstance(clients, list) or any(not isinstance(row, dict) for row in clients):
+        raise ValueError('Hyprland clients response is not a list of windows')
+    for w in clients:
         if not w.get('mapped', True):
             continue
         row = {k: (w[k][:240] if isinstance(w[k], str) else w[k]) for k in keys if k in w}
