@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 102
 spec: spec/2026-11-30-102-browser-reader.md
 coders:
