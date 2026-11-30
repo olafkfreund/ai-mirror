@@ -37,6 +37,13 @@ Source line references are from reviewed upstream `e012995`.
 
 ## Tests
 
+The packaged MCP path was verified against an already-running synthetic
+Gio.Application on a private D-Bus session. It reported activation sent
+and no attributed window. A nonzero exit after gio starts remains uncertain,
+since a D-Bus acknowledgement can fail after the app acts. Direct CLI window
+attribution is limited to a verified native Wayland client PID. A full
+compositor run remains pending #117.
+
 Run the Python test suite and nix flake check. Test a synthetic installed desktop entry from a temp XDG profile and prove that unrelated window activity yields no attributed window.
 
 ## Rollback

@@ -1,9 +1,13 @@
 """One operation dispatcher shared by the CLI, the bar widget and MCP."""
 from __future__ import annotations
 
+import configparser
 import os
+import re
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 from . import control, guard, host
@@ -95,47 +99,150 @@ def _window(args: dict, by: str = 'human') -> dict:
             'waited_ms': result['waited_ms']}
 
 
-def _spawn(argv: list[str]) -> int:
-    """The one process launch starts. Guarded: tests stub this, never Popen."""
+def _desktop_file(desktop_id: str) -> Path:
+    if (not isinstance(desktop_id, str) or '..' in desktop_id
+            or not re.fullmatch(r'[A-Za-z0-9._-]{1,247}\.desktop', desktop_id)):
+        raise ValueError('desktop_id must be an installed ASCII desktop-entry ID ending in .desktop')
+    home = os.environ.get('XDG_DATA_HOME') or str(Path.home() / '.local/share')
+    data_dirs = os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'
+    for base in [Path(home), *map(Path, data_dirs.split(':'))]:
+        if not base.is_absolute():
+            continue
+        root = base / 'applications'
+        for directory, children, files in os.walk(root):
+            directory = Path(directory)
+            prefix = ''.join(part + '-' for part in directory.relative_to(root).parts)
+            children[:] = sorted(name for name in children if desktop_id.startswith(prefix + name + '-'))
+            if desktop_id[len(prefix):] in files:
+                path = directory / desktop_id[len(prefix):]
+                _check_desktop_entry(path)
+                return path
+    raise MirrorError('unavailable', 'desktop_id does not identify an installed application')
+
+
+def _check_desktop_entry(path: Path) -> None:
+    parser = configparser.ConfigParser(interpolation=None, delimiters=('=',),
+                                       comment_prefixes=('#',), default_section='')
+    parser.optionxform = str
+    invalid = 'desktop entry is malformed or is not an application'
+    try:
+        if not path.is_file():
+            raise ValueError(invalid)
+        with path.open(encoding='utf-8') as source:
+            parser.read_file(source)
+        entry = parser['Desktop Entry']
+        flags = [entry.get(key, 'false') for key in ('Hidden', 'NoDisplay', 'DBusActivatable')]
+        if any(flag not in ('true', 'false') for flag in flags):
+            raise ValueError(invalid)
+        hidden, no_display, dbus = flags
+        if hidden == 'true' or no_display == 'true':
+            raise MirrorError('unavailable', 'desktop entry is hidden from the application launcher')
+        if (entry.get('Type') != 'Application' or not entry.get('Name')
+                or (dbus != 'true' and not entry.get('Exec'))
+                or any('\n' in value or '\0' in value for value in entry.values())):
+            raise ValueError(invalid)
+        # A semicolon escaped in the file is part of a value, not a separator.
+        escapes = {'s': ' ', 't': '\t', 'n': '\n', 'r': '\r', ';': ';', '\\': '\\'}
+
+        def unescape(value):
+            return re.sub(r'\\(.)|\\$', lambda m: escapes[m[1]], value)
+
+        def desktop_names(key):
+            value = entry.get(key, '')
+            if not re.fullmatch(r'(?:\\[sntr;\\]|[^\\])*', value):
+                raise ValueError(invalid)
+            return {unescape(part) for part in re.findall(r'(?:\\.|[^;\\])+', value)}
+
+        only, excluded = desktop_names('OnlyShowIn'), desktop_names('NotShowIn')
+        if only & excluded:
+            raise ValueError(invalid)
+        visible = 'OnlyShowIn' not in entry
+        for desktop in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'):
+            if desktop in only or desktop in excluded:
+                visible = desktop in only
+                break
+        if not visible:
+            raise MirrorError('unavailable', 'desktop entry is hidden on the current desktop')
+        if 'TryExec' in entry and not shutil.which(unescape(entry['TryExec'])):
+            raise MirrorError('unavailable', 'desktop entry TryExec is unavailable')
+    except (OSError, configparser.Error, KeyError, ValueError) as exc:
+        raise MirrorError('invalid', invalid) from exc
+
+
+def _spawn(argv: list[str], generation: int) -> subprocess.Popen:
+    """The one process launch seam. Tests stub this, never its real Popen."""
+    control.require_agent(generation)
     guard.check('api._spawn', 'api._spawn')
-    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True).pid
+    try:
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError as exc:
+        raise MirrorError('unavailable', f'could not start launcher: {exc}') from exc
 
 
-def _launch(args: dict) -> dict:
-    """Start a program and report the window it opened (#54).
-
-    After the spawn this never raises: an error would invite a second launch.
-    """
+def _launch(args: dict, by: str, generation: int) -> dict:
+    """Activate an installed app for MCP or start a CLI process and verify its window."""
     from . import wait
+
+    timeout = wait._timeout(args.get('timeout'), default=5.0)
+    started = time.monotonic()
+
+    def remaining():
+        return max(0, timeout - (time.monotonic() - started))
+
+    if by == 'agent':
+        if 'argv' in args:
+            raise ValueError('MCP launch now uses desktop_id instead of argv')
+        desktop_id = args.get('desktop_id')
+        path = _desktop_file(desktop_id)
+        launcher = _spawn([os.environ.get('AI_MIRROR_GIO', 'gio'), 'launch', str(path)], generation)
+        try:
+            code = launcher.wait(timeout=remaining())
+        except subprocess.TimeoutExpired:
+            threading.Thread(target=launcher.wait, daemon=True).start()
+            code = None
+        except (OSError, subprocess.SubprocessError):
+            code = None
+        # A failed acknowledgement from a D-Bus app can follow activation.
+        return {'ok': True, 'verified': False, 'desktop_id': desktop_id,
+                'activation': 'sent' if code == 0 else 'uncertain',
+                'note': 'Window ownership is unverified. Call windows; do not launch again.'}
+
     argv = args.get('argv')
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and '\0' not in a for a in argv):
         raise ValueError('argv must be a non-empty array of strings')
-    timeout = wait._timeout(args.get('timeout'), default=5.0)
-    before = {r['address'] for r in host.windows()}  # raises before anything starts
-    pid = _spawn(argv)
-    new: list[dict] = []
+    before = {r['address'] for r in host.windows(remaining() if timeout else 0.1)}
+    process = _spawn(argv, generation)
+    pid = process.pid
+    identity = None
+    new = []
 
     def check(budget):
-        new[:] = [r for r in host.windows(budget) if r['address'] not in before]
+        nonlocal identity
+        observed = control.proc_start(pid)
+        if identity is None:
+            identity = observed
+        if not identity or observed != identity:
+            return True
+        rows = host.windows(min(budget, remaining()) if timeout else budget)
+        if control.proc_start(pid) != identity:
+            return True
+        new[:] = [r for r in rows if r['address'] not in before
+                  and r.get('pid') == pid and r.get('xwayland') is False]
         return bool(new)
 
-    result = wait.poll(check, timeout)
-    out = {'ok': True, 'pid': pid, 'waited_ms': result['waited_ms']}
-    # .get: windows() keeps only the fields Hyprland sent, and nothing here may raise.
+    result = wait.poll(check, remaining())
+    out = {'ok': True, 'pid': pid, 'waited_ms': result['waited_ms'], 'verified': False}
     seen = [{'address': r['address'], 'class': r.get('class'), 'title': r.get('title')} for r in new]
-    if result['result'] == 'confirmed':
-        if len(seen) == 1:
-            out.update(seen[0])
-            out['window'] = out.pop('address')
-        else:
-            out['candidates'] = seen
-    elif result['result'] == 'not_confirmed':
-        out['note'] = (f'no new window within {timeout:g}s; it may still appear -- '
-                       'call windows, do not launch again')
-    else:
-        out['note'] = (f"started, but windows could not be read: {result['reason']}. "
-                       'Call windows; do not launch again')
+    if len(seen) == 1:
+        return {**out, 'verified': True, 'window': seen[0]['address'],
+                'class': seen[0]['class'], 'title': seen[0]['title']}
+    if seen:
+        out['candidates'] = seen
+    reason = ('Multiple windows belong to the process' if seen else 'No attributable window observed')
+    if result['result'] == 'unavailable':
+        reason = f"Windows could not be read: {result['reason']}"
+    out['note'] = f'{reason}. Call windows; do not launch again.'
     return out
 
 
@@ -357,7 +464,7 @@ def run(op: str, args: dict | None = None, by: str = 'human') -> dict:
         if op == 'window':
             return _window(args, by)
         if op == 'launch':
-            return _launch(args)
+            return _launch(args, by, generation)
         if op == 'a11y_act':
             from . import a11y
             return a11y.act(args.get('node'), args.get('action'), args.get('text'), args.get('expect'),

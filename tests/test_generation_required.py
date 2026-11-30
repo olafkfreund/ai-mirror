@@ -4,7 +4,7 @@ from unittest.mock import patch
 from ai_mirror import a11y, api, control, host
 from test_invariants import Base, grant
 
-OPS = {'window': {'action': 'focus', 'address': '0x1'}, 'launch': {'argv': ['foot']},
+OPS = {'window': {'action': 'focus', 'address': '0x1'}, 'launch': {'desktop_id': 'foot.desktop'},
        'a11y_act': {'node': '1.0', 'action': 'click'}, 'clipboard': {'action': 'write', 'text': 'x'}}
 
 

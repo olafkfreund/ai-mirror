@@ -50,6 +50,7 @@
             --add-flags "-m ai_mirror" \
             --set PYTHONPATH $out/lib \
             --set AI_MIRROR_HELPER ${ai-mirror-input}/bin/ai-mirror-input \
+            --set AI_MIRROR_GIO ${pkgs.glib.bin}/bin/gio \
             --prefix GI_TYPELIB_PATH : ${lib.makeSearchPath "lib/girepository-1.0" [ pkgs.at-spi2-core pkgs.glib.out pkgs.gobject-introspection ]} \
             --suffix PATH : ${lib.makeBinPath (with pkgs; [ grim wl-clipboard systemd tesseract ])}
           makeWrapper ${python}/bin/python3 $out/libexec/ai-mirror-cursor \
@@ -179,7 +180,7 @@
       };
 
       devShells.${system}.default = pkgs.mkShell {
-        packages = with pkgs; [ python pkg-config wayland-scanner wayland libxkbcommon wlr-protocols jq grim wl-clipboard tesseract ];
+        packages = with pkgs; [ python pkg-config wayland-scanner wayland libxkbcommon wlr-protocols jq grim wl-clipboard tesseract glib.bin ];
         WLR_PROTO = "${pkgs.wlr-protocols}/share/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml";
         GI_TYPELIB_PATH = lib.makeSearchPath "lib/girepository-1.0" [ pkgs.at-spi2-core pkgs.glib.out pkgs.gobject-introspection ];
       };

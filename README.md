@@ -76,7 +76,7 @@ ai-mirror is that, with three rules:
 |---|---|
 | **See** | `screenshot` any monitor, all monitors or a zoomed region · `windows` (titles, classes, geometry) · `status` |
 | **Act** | `input`: move, click (1–3×), drag along a path, scroll, type any Unicode, key combos, hold keys or buttons, shift-click / ctrl-drag via `modifiers` |
-| **Manage** | `window`: focus, close, float, center, fullscreen / maximize, move to workspace, resize · `launch` apps · `clipboard` read/write |
+| **Manage** | `window`: focus, close, float, center, fullscreen / maximize, move to workspace, resize · `launch` installed apps by desktop-entry ID · `clipboard` read/write |
 | **Understand** | `a11y_tree` / `a11y_find` list buttons, fields and links by role and name · `a11y_act` clicks, fills, sets sliders and picks list items **without the pointer**, and reads values, text and selections back |
 | **Switch** | `control` on/off — the agent *asks*, you allow or deny in a dialog, and you can always take it away |
 
@@ -131,7 +131,8 @@ flowchart LR
 - **Coordinates just work.** Agents click on pixels of a scaled or cropped screenshot; ai-mirror maps
   them to global layout pixels across mixed monitor layouts (verified on a gapped three-monitor setup).
 - **No strings into the compositor.** Window commands are built only from validated addresses,
-  numbers and enums; `launch` uses an argument list, never a shell.
+  numbers and enums. MCP `launch` accepts an installed desktop-entry ID such as
+  `org.mozilla.firefox.desktop`. The CLI accepts a program and arguments.
 
 ## Install
 
