@@ -213,8 +213,8 @@ and `toolkit-accessibility`; ai-mirror also sets the AT-SPI `IsEnabled` flag on 
 
 | Configuration | Verification |
 |---|---|
-| Nixarchy on x86_64 Linux | Home Manager evaluated with Nixarchy's plugin option. The shared overlay's compositor acceptance is pending. |
-| Plain Hyprland on x86_64 Linux | Home Manager evaluated. Pinned Hyprland 0.56.2 accepted the generated Lua with `--verify-config`. The standalone package pins Quickshell 0.3.1. Startup, consent, input and revoke acceptance are pending. |
+| Nixarchy on x86_64 Linux | Home Manager evaluated with Nixarchy's plugin option. The shared overlay passed consent, input, physical revoke and held-key release in an isolated x86_64 QEMU guest. |
+| Plain Hyprland on x86_64 Linux | Home Manager evaluated. Pinned Hyprland 0.56.2 accepted the generated Lua with `--verify-config`. The standalone package pins Quickshell 0.3.1. Both the standalone QML entry point and the packaged launcher passed consent, input, physical revoke and held-key release in an isolated x86_64 QEMU guest. |
 | aarch64 Linux | Flake packages and the plain Home Manager branch evaluated for aarch64. The local build stopped at a platform mismatch because a dependency required an aarch64 builder. Runtime support remains unverified. |
 | GNOME and KDE | Portal backends are a future integration. |
 
