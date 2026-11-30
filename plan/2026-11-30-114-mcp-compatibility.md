@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 114
 spec: spec/2026-11-30-114-mcp-compatibility.md
 coders:
