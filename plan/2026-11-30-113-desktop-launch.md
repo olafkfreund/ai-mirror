@@ -20,8 +20,20 @@ Source line references are from reviewed upstream `e012995`.
 ## Steps
 
 1. **Separate app activation from CLI process execution.** At api.py _spawn, _launch and run (lines 98–139 and 357–364), resolve an MCP desktop ID from XDG application directories by standard precedence, honoring a higher-priority Hidden entry and refusing non-Application entries. Accept IDs, never paths or caller-provided arguments, desktop actions, or URLs. Use the packaged GLib gio launcher with the resolved file and no file arguments. Keep cli.py launch argv parsing at lines 150–157 and the existing argv subprocess behavior. At the final side effect, use the shared holder/generation check from #120. Keep stdout and stderr private and the real subprocess seam guarded. Test duplicates, hidden entries, malformed IDs and legacy CLI argv.
+   Verify with `python3 -m unittest tests.test_launch_window`.
+   Trap. The Nix store can provide valid desktop entries through symlinks.
 2. **Report only attributable window identities.** In api.py _launch (line 105) and host.py windows (line 135), distinguish command acceptance from window verification. For direct CLI processes, record the launched PID and birth identity and return a new window only if that process is still the owner. Desktop activation through gio only yields a launcher PID, so return an explicit unverified window result unless a trusted compositor launch identity is available. Do not use title, StartupWMClass or a lone new window as proof. After activation was sent, preserve the no-repeat result through scan timeout and observation failure. Test unrelated windows, PID reuse, no window, process reuse and observation failure.
-3. **Migrate the MCP tool and verify existing caller paths.** Update mcp.py TOOLS and validate near lines 75 and 242 to accept desktop_id, generation and timeout, with a specific migration error for argv. Check docs/usage.md, README.md and index gotchas and remove MCP examples that pass programs or flags. Update tests/test_launch_window.py to cover MCP desktop ID, CLI legacy behavior, and the old MCP response. In flake.nix around the wrapper PATH at line 54, ensure gio resolves from the pinned GLib output. Run a synthetic activation against the isolated desktop fixture; verify a D-Bus single-instance app receives activation without a speculative window identity.
+   Verify with `python3 -m unittest tests.test_launch_window tests.test_reporting_truth`.
+   Trap. A launcher process ID is not application window ownership.
+3. **Migrate the MCP tool and verify existing caller paths.** Update mcp.py TOOLS and validate near lines 75 and 242 to accept desktop_id, generation and timeout, with a specific migration error for argv. Check docs/usage.md, README.md and index gotchas and remove MCP examples that pass programs or flags. Update tests/test_launch_window.py to cover MCP desktop ID, CLI legacy behavior, and the legacy MCP argv migration error. Run a synthetic activation against the isolated desktop fixture; verify a D-Bus single-instance app receives activation without a speculative window identity.
+   Verify with `nix flake check`.
+   Trap. Changes to public MCP parameters require updated examples.
+
+## Implementation boundaries
+
+- Package the pinned GLib launcher alongside its API consumer in Step 1 so wrapped builds work at that checkpoint. Accept ASCII desktop IDs ending in `.desktop` with a bounded basename made of letters, digits, dot, underscore and hyphen. Reject `..` and path separators. Apply XDG desktop-ID subdirectory mapping, stop on a hidden override, and reject malformed entries, `NoDisplay`, visibility restrictions for the configured desktop, or a failed `TryExec`. Nix store symlinks from trusted XDG directories are valid inputs.
+
+- Bind `timeout` to a total deadline for launcher wait and optional window observation. Return `ok: true, verified: false` when activation was sent and no window can be attributed. If the launcher was started but its result is unclear, report `activation: uncertain` and no-repeat guidance instead of retrying. Definitive refusal before activation returns an explicit error. Never infer descendant ownership just from a PID tree. Test immediate pre-spawn revocation, argv migration, non-Application entries, command failure, timeout, and child stream isolation.
 
 ## Tests
 
