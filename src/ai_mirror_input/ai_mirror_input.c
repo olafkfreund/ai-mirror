@@ -233,16 +233,45 @@ static void release_all(void) {
 	wl_display_flush(display);
 }
 
+static bool parse_coordinate(const char **cursor, uint32_t *value) {
+	const char *start = *cursor;
+	while (*start == ' ' || *start == '\t') {
+		start++;
+	}
+	if (*start < '0' || *start > '9') {
+		return false;
+	}
+	errno = 0;
+	char *end;
+	unsigned long parsed = strtoul(start, &end, 10);
+	if (errno == ERANGE || parsed > INT32_MAX || (*end && *end != ' ' && *end != '\t')) {
+		return false;
+	}
+	*cursor = end;
+	*value = (uint32_t)parsed;
+	return true;
+}
+
+static bool parse_extent(const char *value, uint32_t *extent) {
+	return value && parse_coordinate(&value, extent) && *value == '\0' && *extent > 0;
+}
+
+static bool parse_move(const char *cursor, uint32_t *x, uint32_t *y) {
+	return parse_coordinate(&cursor, x) && parse_coordinate(&cursor, y) &&
+			*cursor == '\0' && *x < extent_w && *y < extent_h;
+}
+
 static void handle_line(char *line) {
 	char op = line[0];
 	if (op == 'M') {
-		int x, y;
-		if (sscanf(line + 1, "%d %d", &x, &y) != 2 || x < 0 || y < 0) {
+		uint32_t x, y;
+		if (!parse_move(line + 1, &x, &y)) {
 			printf("ERR bad move\n");
+			fflush(stdout);
 			return;
 		}
 		zwlr_virtual_pointer_v1_motion_absolute(ptr, now_ms(),
-				(uint32_t)x, (uint32_t)y, extent_w, extent_h);
+				x, y, extent_w, extent_h);
 		zwlr_virtual_pointer_v1_frame(ptr);
 		wl_display_flush(display);
 		/* Ack only once the server consumed the request; quitting
@@ -453,8 +482,7 @@ int main(void) {
 		return 1;
 	}
 	const char *ew = getenv("AI_MIRROR_EXTENT_W"), *eh = getenv("AI_MIRROR_EXTENT_H");
-	if (!ew || !eh || (extent_w = (uint32_t)atoi(ew)) == 0 ||
-			(extent_h = (uint32_t)atoi(eh)) == 0) {
+	if (!parse_extent(ew, &extent_w) || !parse_extent(eh, &extent_h)) {
 		fprintf(stderr, "ai-mirror-input: AI_MIRROR_EXTENT_W/H must name the layout size\n");
 		return 1;
 	}

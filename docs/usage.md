@@ -195,8 +195,11 @@ A batch that fails raises as before and is not polled.
 ## Coordinates
 
 Everything is in Hyprland's global layout pixels (`hyprctl monitors`: `x`, `y` plus logical size).
-A screenshot's `frame` remembers its region and scale; pass it to `input` and use coordinates
-straight from the image. `region` zooms into detail. `a11y` bounds are screen coordinates as the
+Global coordinates may be negative. Pointer points must fall on an active output.
+Pass a screenshot's `frame` to `input` to use image-pixel coordinates. Take a fresh frame
+after a display layout change or target movement. If a window capture cannot establish
+which surface would receive a click, capture the whole output. `region` zooms into detail.
+`a11y` bounds are screen coordinates as the
 toolkit reports them — on Wayland some toolkits report window-relative values, so prefer
 `a11y_act` over clicking a11y bounds.
 

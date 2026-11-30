@@ -248,7 +248,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None) ->
     if op == 'screenshot':
         dest = Path(args.get('out') or control.root() / 'shot.png').absolute()
         return control.screenshot(dest, args.get('output'), args.get('region'), args.get('max_size'),
-                                  args.get('window'))
+                                  args.get('window'), track_layout=args.get('_track_layout', False))
     if op == 'shell_state':
         from . import shell
         return shell.state()
@@ -363,15 +363,16 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None) ->
                                              'typed. Put the text on the clipboard (clipboard write) and paste '
                                              'it with key ["CTRL","V"]; use key for Enter, Tab and shortcuts.')
             lines, owners = encode(actions, with_owners=True)
+            pointer_frame = {'frame': args['_frame']} if '_frame' in args else {}
             if confirm is None:
-                return control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel)
+                return control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
             _, timeout, before, finish = confirm
             try:
                 # Capped apart from timeout: a slow read must not hold the keystroke back.
                 b0 = before(1.0)
             except Exception as exc:  # noqa: BLE001 - still send; finish reports it
                 b0 = exc
-            out = control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel)
+            out = control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
             return {**out, 'confirm': finish(b0)}
         if op == 'window':
             return _window(args, cancel=cancel)

@@ -82,6 +82,15 @@ class WindowCapture(Base):
             with self.subTest(kw=kw), self.assertRaises(ValueError):
                 self.capture([win('0xa')], **kw)
 
+    def test_layout_or_window_change_during_tracked_capture_removes_image(self):
+        first = ('test_sig', [])
+        second = ('another_sig', [])
+        with patch.object(host, 'pointer_layout', side_effect=[first, second]):
+            with self.assertRaises(control.MirrorError) as caught:
+                self.capture([win('0xa')], track_layout=True)
+        self.assertEqual(caught.exception.code, 'stale_frame')
+        self.assertFalse((control.root() / 'w.png').exists())
+
     def test_from_frame_refuses_view_only(self):
         frame = {'generation': 1, 'region': [0, 0, 800, 600], 'width': 800, 'height': 600,
                  'window': '0xa', 'view_only': True}

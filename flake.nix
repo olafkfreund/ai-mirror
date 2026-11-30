@@ -22,6 +22,7 @@
         src = ./src/ai_mirror_input;
         nativeBuildInputs = with pkgs; [ pkg-config wayland-scanner ];
         buildInputs = with pkgs; [ wayland libxkbcommon ];
+        doCheck = true;
         makeFlags = [
           "BUILD=build"
           "WLR_PROTO=${pkgs.wlr-protocols}/share/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml"
