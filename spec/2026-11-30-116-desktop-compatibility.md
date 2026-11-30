@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 116
 intent: intent/2026-11-30-116-desktop-compatibility.md
 ---
