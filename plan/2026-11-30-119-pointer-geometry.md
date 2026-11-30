@@ -62,3 +62,9 @@ first implementation took 2.34 seconds for a warmed 32-point drag versus
 socket with the fixed `j/monitors` query and a bounded response. It uses the
 existing CLI resolver when the instance socket has disappeared. Layout
 validation still runs before every pointer command.
+
+Five warmed 32-point drags on the combined build with the direct read had
+a median of 339 ms with zero `hyprctl` calls. The guest still rejected
+gap coordinates, old frames after hotplug, moved windows and covering
+layers. Real output removal during a drag stopped delivery at 4 of 35
+lines and the fixture registered the held button's release.
