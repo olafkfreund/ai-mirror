@@ -49,6 +49,7 @@
             nativeBuildInputs = with pkgs; [ pkg-config wayland-scanner ];
             buildInputs = with pkgs; [ wayland libxkbcommon ];
             doCheck = true;
+            checkTarget = "check";
             makeFlags = [
               "BUILD=build"
               "WLR_PROTO=${pkgs.wlr-protocols}/share/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml"
