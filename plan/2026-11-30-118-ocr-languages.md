@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 118
 spec: spec/2026-11-30-118-ocr-languages.md
 coders:
