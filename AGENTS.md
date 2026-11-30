@@ -40,7 +40,8 @@ Full reference: `docs/usage.md`.
 | `plugin/AgentConfirmDialog.qml` | The human's half of the gate: layer-shell dialog over everything, exclusive keyboard focus, keys in the first second deny; after that `A` allows (`ConfirmKeys.js`) |
 | `plugin/ConfirmKeys.js` | The dialog's key rule as one pure function, `decide(state, key, modifiers, autoRepeat)`; tested by `tests/test_confirm_keys.mjs` (`node --test`) |
 | `cursor/` | Agent cursor art + xcursorgen configs; built into `packages.cursor`, no `Inherits` (#78) |
-| `plugin/Overlay.qml` | Owns the one confirm dialog: the shell creates the overlay once, not per bar (#58); switches the cursor theme and draws the frame |
+| `plugin/AgentOverlay.qml` | Owns the one confirm dialog, switches the cursor theme, and draws the always-mapped frame |
+| `plugin/Overlay.qml`, `plugin/Standalone.qml` | Nixarchy theme adapter and standalone Quickshell host for the shared overlay |
 | `plugin/` | Omarchy bar widget: `FileView` on the state file, click asks for control; `@ai-mirror@` substituted by Nix |
 | `flake.nix` | `packages.{ai-mirror,ai-mirror-input,plugin,cursor}`, `homeManagerModules.default`, `checks`, `devShells` |
 | `tests/test_invariants.py` | Fast regressions (no Wayland); `tests/smoke.py` live desktop check |

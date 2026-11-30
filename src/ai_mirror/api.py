@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -142,29 +143,130 @@ def _launch(args: dict) -> dict:
 SESSION_VARS = ('HYPRLAND_INSTANCE_SIGNATURE', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR')
 
 
-def doctor() -> dict:
-    """Binaries, the helper, and whether the compositor can actually be reached.
+PROBE_ERRORS = (MirrorError, RuntimeError, ValueError, OSError, subprocess.SubprocessError)
+WAYLAND_CAPABILITIES = ('pointer', 'keyboard', 'monitor_capture', 'window_capture')
+COPY_CAPTURE = 'ext_image_copy_capture_manager_v1'
+OUTPUT_SOURCE = 'ext_output_image_capture_source_manager_v1'
+WINDOW_PROTOCOLS = {'ext_foreign_toplevel_list_v1', 'ext_foreign_toplevel_image_capture_source_manager_v1',
+                    COPY_CAPTURE, 'wl_shm'}
 
-    The binaries were always the easy half. Every subcommand goes through
-    Hyprland, so a session that cannot reach it fails at everything -- and
-    until #32 this reported ok in exactly that case, which is the one case a
-    self-check exists for. A non-login shell (ssh, a systemd unit, a cron job)
-    is the usual way to arrive here without a session.
-    """
-    missing = [c for c in ('hyprctl', 'grim', 'wl-copy', 'wl-paste', 'busctl') if not shutil.which(c)]
+
+def _capability(status, reason):
+    return {'status': status, 'reason': reason}
+
+
+def _a11y_capability():
+    try:
+        import gi
+        gi.require_version('Atspi', '2.0')
+    except (ImportError, ValueError):
+        return _capability('unavailable', 'AT-SPI bindings or typelib are missing')
+    # Ask the bus daemon directly so a diagnostic never activates org.a11y.Bus.
+    try:
+        result = subprocess.run(['busctl', '--user', 'call', 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+                                 'org.freedesktop.DBus', 'NameHasOwner', 's', 'org.a11y.Bus'],
+                                capture_output=True, text=True, timeout=host.PROBE_TIMEOUT,
+                                stdin=subprocess.DEVNULL)
+    except PROBE_ERRORS as exc:
+        return _capability('unavailable', f'Could not query the accessibility bus: {exc}')
+    if result.returncode or result.stdout.strip() != 'b true':
+        return _capability('unavailable', 'No running AT-SPI service found on the session bus')
+    return _capability('available', 'AT-SPI bindings and the session bus service are present')
+
+
+def _capture_capabilities(advertised, env, grim):
+    if not grim:
+        return _capability('unavailable', 'grim is missing'), _capability('unavailable', 'grim is missing')
+    try:
+        help_text = subprocess.run([grim, '-h'], capture_output=True, text=True,
+                                   timeout=host.PROBE_TIMEOUT, stdin=subprocess.DEVNULL)
+        text = help_text.stdout + help_text.stderr
+        if help_text.returncode or not re.search(r'^\s+-g\s', text, re.MULTILINE):
+            raise ValueError('grim help did not describe the required -g option')
+    except PROBE_ERRORS as exc:
+        reason = f'Could not inspect the selected grim: {exc}'
+        return _capability('unavailable', reason), _capability('unavailable', reason)
+    has_toplevel = bool(re.search(r'^\s+-T\s', text, re.MULTILINE))
+    if not {'wl_output', 'wl_shm'} <= advertised.keys():
+        monitor = _capability('unsupported', 'Missing Wayland output or shared-memory interface')
+    elif has_toplevel and OUTPUT_SOURCE in advertised:
+        # The pinned grim prefers the ext output source when both backends are present.
+        monitor = (_capability('available', 'Selected grim is present and ext output capture is advertised')
+                   if COPY_CAPTURE in advertised else
+                   _capability('unsupported', 'ext output source requires the image-copy capture manager'))
+    elif 'zwlr_screencopy_manager_v1' in advertised:
+        monitor = _capability('available', 'grim is present and wlroots screencopy is advertised')
+    elif {OUTPUT_SOURCE, COPY_CAPTURE} <= advertised.keys():
+        monitor = _capability('unavailable', 'ext output capture is advertised but selected grim support is unknown')
+    else:
+        monitor = _capability('unsupported', 'No supported monitor capture protocol advertised')
+
+    if not WINDOW_PROTOCOLS <= advertised.keys():
+        window = _capability('unsupported', 'Foreign-toplevel list, source, copy or shared-memory interface missing')
+    elif not has_toplevel:
+        window = _capability('unsupported', 'Selected grim does not advertise -T for window capture')
+    else:
+        try:
+            clients = host.windows(timeout=host.PROBE_TIMEOUT, env=env)
+            # The capture path uses the same lower-case hexadecimal identifier.
+            stable = any(re.fullmatch('[0-9a-f]+', str(row.get('stableId', ''))) for row in clients)
+            window = (_capability('available', 'grim -T, toplevel capture and a mapped Hyprland stable ID were found')
+                      if stable else _capability('unavailable', 'No mapped Hyprland window with a usable stable ID'))
+        except PROBE_ERRORS as exc:
+            window = _capability('unavailable', f'Could not inspect Hyprland window stable IDs: {exc}')
+    return monitor, window
+
+
+def _doctor_capabilities(session, missing, grim):
+    herdr = shutil.which('herdr')
+    caps = {'a11y': _a11y_capability(),
+            'herdr': (_capability('available', 'Optional Herdr binary is present') if herdr
+                      else _capability('unavailable', 'Optional Herdr binary is missing'))}
+    try:
+        if session is None:
+            raise ValueError('Selected Hyprland instance is unreachable')
+        env, socket = session
+        advertised = host.advertised_protocols(env, socket)
+    except PROBE_ERRORS as exc:
+        caps.update({name: _capability('unavailable', str(exc)) for name in WAYLAND_CAPABILITIES})
+        return caps
+
+    for name, interface, minimum in (
+        ('pointer', 'zwlr_virtual_pointer_manager_v1', 2),
+        ('keyboard', 'zwp_virtual_keyboard_manager_v1', 1),
+    ):
+        actual = advertised.get(interface, 0)
+        if not advertised.get('wl_seat'):
+            caps[name] = _capability('unsupported', 'No Wayland seat advertised')
+        elif actual < minimum:
+            reason = f'{interface} v{minimum} required (advertised v{actual})' if actual else f'{interface} not advertised'
+            caps[name] = _capability('unsupported', reason)
+        elif 'ai-mirror-input' in missing:
+            caps[name] = _capability('unavailable', 'ai-mirror-input is missing')
+        else:
+            caps[name] = _capability('available', f'Wayland advertises {interface} v{actual}')
+    caps['monitor_capture'], caps['window_capture'] = _capture_capabilities(advertised, env, grim)
+    return caps
+
+
+def doctor() -> dict:
+    """Check dependencies and session readiness without capture or input."""
+    binaries = {name: shutil.which(name) for name in ('hyprctl', 'grim', 'wl-copy', 'wl-paste', 'busctl')}
+    missing = [name for name, path in binaries.items() if not path]
     try:
         control.helper_binary()
     except MirrorError:
         missing.append('ai-mirror-input')
     report = {'missing': missing}
-    before = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
+    before = os.environ.get(host.SIG)
+    session = None
     try:
-        host.focused_address()
+        session = host.diagnostic_session()
         report['compositor'] = 'reachable'
-        after = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
+        after = session[0][host.SIG]
         if after != before:
             report['resolved'] = {'from': before, 'to': after}
-    except (MirrorError, RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+    except PROBE_ERRORS as exc:
         unset = [name for name in SESSION_VARS if not os.environ.get(name)]
         report['compositor'] = str(exc)
         if unset:
@@ -175,6 +277,7 @@ def doctor() -> dict:
             report['stale'] = before
             report['hint'] = ('Hyprland restarted after this process started; it now finds the '
                               'running instance itself. If this persists, restart the MCP server')
+    report['capabilities'] = _doctor_capabilities(session, missing, binaries['grim'])
     return {'ok': not missing and report['compositor'] == 'reachable', **report}
 
 

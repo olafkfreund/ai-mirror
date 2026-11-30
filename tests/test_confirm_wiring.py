@@ -1,7 +1,7 @@
 """The confirm dialog's QML wiring (#48), checked as text.
 
-The dialog imports Omarchy shell modules, so it cannot be loaded in a test.
-These are the lines whose loss would quietly reopen #48's holes: a request
+A graphical compositor fixture verifies the visible dialog separately.
+These checks cover the wiring behind #48: a request
 that inherits the previous one's second, and a click that grants without the
 pointer having moved. The rule itself is tested in test_confirm_keys.mjs.
 """
@@ -55,7 +55,12 @@ class OneDialog(unittest.TestCase):
         self.assertNotIn('AgentConfirmDialog', (PLUGIN / 'Widget.qml').read_text())
 
     def test_overlay_owns_exactly_one_dialog(self):
-        self.assertEqual((PLUGIN / 'Overlay.qml').read_text().count('AgentConfirmDialog {'), 1)
+        self.assertEqual((PLUGIN / 'AgentOverlay.qml').read_text().count('AgentConfirmDialog {'), 1)
+        for host in ('Overlay.qml', 'Standalone.qml'):
+            with self.subTest(host=host):
+                qml = (PLUGIN / host).read_text()
+                self.assertEqual(qml.count('AgentOverlay {'), 1)
+                self.assertNotIn('AgentConfirmDialog', qml)
 
     def test_manifest_declares_overlay(self):
         m = json.loads((PLUGIN / 'manifest.json').read_text())
@@ -68,9 +73,9 @@ class OverlayState(unittest.TestCase):
     def test_overlay_retries_until_the_state_file_exists(self):
         # A shell started before the first request has no state file to watch;
         # without the retry the dialog never appears (#58 review).
-        overlay = (PLUGIN / 'Overlay.qml').read_text()
+        overlay = (PLUGIN / 'AgentOverlay.qml').read_text()
         timer = overlay[overlay.index('Timer {'):]
-        self.assertIn('running: root.state === null', timer)
+        self.assertIn('running: root.controlState === null', timer)
         self.assertIn('file.reload()', timer)
 
 if __name__ == '__main__':

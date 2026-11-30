@@ -44,3 +44,7 @@ Build the packages and evaluate each Home Manager integration. Run doctor fixtur
 ## Rollback
 
 Revert standalone shell packaging and diagnostics together. Restore the previous Nixarchy-only instructions if dropping plain Hyprland support.
+
+## Deviations
+
+The standalone integration shares `AgentOverlay.qml` and uses a small `AgentAppearance.qml` adapter for its defaults and the Nixarchy theme. The packaged standalone entry and native Lua binding were evaluated with both module configurations. The local aarch64 build reached a platform mismatch. Package selection evaluates for that architecture, and runtime support remains unverified.

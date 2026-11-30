@@ -209,6 +209,38 @@ and `toolkit-accessibility`; ai-mirror also sets the AT-SPI `IsEnabled` flag on 
 - Firefox: restart it after `IsEnabled` is set.
 - Chromium, Chrome, Electron (VS Code, Slack…): start with `--force-renderer-accessibility`.
 
+## Desktop compatibility
+
+| Configuration | Verification |
+|---|---|
+| Nixarchy on x86_64 Linux | Home Manager evaluated with Nixarchy's plugin option. The shared overlay's compositor acceptance is pending. |
+| Plain Hyprland on x86_64 Linux | Home Manager evaluated. Pinned Hyprland 0.56.2 accepted the generated Lua with `--verify-config`. The standalone package pins Quickshell 0.3.1. Startup, consent, input and revoke acceptance are pending. |
+| aarch64 Linux | Flake packages and the plain Home Manager branch evaluated for aarch64. The local build stopped at a platform mismatch because a dependency required an aarch64 builder. Runtime support remains unverified. |
+| GNOME and KDE | Portal backends are a future integration. |
+
+Use `ai-mirror doctor` from the Hyprland session to check the selected
+compositor, display socket and dependencies. Its `capabilities` entries give
+a status and reason for each probe. `available` reflects the prerequisites
+observed by the probe. `unsupported` means a required interface or feature is
+absent. `unavailable` means the probe could not establish readiness, for example
+after a timeout, with a mismatched socket or without a mapped window to inspect.
+
+- Input needs a Wayland seat, virtual-keyboard v1, virtual-pointer v2 and the
+  ai-mirror input helper. The pointer and keyboard checks report their own
+  protocol versions. The helper needs both.
+- Monitor capture needs grim and either wlroots screencopy or the ext output
+  capture source and image-copy manager. Window capture also needs grim's
+  `-T`, the ext foreign-toplevel list and capture source, and a usable
+  Hyprland stable ID.
+- AT-SPI readiness checks the bindings and whether the session service is already
+  present. Herdr is optional and is used for terminal reads.
+
+A GNOME or KDE backend would need the desktop's implementation of the
+RemoteDesktop and ScreenCast portals. A session would request keyboard and pointer
+devices and the user's chosen capture sources, wait for confirmation, and use the
+granted devices and PipeWire streams. Closing or revoking the portal session
+would have to stop capture and input and release held keys. [RemoteDesktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html) · [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)
+
 ## Troubleshooting
 
 - `not_owner` — ask for control (`control agent`) and wait for the human to allow it; after ten
@@ -221,8 +253,9 @@ and `toolkit-accessibility`; ai-mirror also sets the AT-SPI `IsEnabled` flag on 
   the refusal says whether a surface opened since the grant or was there, went and came back (#39).
 - `doctor` says `ok: false` with `compositor` and `unset` when the shell has no desktop session —
   the usual cause of every command failing at once over ssh (#32). `demo/rz` shows what to export.
-- After a Hyprland restart ai-mirror finds the running instance itself and `doctor` shows
-  `resolved`; a grant made before the restart is revoked, so ask again (#81).
+- After a Hyprland restart, `doctor` shows `resolved` when its probes can locate
+  the new instance. The diagnostic leaves grants and the caller's environment alone.
+  An old grant is revoked by the normal control lifecycle (#81).
 - Background use: `a11y_act` needs no pointer, so it can work in a window on a workspace you are not
   looking at, and your cursor and focus stay put. Page-owned ARIA state (`aria-selected`) and
   Chrome spin buttons answer `not_confirmed`: screenshot to check, and do not repeat the action.
@@ -233,13 +266,14 @@ and `toolkit-accessibility`; ai-mirror also sets the AT-SPI `IsEnabled` flag on 
   background tab) while `left` and `right` work in the same window. GNOME applications do not paste
   on middle click either, because GNOME sets `gtk-enable-primary-paste = false`; that is the
   desktop, not the event. Use `CTRL+W` and `CTRL+click` in Chrome (#37).
-- No dialog appears — the bar widget draws it, so enable the plugin
-  (`omarchy plugin enable olafkfreund.ai-mirror --section right`). With it disabled, nobody can
-  answer and every request lapses after 30 seconds; `ai-mirror control confirm ID` from a terminal
-  (the id is in `ai-mirror status`) is the way out.
+- No dialog appears on Nixarchy. Enable the shared overlay through the plugin
+  with `omarchy plugin enable olafkfreund.ai-mirror --section right`.
+  On plain Hyprland, confirm the Lua import is loaded and the standalone
+  `ai-mirror-overlay` is running. Unanswered requests lapse after 30 seconds.
 - `ai-mirror-input helper not found` — use the flake package, or set `AI_MIRROR_HELPER`.
-- Indicator missing — `omarchy plugin enable olafkfreund.ai-mirror --section right`.
-- Kill switch key does nothing — add `pcall(require, "hypr.ai-mirror-binds")` to `bindings.lua`.
+- Kill switch key does nothing. Run `ai-mirror control off`. Check the Nixarchy
+  import `pcall(require, "hypr.ai-mirror-binds")` in `bindings.lua` or the plain
+  Hyprland import `require("ai-mirror-binds")` in `hyprland.lua`.
 - `ai-mirror doctor` lists missing runtime commands.
 - Badge or frame stuck, or missing — both are drawn by the shell; restart it after
   `control off` (mid-grant, the frame comes back as a new surface and typing is refused), and the first

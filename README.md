@@ -135,7 +135,7 @@ flowchart LR
 
 ## Install
 
-ai-mirror is a flake with a Home Manager module that plugs into Nixarchy's plugin system.
+ai-mirror is a flake with a Home Manager module for Nixarchy and a standalone Hyprland integration under runtime verification.
 
 ```nix
 # your system flake
@@ -145,14 +145,17 @@ inputs.ai-mirror.url = "github:olafkfreund/ai-mirror";
 imports = [ inputs.ai-mirror.homeManagerModules.default ];
 programs.ai-mirror = {
   enable = true;
+  # integration = "auto";   # auto, nixarchy, or hyprland
   # killSwitch = "SUPER + SHIFT + ESCAPE";
   # a11y.enable = true;   # GTK/Qt accessibility so a11y_* tools see your apps
 };
 ```
 
-The module installs the `ai-mirror` command, registers the bar plugin through
-`programs.nixarchy.plugins` (validated at build time), writes the kill-switch binding and
-enables toolkit accessibility. After rebuilding, once:
+The module installs the `ai-mirror` command, writes the kill-switch binding and
+enables toolkit accessibility. `auto` registers the bar plugin when the
+`programs.nixarchy.plugins` option exists and selects standalone Hyprland otherwise.
+
+On Nixarchy, after rebuilding:
 
 ```sh
 # 1. load the kill switch: add this line to ~/.config/hypr/bindings.lua
@@ -165,8 +168,15 @@ omarchy plugin enable olafkfreund.ai-mirror --section right
 claude mcp add ai-mirror -- ai-mirror mcp
 ```
 
-Log out and back in once so apps pick up the accessibility settings. Other MCP clients use a
-stdio server with command `ai-mirror` and args `["mcp"]`.
+For plain Hyprland, select `integration = "hyprland"` and add
+`require("ai-mirror-binds")` to `~/.config/hypr/hyprland.lua`. The generated
+Lua starts `ai-mirror-overlay` at Hyprland startup. In an existing Hyprland
+session, run `ai-mirror-overlay` in a terminal to start it once. After a rebuild,
+log out and back in so apps pick up the accessibility settings.
+
+Use the kill switch (default Super+Shift+Escape) or `ai-mirror control off` to
+revoke control. Other MCP clients use a stdio server with command `ai-mirror`
+and args `["mcp"]`. [Compatibility evidence and protocol requirements](docs/usage.md#desktop-compatibility).
 
 Try it without installing anything:
 
