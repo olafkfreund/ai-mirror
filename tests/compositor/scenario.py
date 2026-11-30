@@ -29,6 +29,15 @@ def owner(name):
     return state if state["owner"] == name else None
 
 
+def audit_has(decision, request):
+    for line in audit_path.read_text().splitlines():
+        item = json.loads(line)
+        if (item["event"] == decision and item.get("via") == "dialog-key"
+                and item.get("request") == request):
+            return True
+    return False
+
+
 def dialog_closed():
     layers = subprocess.check_output(["hyprctl", "layers", "-j"], text=True, timeout=2)
     return "omarchy-ai-mirror-confirm" not in layers
@@ -87,10 +96,9 @@ try:
     (root / "allow-request").touch()
     grant = wait_for(lambda: owner("agent"), "dialog grant")
     assert grant["enabled_by"] == "human-confirmed", grant
-    audit = [json.loads(line) for line in audit_path.read_text().splitlines()]
+    # The owner change is written before its audit event.
     for decision, request in (("denied", denied), ("confirmed", allowed)):
-        assert any(item["event"] == decision and item.get("via") == "dialog-key"
-                   and item.get("request") == request["request"]["id"] for item in audit), audit
+        wait_for(lambda: audit_has(decision, request["request"]["id"]), f"audited {decision} key")
     wait_for(dialog_closed, "dismissed allow dialog")
     target = next(row for row in call("windows")["windows"] if row["title"] == "ai-mirror fixture")
     window = target["address"]
