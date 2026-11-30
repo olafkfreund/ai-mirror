@@ -280,12 +280,18 @@ def doctor() -> dict:
     self-check exists for. A non-login shell (ssh, a systemd unit, a cron job)
     is the usual way to arrive here without a session.
     """
+    from . import ocr
+
     missing = [c for c in ('hyprctl', 'grim', 'wl-copy', 'wl-paste', 'busctl') if not shutil.which(c)]
     try:
         control.helper_binary()
     except MirrorError:
         missing.append('ai-mirror-input')
     report = {'missing': missing}
+    try:
+        report['ocr_languages'] = ocr.languages()
+    except MirrorError as exc:
+        report.update(ocr_languages=None, ocr_language_error=str(exc))
     before = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
     try:
         host.focused_address()
@@ -441,7 +447,8 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None) ->
         elif (not isinstance(region, list) or len(region) != 4 or any(type(v) is not int for v in region)
               or region[2] <= 0 or region[3] <= 0):
             raise ValueError('region must be [x, y, width, height] in layout pixels, width and height positive')
-        return {**ocr.read(region, args.get('find'), args.get('limit', 50)), 'generation': gen}
+        return {**ocr.read(region, args.get('find'), args.get('limit', 50), args.get('language')),
+                'generation': gen}
     if op == 'wait':
         # Read-only, and outside the ownership gate for the same reason as
         # index: observing is not acting. A caller whose control was revoked
