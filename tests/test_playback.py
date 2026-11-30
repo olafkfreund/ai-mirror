@@ -373,7 +373,6 @@ def pipewire_fixture(case):
     def watch(graph, check, cancel, deadline, *streams):
         nonlocal relinked
         if graph.links and not relinked and case == 'brief-relink':
-            relinked = True
             microphone = next(ident for ident, (kind, info) in graph.objects.items()
                               if kind == 'N' and info and info[1] == 'aim-fake-mic')
             source = next(ident for ident, (kind, info) in graph.objects.items()
@@ -381,6 +380,7 @@ def pipewire_fixture(case):
             dest = next(iter(graph.links.values()))[4]
             subprocess.run(['pw-link', str(source), str(dest)], check=True, timeout=1)
             subprocess.run(['pw-link', '-d', str(source), str(dest)], check=True, timeout=1)
+            relinked = True
         return original_wait(graph, check, cancel, deadline, *streams)
 
     if case == 'missing':
@@ -404,7 +404,9 @@ def pipewire_fixture(case):
         if case == 'positive':
             raise
         if case == 'brief-relink':
-            assert relinked and 'link' in str(exc).lower(), exc
+            # PipeWire can remove the brief link before the observer binds it.
+            assert relinked and ('link' in str(exc).lower()
+                                 or str(exc) == 'unavailable: PipeWire observer lost synchronization'), exc
         else:
             assert 'output sink' in str(exc).lower() or 'audio/sink' in str(exc).lower(), exc
         print(f'{case}: rejected without audio, {exc}')

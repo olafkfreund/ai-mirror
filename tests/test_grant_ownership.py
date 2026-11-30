@@ -413,7 +413,7 @@ if log.exists():
 
     def confirm(self, pending, startup_failure=False):
         code = ("from ai_mirror import cli, control; import sys; "
-                "control.IDLE_LIMIT=2; control._baseline_layers=lambda: []; "
+                "control._baseline_layers=lambda: []; "
                 "control._a11y_setup=lambda _: {}; ")
         if startup_failure:
             code += "control.sys.executable='/does-not-exist'; "
@@ -421,6 +421,13 @@ if log.exists():
                            'control', 'confirm', pending['request']['id'])
         result, _ = child.communicate(timeout=5)
         return child.returncode, json.loads(result)
+
+    def expire_after_readiness(self):
+        # A loaded runner can take seconds to start the synthetic input helper.
+        with control.locked('control'):
+            state = control._load()
+            self.assertEqual(state['owner'], 'agent')
+            control._write({**state, 'idle_deadline': control.monotonic()})
 
     def wait_off(self):
         deadline = time.monotonic() + 5
@@ -442,7 +449,7 @@ if log.exists():
     def held_cli_helper(self, generation):
         proc = self.child(
             "from ai_mirror import control, host; import signal, sys; "
-            "host.layout_box=lambda: (0, 0, 20, 20); control.IDLE_LIMIT=2; "
+            "host.layout_box=lambda: (0, 0, 20, 20); "
             "signal.signal(signal.SIGUSR1, lambda *_: control.HELPER.abort()); "
             "control.run_batch(['K 30 1'], int(sys.argv[1])); "
             "print('holding', flush=True); signal.pause()",
@@ -454,7 +461,7 @@ if log.exists():
     def held_mcp_helper(self):
         proc = self.child(
             "from ai_mirror import control, host, mcp; import signal, sys; "
-            "host.layout_box=lambda: (0, 0, 20, 20); control.IDLE_LIMIT=2; "
+            "host.layout_box=lambda: (0, 0, 20, 20); "
             "signal.signal(signal.SIGUSR1, mcp.release); control.register_server(); "
             "print('registered', flush=True); "
             "control.run_batch(['K 30 1'], int(sys.stdin.readline())); "
@@ -475,11 +482,13 @@ if log.exists():
         code, granted = self.confirm(control.set_owner('agent', 'agent'))
         self.assertEqual(code, 0, granted)
         self.held_cli_helper(granted['generation'])
+        self.expire_after_readiness()
         self.assertIn('unused', self.wait_off()['why'])
         self.wait_released()
 
     def test_watchdog_releases_an_idle_mcp_hold(self):
         self.held_mcp_helper()
+        self.expire_after_readiness()
         self.assertIn('unused', self.wait_off()['why'])
         self.wait_released()
 
