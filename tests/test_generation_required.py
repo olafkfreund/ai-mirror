@@ -9,7 +9,7 @@ from unittest.mock import patch
 from ai_mirror import a11y, api, cli, control, host, mcp
 from test_invariants import Base, FakeHelper, grant
 
-OPS = {'window': {'action': 'focus', 'address': '0x1'}, 'launch': {'argv': ['foot']},
+OPS = {'window': {'action': 'focus', 'address': '0x1'}, 'launch': {'desktop_id': 'foot.desktop'},
        'a11y_act': {'node': '1.0', 'action': 'click'}, 'clipboard': {'action': 'write', 'text': 'x'}}
 
 
@@ -87,7 +87,7 @@ class FinalWriteGate(Base):
 
     def test_window_and_launch_refuse_after_the_last_window_lookup(self):
         for op, seam, rows in (('window', 'ctl', [{'address': '0x1', 'floating': False}]),
-                               ('launch', '_spawn', [])):
+                               ('launch', 'Popen', [])):
             with self.subTest(op=op):
                 generation = grant()['generation']
 
@@ -96,9 +96,10 @@ class FinalWriteGate(Base):
                     return rows
 
                 with patch.object(host, 'windows', windows), patch.object(host, 'focused_address', return_value=None), \
-                        patch.object(host if op == 'window' else api, seam) as write:
+                        patch.object(host if op == 'window' else api.subprocess, seam) as write:
                     with self.assertRaisesRegex(control.MirrorError, 'not_owner'):
-                        api.run(op, {**OPS[op], 'generation': generation})
+                        args = {'argv': ['fixture']} if op == 'launch' else OPS[op]
+                        api.run(op, {**args, 'generation': generation})
                 write.assert_not_called()
 
     def test_clipboard_refuses_after_payload_preparation(self):

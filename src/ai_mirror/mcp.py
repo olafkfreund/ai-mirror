@@ -84,9 +84,11 @@ TOOLS = [
           'address': STR, 'workspace': STR, 'mode': {'type': 'string', 'enum': ['fullscreen', 'maximized']},
           'w': INT, 'h': INT, 'enabled': {'type': 'boolean'}, 'generation': INT,
           'timeout': {'type': 'number', 'minimum': 0.1, 'maximum': 30}}, ['action', 'address', 'generation']),
-    tool('launch', 'Start an installed program, e.g. ["firefox", "https://example.com"]. No shell. Returns window (address, class, title of the new window) when exactly one appeared within timeout (default 5 s, 0 = look once), candidates when several did, a note when none did: never launch again because of a note. Launch desktop apps as ["uwsm-app", "--", …] so they outlive this server; see index gotchas.',
-         {'argv': {'type': 'array', 'items': STR, 'minItems': 1},
-          'timeout': {'type': 'number', 'minimum': 0, 'maximum': 30}, 'generation': INT}, ['argv', 'generation']),
+    tool('launch', 'Activate an installed application by XDG desktop-entry ID, e.g. org.mozilla.firefox.desktop. '
+         'Timeout is at most 30 s (default 5 s, 0 = check immediately). An accepted or uncertain activation '
+         'does not establish window ownership. Call windows to observe the result before doing anything else.',
+         {'desktop_id': STR, 'timeout': {'type': 'number', 'minimum': 0, 'maximum': 30},
+          'generation': INT}, ['desktop_id', 'generation']),
     tool('clipboard', 'Read or write the Wayland clipboard as text. Writing needs agent control.',
          {'action': {'type': 'string', 'enum': ['read', 'write']}, 'text': STR, 'generation': INT}, ['action']),
     tool('a11y_tree', 'Accessibility tree (roles, names, states, bounds, actions) — cheaper and more exact than pixels. Filter with app (name substring).',
@@ -258,6 +260,8 @@ def validate(name, args):
     spec = SPECS.get(name)
     if spec is None or not isinstance(args, dict):
         raise ValueError('Unknown tool or invalid arguments')
+    if name == 'launch' and 'argv' in args:
+        raise MirrorError('invalid', 'MCP launch now uses desktop_id instead of argv')
     schema = spec['inputSchema']
     if set(args) - set(schema['properties']) or set(schema['required']) - set(args):
         raise ValueError('Unexpected or missing arguments')

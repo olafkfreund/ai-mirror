@@ -153,7 +153,7 @@ def cursor_position() -> tuple[int, int]:
 
 
 def windows(timeout=10) -> list[dict]:
-    keys = ('address', 'class', 'title', 'at', 'size', 'monitor', 'floating', 'fullscreen', 'focusHistoryID', 'pid', 'stableId')
+    keys = ('address', 'class', 'title', 'at', 'size', 'monitor', 'floating', 'fullscreen', 'focusHistoryID', 'pid', 'stableId', 'xwayland')
     rows = []
     for w in json.loads(ctl('clients', '-j', timeout=timeout)):
         if not w.get('mapped', True):
