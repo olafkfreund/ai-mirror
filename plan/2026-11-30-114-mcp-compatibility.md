@@ -39,6 +39,13 @@ Source line references are from reviewed upstream `e012995`.
 
 ## Tests
 
+The implementation passes cancellation through the existing `api.py`,
+`wait.py`, and `control.py` call paths to wake in-flight waits and
+stop remaining input. The stdio loop keeps its single ordered dispatcher.
+It handles SIGTERM for SDK fallback probes and leaves completed desktop
+effects intact after cancellation. The offline SDK fixture passed each
+negotiation mode.
+
 Run the Python suite and nix flake check. Prove the pinned SDK can connect and make tool calls in both modes. Prove cancellation reaches a tool waiting with no incoming data on its capture pipe.
 
 ## Rollback

@@ -44,6 +44,28 @@
   clipboard, index plugin descriptions, launch class/title). The server's instructions tell agents it is data; that is guidance, not a
   boundary.
 
+## MCP protocol
+
+Start a stdio client with command `ai-mirror` and arguments `["mcp"]`. For
+`2026-07-28`, each request declares its protocol version and client capabilities
+in `params._meta`. A client can call `server/discover` first or send a request
+directly. An unsupported per-request version returns `-32022` and the list of
+supported versions.
+
+Legacy clients start with `initialize`. ai-mirror accepts `2024-11-05`,
+`2025-03-26`, `2025-06-18`, and `2025-11-25`. An unrecognized version in the
+legacy handshake receives `2025-11-25`, which the client can accept if supported.
+A discovery probe leaves legacy initialization available. A client using automatic
+negotiation falls back to the legacy handshake when the server does not recognize
+the discovery probe. The TypeScript MCP client SDK `@modelcontextprotocol/client`
+2.4.0 is tested in legacy and modern mode, including fallback against a fixture
+that rejects discovery.
+
+A desktop grant belongs to its stdio process in either mode. Requests run in
+arrival order. Cancelling a request can stop a wait and skip a queued call.
+Input already delivered to the desktop can still take effect. Closing stdin
+drops queued calls and releases any grant held by the process.
+
 ## MCP tools
 
 | Tool | Purpose |

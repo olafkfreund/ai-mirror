@@ -1,0 +1,7 @@
+{
+  "name": "ai-mirror-mcp-sdk-test",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0"
+  }
+}

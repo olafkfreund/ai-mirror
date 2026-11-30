@@ -1,6 +1,5 @@
 """What happened between calls (#95)."""
 from pathlib import Path
-import io
 import json
 import socket
 from types import SimpleNamespace
@@ -275,7 +274,7 @@ class Startup(Base):
         order = []
         with patch.object(mcp.host, 'resolve', lambda: order.append('resolve')), \
                 patch.object(mcp.events, 'start', lambda: order.append('start')), \
-                patch('sys.stdin', io.StringIO('')), patch('signal.signal'):
+                patch.object(mcp.Stdio, 'serve'), patch('signal.signal'):
             mcp.main()
         self.assertEqual(order, ['resolve', 'start'])
 
@@ -285,6 +284,6 @@ class Startup(Base):
             raise RuntimeError('Hyprland is not running')
         with patch.object(mcp.host, 'resolve', fail), \
                 patch.object(mcp.events, 'start', lambda: order.append('start')), \
-                patch('sys.stdin', io.StringIO('')), patch('signal.signal'):
+                patch.object(mcp.Stdio, 'serve'), patch('signal.signal'):
             mcp.main()
         self.assertEqual(order, ['start'])

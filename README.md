@@ -166,7 +166,10 @@ claude mcp add ai-mirror -- ai-mirror mcp
 ```
 
 Log out and back in once so apps pick up the accessibility settings. Other MCP clients use a
-stdio server with command `ai-mirror` and args `["mcp"]`.
+stdio server with command `ai-mirror` and args `["mcp"]`. It supports MCP `2026-07-28`
+and the handshake-based revisions `2025-11-25`, `2025-06-18`, `2025-03-26`, and
+`2024-11-05`. The TypeScript MCP client SDK `@modelcontextprotocol/client` 2.4.0
+is tested in both modes. [Protocol negotiation and fallback](docs/usage.md#mcp-protocol).
 
 Try it without installing anything:
 

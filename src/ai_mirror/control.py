@@ -872,7 +872,7 @@ def _partial(exc: MirrorError, delivered: int, lines: list[str],
 
 
 def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
-              window: str | None = None, owners: list[int] | None = None) -> dict:
+              window: str | None = None, owners: list[int] | None = None, *, cancel=None) -> dict:
     """Run encoded input; recheck ownership and focus before every line, release on any failure.
 
     `window` follows `helper` rather than preceding it because callers already
@@ -880,6 +880,8 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
     lets a refusal say how far the batch got in actions, not just in lines.
     """
     require_agent(generation)
+    if cancel:
+        cancel.check()
     helper.start()
     ox, oy = helper.origin
     surface = None
@@ -915,6 +917,9 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
         if line.startswith('M ') and (ox or oy):
             x, y = map(int, line[2:].split())
             line = f'M {x - ox} {y - oy}'
+        if cancel and cancel.is_set():
+            helper.cancel()
+            raise _partial(MirrorError('cancelled', 'request cancelled'), delivered, lines, owners)
         try:
             ack = helper.cmd(line)
         except RuntimeError as exc:
