@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 113
 spec: spec/2026-11-30-113-desktop-launch.md
 coders:
