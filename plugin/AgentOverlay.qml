@@ -15,6 +15,10 @@ Item {
   readonly property bool pending: controlState !== null && controlState.owner === "pending"
   // Display only, like the bar: state.json is the gate, these just follow it (#78).
   readonly property bool agent: controlState !== null && controlState.owner === "agent"
+  property var audio: null
+  readonly property bool currentAudio: agent && audio !== null
+                                      && audio.generation === controlState.generation
+  readonly property bool audioRecording: currentAudio && audio.phase === "approved"
   property string wantedMode: ""
   property string appliedMode: ""
   property string runningMode: ""
@@ -31,12 +35,40 @@ Item {
   onWantedModeChanged: applyCursor()
 
   AgentCommand { id: dialogCommand }
+  AgentCommand { id: indicatorCommand }
 
   AgentConfirmDialog {
-    request: root.pending ? root.controlState.request : null
+    request: root.pending ? root.controlState.request
+      : (root.currentAudio && root.audio.phase === "pending" ? root.audio : null)
     command: dialogCommand
     appearance: root.appearance
     killKey: root.killKey
+  }
+
+  FileView {
+    id: audioFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/audio.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try { root.audio = JSON.parse(String(text() || "")) } catch (e) { root.audio = null }
+    }
+    onLoadFailed: root.audio = null
+  }
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.agent && root.audio === null
+    onTriggered: audioFile.reload()
+  }
+
+  Timer {
+    interval: 400
+    repeat: true
+    running: root.audioRecording && Quickshell.screens.length > 0
+    onTriggered: indicatorCommand.run(["_audio-ui", "visible", String(root.audio.id)])
   }
 
   FileView {
@@ -89,7 +121,7 @@ Item {
 
         Rectangle {
           anchors { top: parent.top; horizontalCenter: parent.horizontalCenter; topMargin: 4 }
-          visible: root.standaloneIndicator && root.agent
+          visible: root.audioRecording || (root.standaloneIndicator && root.agent)
           width: indicator.implicitWidth + 24
           height: indicator.implicitHeight + 12
           color: root.appearance.background
@@ -100,7 +132,8 @@ Item {
           Text {
             id: indicator
             anchors.centerIn: parent
-            text: "AI agent in control  ·  " + root.killKey + " to stop"
+            text: (root.audioRecording ? "Capturing desktop playback" : "AI agent in control")
+                  + "  ·  " + root.killKey + " to stop"
             textFormat: Text.PlainText
             color: root.appearance.foreground
             font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize; bold: true }

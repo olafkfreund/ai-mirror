@@ -16,16 +16,31 @@
         enableLanguages = lib.unique ([ "eng" ] ++ languages);
       };
 
-      packagesFor = pkgs: languages:
+      # Everything installable ships the licence it is under, in one place.
+      licenceFiles = ''
+        install -Dm644 ${./LICENSE} $out/share/doc/ai-mirror/LICENSE
+        install -Dm644 ${./NOTICE} $out/share/doc/ai-mirror/NOTICE
+      '';
+
+      playbackObserverFor = pkgs: pkgs.stdenv.mkDerivation {
+        pname = "ai-mirror-playback-observer";
+        inherit version;
+        src = ./src/playback-observer;
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.pipewire ];
+        buildPhase = ''
+          $CC -Wall -Wextra -Werror main.c $(pkg-config --cflags --libs libpipewire-0.3) -o ai-mirror-playback-observer
+        '';
+        installPhase = ''
+          install -Dm755 ai-mirror-playback-observer $out/bin/ai-mirror-playback-observer
+          ${licenceFiles}
+        '';
+      };
+
+      packagesFor = pkgs: languages: enableAudio:
         let
           python = pythonFor pkgs;
           tesseract = tesseractFor pkgs languages;
-
-          # Everything installable ships the licence it is under, in one place.
-          licenceFiles = ''
-            install -Dm644 ${./LICENSE} $out/share/doc/ai-mirror/LICENSE
-            install -Dm644 ${./NOTICE} $out/share/doc/ai-mirror/NOTICE
-          '';
 
           ai-mirror-input = pkgs.stdenv.mkDerivation {
             pname = "ai-mirror-input";
@@ -63,7 +78,12 @@
                 --set AI_MIRROR_TESSDATA ${tesseract}/share/tessdata \
                 --prefix GI_TYPELIB_PATH : ${lib.makeSearchPath "lib/girepository-1.0" [ pkgs.at-spi2-core pkgs.glib.out pkgs.gobject-introspection ]} \
                 --prefix PATH : ${lib.makeBinPath [ pkgs.wayland-utils ]} \
-                --suffix PATH : ${lib.makeBinPath (with pkgs; [ grim wl-clipboard systemd ])}
+                --suffix PATH : ${lib.makeBinPath (with pkgs; [ grim wl-clipboard systemd ])} \
+                ${if enableAudio then ''
+                  --set AI_MIRROR_AUDIO 1 \
+                  --set AI_MIRROR_PLAYBACK_OBSERVER ${playbackObserverFor pkgs}/bin/ai-mirror-playback-observer \
+                  --prefix PATH : ${lib.makeBinPath [ pkgs.pipewire pkgs.coreutils ]}
+                '' else "--unset AI_MIRROR_AUDIO"}
               makeWrapper ${python}/bin/python3 $out/libexec/ai-mirror-cursor \
                 --add-flags "-m ai_mirror.cursor" --set PYTHONPATH $out/lib
               ${licenceFiles}
@@ -122,14 +142,18 @@
     in
     {
       packages = lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (
-        target: packagesFor nixpkgs.legacyPackages.${target} [ ]
+        target:
+        let targetPkgs = nixpkgs.legacyPackages.${target};
+        in packagesFor targetPkgs [ ] false // {
+          ai-mirror-with-audio = (packagesFor targetPkgs [ ] true).ai-mirror;
+        }
       );
 
       homeManagerModules.default = { config, options, pkgs, ... }:
         let
           cfg = config.programs.ai-mirror;
           targetPkgs = nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system};
-          inherit (packagesFor targetPkgs cfg.ocr.languages) ai-mirror ai-mirror-overlay plugin cursor;
+          inherit (packagesFor targetPkgs cfg.ocr.languages cfg.audio.enable) ai-mirror ai-mirror-overlay plugin cursor;
           hasNixarchy = options ? programs.nixarchy.plugins;
           integration =
             if cfg.integration == "auto" then
@@ -149,6 +173,7 @@
               default = "SUPER + SHIFT + ESCAPE";
               description = "Hyprland key combo that revokes agent control and releases held keys.";
             };
+            audio.enable = lib.mkEnableOption "consent-gated MCP desktop playback capture";
             a11y.enable = lib.mkOption {
               type = lib.types.bool;
               default = true;
@@ -208,6 +233,14 @@
           XDG_RUNTIME_DIR=$TMPDIR python3 -m unittest discover -s tests -v
           touch $out
         '';
+        playback = pkgs.runCommand "ai-mirror-playback-check" {
+          nativeBuildInputs = [ python pkgs.dbus pkgs.jq pkgs.pipewire pkgs.wireplumber ];
+          AI_MIRROR_PLAYBACK_OBSERVER = "${playbackObserverFor pkgs}/bin/ai-mirror-playback-observer";
+        } ''
+          cd ${./.}
+          bash tests/check_playback.sh
+          touch $out
+        '';
         confirm-keys = pkgs.runCommand "ai-mirror-confirm-keys" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
           cd ${./.}
           node --test tests/test_confirm_keys.mjs
@@ -243,7 +276,7 @@
         };
         ocr-de =
           let
-            germanMirror = (packagesFor pkgs [ "deu" ]).ai-mirror;
+            germanMirror = (packagesFor pkgs [ "deu" ] false).ai-mirror;
             hyprctl = pkgs.writeShellScriptBin "hyprctl" ''
               case "$*" in
                 'clients -j'|'monitors -j') printf '[]\n' ;;

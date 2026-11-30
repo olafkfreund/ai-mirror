@@ -28,7 +28,7 @@ class AgentIndicator(unittest.TestCase):
             self.assertIn(line, frame)
         window_settings = frame[:frame.index('Rectangle {')]
         self.assertNotIn('visible:', window_settings)
-        self.assertIn('visible: root.standaloneIndicator && root.agent', frame)
+        self.assertIn('visible: root.audioRecording || (root.standaloneIndicator && root.agent)', frame)
 
     def test_cursor_configs_point_at_images_that_hold_the_hotspot(self):
         cfgs = sorted(CURSOR.glob('*.cfg'))

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from test_invariants import Base, grant
-from ai_mirror import a11y, api, cli, control, events, host, mcp, wait
+from ai_mirror import a11y, api, audio, cli, control, events, host, mcp, playback, wait
 
 
 class LocalObservationPolicy(Base):
@@ -294,6 +294,33 @@ class ObservationDelivery(MCPFixtures):
             events.feed('workspace>>2', state, recorder)
         self.assertEqual([event['data'] for event in recorder.since(0, 10)['events']], ['1', '2'])
         self.assertEqual(recorder.closed_layers(state['generation']), {SECRET})
+
+
+class AudioObservation(MCPFixtures):
+    def setUp(self):
+        super().setUp()
+        self.args = {'seconds': 1, 'generation': 7}
+        spec = mcp.tool('audio_listen', '', {'seconds': mcp.INT, 'generation': mcp.INT},
+                        ['seconds', 'generation'])
+        self.enterContext(patch.dict(mcp.SPECS, {'audio_listen': spec}))
+
+    def test_pause_keeps_audio_from_asking_for_consent(self):
+        control.set_observation_policy('paused')
+        with patch.object(audio, 'consent') as consent:
+            result = self.result('audio_listen', self.args, error=True)
+        self.assertEqual(result['code'], 'observation_denied')
+        consent.assert_not_called()
+
+    def test_policy_change_discards_audio_before_delivery(self):
+        def capture(seconds, request_id, check, cancel, scope):
+            self.cycle()
+            return SECRET.encode(), None
+
+        with patch.object(audio, 'consent', return_value=contextlib.nullcontext('sample')), \
+                patch.object(playback, 'capture', side_effect=capture):
+            result = self.result('audio_listen', self.args, error=True)
+        self.assertEqual(result['code'], 'observation_denied')
+        self.assertNotIn(SECRET, json.dumps(result))
 
 
 class RestrictedActions(MCPFixtures):

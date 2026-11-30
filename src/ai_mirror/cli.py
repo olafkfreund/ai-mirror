@@ -156,6 +156,15 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) == 4 and argv[0] == '_watchdog':
         return control.watchdog(int(argv[1]), int(argv[2]), argv[3])
+    if len(argv) == 3 and argv[0] == '_audio-ui':
+        from . import audio
+
+        try:
+            print(json.dumps(audio.ui(argv[1], argv[2])))
+            return 0
+        except (MirrorError, ValueError, OSError) as exc:
+            print(json.dumps({'error': {'code': getattr(exc, 'code', 'unavailable'), 'message': str(exc)}}))
+            return 1
     args = vars(build_parser().parse_args(argv))
     op = args.pop('op').replace('-', '_')
     if op == 'mcp':

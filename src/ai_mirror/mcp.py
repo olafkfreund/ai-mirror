@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 from collections import deque
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,6 +106,13 @@ TOOLS = [
          {'node': STR, 'action': STR, 'text': STR, 'value': {'type': 'number'}, 'expect': {'type': 'object'}, 'generation': INT,
           'timeout': {'type': 'number', 'minimum': 0.1, 'maximum': 30}}, ['node', 'action', 'generation']),
 ]
+if os.environ.get('AI_MIRROR_AUDIO') == '1':
+    TOOLS.append(tool('audio_listen',
+                      'Ask for human consent to sample the current desktop playback mix. May include '
+                      'other apps and calls. Requires active control and a visible capture indicator. '
+                      'Returns mono PCM in a WAV audio result.',
+                      {'seconds': {'type': 'integer', 'minimum': 1, 'maximum': 5}, 'generation': INT},
+                      ['seconds', 'generation']))
 SPECS = {t['name']: t for t in TOOLS}
 TYPES = {'string': str, 'array': list, 'object': dict}
 INSTRUCTIONS = ('This server drives the user\'s REAL desktop. Control is theirs to give: call control with '
@@ -356,7 +364,17 @@ def _tool_result(payload, *, error=False):
     return {'content': [text(payload)], 'isError': error}
 
 
-def call_tool(name, args, cancel=None):
+class Delivery(ExitStack):
+    verify = None
+
+
+def _tool_error(exc):
+    failure = {'code': getattr(exc, 'code', type(exc).__name__), 'message': str(exc)}
+    failure.update(getattr(exc, 'details', None) or {})
+    return {'content': [text(failure)], 'isError': True}
+
+
+def call_tool(name, args, cancel=None, delivery=None):
     observation = None
     reading = False
     try:
@@ -365,10 +383,27 @@ def call_tool(name, args, cancel=None):
         if name == 'observation':
             raise MirrorError('not_owner', 'only the person at the keyboard can manage observation policy')
         validate(name, args)
-        reading = name in OBSERVATION_READS or name == 'clipboard' and args['action'] == 'read'
+        reading = name in OBSERVATION_READS or name == 'audio_listen' or name == 'clipboard' and args['action'] == 'read'
         observation = _Observation(args.get('generation'))
         if reading:
             observation.check()
+        if name == 'audio_listen':
+            from . import audio, playback
+            seconds, generation = args['seconds'], args['generation']
+            with ExitStack() as local:
+                scope = delivery if delivery is not None else local
+                request_id = scope.enter_context(audio.consent(seconds, generation, cancel))
+
+                def check():
+                    observation.check()
+                    audio.require_visible(request_id, generation, cancel)
+
+                wav, verify = playback.capture(seconds, request_id, check, cancel, scope)
+                content = {'type': 'audio', 'mimeType': 'audio/wav', 'data': base64.b64encode(wav).decode('ascii')}
+                check()
+                if delivery is not None:
+                    delivery.verify = verify
+                return {'content': [content], 'isError': False}
         if name == 'screenshot':
             if args.get('compare'):
                 return {'content': compare_capture(args, observation), 'isError': False}
@@ -457,8 +492,9 @@ def parse(line):
 class Protocol:
     def __init__(self):
         self.era = None
+        self.legacy_version = None
 
-    def dispatch(self, method, params, cancel):
+    def dispatch(self, method, params, cancel, *, delivery=None):
         meta = params.get('_meta', {})
         if not isinstance(meta, dict):
             raise ProtocolError(-32602, '_meta must be an object')
@@ -489,7 +525,8 @@ class Protocol:
             if not isinstance(requested, str):
                 raise ProtocolError(-32602, 'protocolVersion must be a string')
             self.era = 'legacy'
-            return {'protocolVersion': requested if requested in LEGACY_VERSIONS else LEGACY_VERSIONS[0],
+            self.legacy_version = requested if requested in LEGACY_VERSIONS else LEGACY_VERSIONS[0]
+            return {'protocolVersion': self.legacy_version,
                     'capabilities': {'tools': {}}, 'serverInfo': SERVER_INFO, 'instructions': INSTRUCTIONS}
         elif self.era is None and method in ('tools/list', 'tools/call'):
             raise ProtocolError(-32602, 'Initialize legacy MCP or supply modern request metadata')
@@ -499,12 +536,16 @@ class Protocol:
         elif method == 'tools/list':
             if modern and 'cursor' in params and not isinstance(params['cursor'], str):
                 raise ProtocolError(-32602, 'cursor must be a string')
-            result = {'tools': TOOLS, **(CACHE_HINT if modern else {})}
+            tools = TOOLS if self.legacy_version != '2024-11-05' else [
+                entry for entry in TOOLS if entry['name'] != 'audio_listen']
+            result = {'tools': tools, **(CACHE_HINT if modern else {})}
         elif method == 'tools/call':
             name, args = params.get('name'), params.get('arguments', {})
             if modern and (not isinstance(name, str) or name not in SPECS or not isinstance(args, dict)):
                 raise ProtocolError(-32602, 'Unknown tool or malformed tools/call request')
-            result = call_tool(name, args, cancel)
+            if name == 'audio_listen' and self.legacy_version == '2024-11-05':
+                raise ProtocolError(-32602, 'This protocol revision does not support audio content')
+            result = call_tool(name, args, cancel, delivery)
         else:
             raise ProtocolError(-32601, 'Method not found')
         return self.complete(result) if modern else result
@@ -514,7 +555,7 @@ class Protocol:
         return {**result, 'resultType': 'complete',
                 '_meta': {'io.modelcontextprotocol/serverInfo': SERVER_INFO}}
 
-    def handle(self, request, error=None, cancel=None):
+    def handle(self, request, error=None, cancel=None, delivery=None):
         response = {'jsonrpc': '2.0'}
         request_id = request.get('id')
         if type(request_id) in (str, int) or self.era != 'modern':
@@ -525,7 +566,9 @@ class Protocol:
             params = request.get('params', {})
             if not isinstance(params, dict):
                 raise ProtocolError(-32602, 'params must be an object')
-            response['result'] = self.dispatch(request['method'], params, cancel)
+            options = ({'delivery': delivery} if request['method'] == 'tools/call'
+                       and params.get('name') == 'audio_listen' else {})
+            response['result'] = self.dispatch(request['method'], params, cancel, **options)
         except ProtocolError as exc:
             response['error'] = exc.error
         except Exception as exc:
@@ -669,24 +712,51 @@ class Stdio:
             try:
                 if self.closing.is_set():
                     return
-                response = self.protocol.handle(request.request, request.error, self.cancel)
+                with Delivery() as delivery:
+                    response = self.protocol.handle(request.request, request.error, self.cancel, delivery)
+                    if not request.abandoned:
+                        self.write(output, response, request, delivery.verify)
             finally:
                 with self.ready:
                     cancel, self.cancel = self.cancel, None
                     self.active = None
                     cancel.close()
-            if not request.abandoned:
-                self.write(output, response)
 
-    def write(self, output, response):
+    def write(self, output, response, request, verify=None):
         data = memoryview((json.dumps(response, separators=(',', ':')) + '\n').encode('utf-8'))
+        audio_delivery = bool(verify)
+        if verify:
+            readable, writable, _ = select.select([self.closing, self.cancel], [output], [], 2)
+            if self.closing in readable or request.abandoned:
+                return
+            if not writable and self.cancel not in readable:
+                self.stop()
+                return
+            try:
+                self.cancel.check()
+                verify()
+                self.cancel.check()
+            except Exception as exc:
+                response['result'].update(_tool_error(exc))
+                audio_delivery = False
+                data = memoryview((json.dumps(response, separators=(',', ':')) + '\n').encode('utf-8'))
+            if request.abandoned:
+                return
+
         while data and not self.closing.is_set():
-            closed, writable, _ = select.select([self.closing], [output], [])
+            readers = [self.closing, self.cancel] if audio_delivery else [self.closing]
+            closed, writable, _ = select.select(readers, [output], [], 2 if audio_delivery else None)
+            if audio_delivery and (self.cancel in closed or not writable):
+                self.stop()
+                return
             if writable and not closed:
-                try:
-                    data = data[os.write(output, data):]
-                except BlockingIOError:
-                    pass
+                with self.ready:
+                    try:
+                        data = data[os.write(output, data):]
+                    except BlockingIOError:
+                        continue
+                    if not data:
+                        self.active = None
 
     def terminate(self, *_):
         # Let the reader notify the condition under its lock.

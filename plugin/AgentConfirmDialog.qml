@@ -19,6 +19,7 @@ Item {
   property var request: null        // {id, by, since, expires} from state.json, or null
   property var command: null        // the Widget's Command; one process at a time is plenty
   readonly property bool opened: request !== null
+  readonly property bool playback: request !== null && typeof request.seconds === "number"
   property bool ready: false
   property bool pointerArmed: false
   property var pointerStart: null
@@ -28,6 +29,10 @@ Item {
 
   function answer(mode, via, key, mods) {
     if (!command || !request) return
+    if (playback) {
+      command.run(["_audio-ui", mode, String(request.id)])
+      return
+    }
     var argv = ["control", mode, String(request.id), "--via", via]
     if (via === "dialog-key") argv.push("--key", String(key), "--mods", String(mods))
     command.run(argv)
@@ -112,7 +117,7 @@ Item {
 
           Text {
             width: parent.width
-            text: "Let an AI agent use this desktop?"
+            text: root.playback ? "Allow desktop playback capture?" : "Let an AI agent use this desktop?"
             color: root.appearance.foreground
             font { family: root.appearance.fontFamily; pixelSize: root.appearance.titleSize; bold: true }
             textFormat: Text.PlainText
@@ -120,7 +125,10 @@ Item {
           Text {
             width: parent.width
             wrapMode: Text.WordWrap
-            text: "It will have your keyboard and mouse, and can do anything you can do. "
+            text: root.playback
+                ? "Capture " + root.request.seconds + " seconds of desktop playback, including other apps and calls. "
+                  + root.killKey + " stops it. This request expires in " + root.secondsLeft + "s."
+                : "It will have your keyboard and mouse, and can do anything you can do. "
                 + root.killKey + " takes it back at any moment.\n\n"
                 + "Asked by: " + (root.request ? root.request.by : "") + "  ·  expires in "
                 + root.secondsLeft + "s"
