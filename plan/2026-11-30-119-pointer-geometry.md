@@ -39,6 +39,14 @@ Source line references are from reviewed upstream `e012995`.
 
 ## Tests
 
+The first implementation uses live layout validation because the existing
+event recorder does not establish delivery of every scale, transform, and
+position change. The helper's `make check` exercises its raw coordinate
+parser in the Nix build without creating a Wayland device. Synthetic
+Python regressions cover gaps, target replacement and held-button
+cancellation. Real output placement and drag latency remain acceptance
+checks for #117's isolated compositor.
+
 Run the Python suite and nix flake check. Exercise #117's layout fixture with negative origins, a gapped multi-output layout, mixed/fractional scale, rotation, a moved window, an overlay and hotplug during a batch. Assert final pointer position and compare representative drag time before and after.
 
 ## Rollback

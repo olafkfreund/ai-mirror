@@ -83,8 +83,18 @@ def monitors(timeout=10) -> list[dict]:
             width, height = height, width
         rows.append({'name': m['name'], 'x': m['x'], 'y': m['y'],
                      'w': round(width / m['scale']), 'h': round(height / m['scale']),
-                     'scale': m['scale'], 'focused': bool(m.get('focused')), 'id': m.get('id')})
+                     'scale': m['scale'], 'transform': m.get('transform', 0),
+                     'focused': bool(m.get('focused')), 'id': m.get('id')})
     return rows
+
+
+def pointer_layout():
+    """The fields that affect pointer mapping, independent of monitor focus."""
+    rows = monitors()
+    outputs = [{k: m[k] for k in ('name', 'id', 'x', 'y', 'w', 'h', 'scale', 'transform')} for m in rows]
+    if not outputs:
+        raise RuntimeError('Hyprland has no active outputs')
+    return os.environ.get(SIG), sorted(outputs, key=lambda m: m['name'])
 
 
 def visible_workspaces() -> set[str]:
@@ -132,6 +142,14 @@ def focused_address() -> str | None:
     return address if isinstance(address, str) and ADDRESS_RE.fullmatch(address) else None
 
 
+def cursor_position() -> tuple[int, int]:
+    row = json.loads(ctl('cursorpos', '-j'))
+    x, y = row['x'], row['y']
+    if type(x) is not int or type(y) is not int:
+        raise ValueError('Hyprland returned an invalid cursor position')
+    return x, y
+
+
 def windows(timeout=10) -> list[dict]:
     keys = ('address', 'class', 'title', 'at', 'size', 'monitor', 'floating', 'fullscreen', 'focusHistoryID', 'pid', 'stableId')
     rows = []
@@ -164,7 +182,8 @@ def layers() -> list[dict]:
                 rows.append({'address': address,
                              'namespace': str(layer.get('namespace', ''))[:240],
                              'monitor': monitor, 'level': int(level),
-                             'pid': layer.get('pid')})
+                             'pid': layer.get('pid'),
+                             'rect': [layer.get(k) for k in ('x', 'y', 'w', 'h')]})
     return rows
 
 

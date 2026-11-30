@@ -70,7 +70,8 @@ Full reference: `docs/usage.md`.
   (`wl-copy` forks a long-lived daemon).
 - **Unexpected exceptions never kill the MCP server**: tool errors become `isError` results,
   protocol errors `-32603`; only unknown methods are `-32601`.
-- Every coordinate goes through `input.point` (integer, non-negative).
+- Every absolute pointer coordinate goes through `input.point` as a signed global integer.
+  Layout checks reject points outside active outputs before translating to helper coordinates.
 - The plugin directory contains no symlinks (Nixarchy's validator rejects them).
 - **The frame surface is always mapped.** Only its border follows the owner. A frame that maps at
   the grant is a new surface to `_refuse_new_surfaces` and refuses all typing (#78).

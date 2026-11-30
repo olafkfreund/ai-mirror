@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from ai_mirror import api, control, host, input as input_mod
 from ai_mirror.control import MirrorError
 
-from test_invariants import Base, FakeHelper, grant
+from test_invariants import Base, FakeHelper, LAYOUT, grant
 
 WINDOW = '0x5d811eac1ea0'
 OTHER = '0x5d811e970e00'
@@ -110,6 +110,46 @@ class FocusIsVerified(Base):
         with patch.object(host, 'focused_address', side_effect=AssertionError('must not be called')):
             control.run_batch(['M 1 1'], self.granted['generation'], helper)
         self.assertEqual(helper.sent, ['M 1 1'])
+
+    def test_gap_and_exclusive_edges_refuse_before_motion(self):
+        for line in ('M 1 2000', 'M 5120 400', 'M 2000 2520'):
+            with self.subTest(line=line):
+                helper = FakeHelper()
+                with self.assertRaises(MirrorError) as caught:
+                    control.run_batch([line, 'B 272 1'], self.granted['generation'], helper)
+                self.assertEqual(caught.exception.code, 'invalid')
+                self.assertEqual(helper.sent, ['C'])
+
+    def test_layout_change_during_drag_cancels_releases_and_reports_progress(self):
+        helper = FakeHelper()
+        first = ('test_sig', LAYOUT)
+        changed = ('test_sig', [{**LAYOUT[0], 'x': -1}])
+        with patch.object(host, 'pointer_layout', side_effect=[first, first, first, changed]):
+            with self.assertRaises(MirrorError) as caught:
+                control.run_batch(['M 1 1', 'B 272 1', 'M 2 2', 'B 272 0'],
+                                  self.granted['generation'], helper, owners=[0] * 4)
+        self.assertEqual(caught.exception.code, 'stale_frame')
+        self.assertEqual(caught.exception.details['delivered'], 2)
+        self.assertEqual(helper.sent, ['M 1 1', 'B 272 1', 'C'])
+
+    def test_pointer_frame_refuses_replaced_window_and_new_overlay(self):
+        original = {'window': WINDOW, 'stable_id': 'a1', 'region': [0, 0, 100, 100],
+                    'output': 'DP-2', 'view_only': False}
+        frame = {'_layout': ('test_sig', LAYOUT), '_target': original}
+        cases = [
+            ({**original, 'stable_id': 'a2'}, []),
+            ({**original, 'region': [0, 1, 100, 100]}, []),
+            (original, [{'level': 3, 'namespace': 'popup', 'rect': [0, 0, 50, 50]}]),
+        ]
+        for current, layers in cases:
+            with self.subTest(current=current, layers=layers), \
+                    patch.object(control, '_window_capture', return_value=current), \
+                    patch.object(host, 'layers', return_value=layers):
+                helper = FakeHelper()
+                with self.assertRaises(MirrorError) as caught:
+                    control.run_batch(['M 10 10', 'B 272 1'], self.granted['generation'], helper, frame=frame)
+                self.assertEqual(caught.exception.code, 'wrong_target')
+                self.assertEqual(helper.sent, ['C'])
 
 
 class ApiRequiresWindowForTyping(Base):

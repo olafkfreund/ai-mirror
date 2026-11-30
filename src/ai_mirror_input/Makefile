@@ -35,7 +35,13 @@ $(BUILD)/wlr-virtual-pointer-unstable-v1-protocol.c: $(WLR_PROTO) | $(BUILD)
 $(BIN): ai_mirror_input.c $(GEN_H) $(GEN_C)
 	$(CC) $(CFLAGS) $(PKG_CFLAGS) -I$(BUILD) -o $@ ai_mirror_input.c $(GEN_C) $(PKG_LIBS)
 
+$(BUILD)/test_coordinates: test_coordinates.c ai_mirror_input.c $(GEN_H) $(GEN_C)
+	$(CC) $(CFLAGS) $(PKG_CFLAGS) -I$(BUILD) -o $@ test_coordinates.c $(GEN_C) $(PKG_LIBS)
+
+check: $(BUILD)/test_coordinates
+	$(BUILD)/test_coordinates
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean
+.PHONY: all check clean

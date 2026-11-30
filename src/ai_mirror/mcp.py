@@ -127,6 +127,7 @@ def observe(args):
     global FRAME_NUMBER
     include_image = args.get('image', True)
     capture = {k: v for k, v in args.items() if k in ('output', 'region', 'max_size', 'window')}
+    capture['_track_layout'] = True
     capture.setdefault('max_size', 1280)
     temp = None
     if include_image:
@@ -217,6 +218,8 @@ def from_frame(args):
     if 'generation' in args and args['generation'] != frame['generation']:
         raise ValueError('generation conflicts with frame')
     args['generation'] = frame['generation']
+    if '_layout' in frame:
+        args['_frame'] = frame
     ox, oy, width, height = frame['region']
 
     def mapped(value, origin, extent, pixels, key):

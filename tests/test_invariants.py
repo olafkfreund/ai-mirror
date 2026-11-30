@@ -26,7 +26,7 @@ class FakeHelper(control.Helper):
         self.sent, self.acks, self.on_cmd = [], list(acks or []), on_cmd
         self.origin = origin
 
-    def start(self):
+    def start(self, box=None):
         pass
 
     @property
@@ -67,6 +67,9 @@ class Base(unittest.TestCase):
         alive = patch.object(control, '_instance_running', lambda sig: True)
         alive.start()
         self.addCleanup(alive.stop)
+        layout = patch.object(host, 'pointer_layout', return_value=('test_sig', LAYOUT))
+        layout.start()
+        self.addCleanup(layout.stop)
         self.addCleanup(guard.disarm)
         # set_owner('agent') enables accessibility, so every test that takes
         # control would otherwise write org.a11y.Status on the real session
@@ -127,7 +130,9 @@ class ControlTests(Base):
     def test_moves_are_offset_by_layout_origin(self):
         gen = grant()['generation']
         helper = FakeHelper(origin=(-1920, 0))
-        control.run_batch(['M 0 10', 'K 30 1'], gen, helper)
+        outputs = [{**LAYOUT[0], 'x': -1920}]
+        with patch.object(host, 'pointer_layout', return_value=('test_sig', outputs)):
+            control.run_batch(['M 0 10', 'K 30 1'], gen, helper)
         self.assertEqual(helper.sent, ['M 1920 10', 'K 30 1'])
 
     def test_kill_switch_signals_registered_servers_and_skips_stale(self):
@@ -283,12 +288,22 @@ class InputTests(unittest.TestCase):
                                        {'type': 'key_up', 'keys': ['CTRL', 'A']}]),
                          ['K 29 1', 'K 30 1', 'K 29 0', 'K 30 0'])
 
-    def test_bug2_every_coordinate_rejects_negatives(self):
-        for bad in ({'type': 'drag', 'x': 10, 'y': 10, 'to_x': -5, 'to_y': 10},
-                    {'type': 'drag', 'x': 10, 'y': 10, 'path': [[1, 1], [2, -1]]},
-                    {'type': 'drag', 'x': 10, 'y': 10, 'path': [[1, '1']]},
-                    {'type': 'mouse_down', 'x': -1, 'y': 0},
-                    {'type': 'scroll', 'dy': 1, 'x': 0, 'y': -3}):
+    def test_all_pointer_points_can_use_signed_global_coordinates(self):
+        for action, expected in (
+            ({'type': 'drag', 'x': 10, 'y': 10, 'to_x': -5, 'to_y': 10}, 'M -5 10'),
+            ({'type': 'drag', 'x': 10, 'y': 10, 'path': [[1, 1], [2, -1]]}, 'M 2 -1'),
+            ({'type': 'mouse_down', 'x': -1, 'y': 0}, 'M -1 0'),
+            ({'type': 'scroll', 'dy': 1, 'x': 0, 'y': -3}, 'M 0 -3'),
+        ):
+            with self.subTest(action=action):
+                self.assertIn(expected, input.encode([action]))
+
+    def test_invalid_absolute_coordinate_types_and_bounds(self):
+        for bad in ({'type': 'drag', 'x': 10, 'y': 10, 'path': [[1, '1']]},
+                    {'type': 'move', 'x': True, 'y': 0},
+                    {'type': 'move', 'x': 3.5, 'y': 0},
+                    {'type': 'move', 'x': 2**31, 'y': 0},
+                    {'type': 'move', 'x': 0, 'y': -2**31 - 1}):
             with self.assertRaises(ValueError):
                 input.encode([bad])
 

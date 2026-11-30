@@ -573,16 +573,23 @@ class Helper:
     def __init__(self):
         self.proc: subprocess.Popen | None = None
         self.origin = (0, 0)
+        self.box = None
 
     @property
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
-    def start(self) -> None:
+    def start(self, box=None) -> None:
         if self.running:
-            return
+            if box is None or self.box == box:
+                return
+            self.cancel()
+            self.stop()
         guard.check('control.Helper.start', 'control.HELPER with a fake helper')
-        box = host.layout_box()
+        box = box if box is not None else host.layout_box()
+        if not (0 < box[2] < 2**31 and 0 < box[3] < 2**31):
+            raise MirrorError('unavailable', 'layout extent is outside the input helper range')
+        self.box = box
         self.origin = box[:2]
         env = dict(os.environ, AI_MIRROR_EXTENT_W=str(box[2]), AI_MIRROR_EXTENT_H=str(box[3]))
         proc = subprocess.Popen([helper_binary()], env=env, stdin=subprocess.PIPE,
@@ -871,8 +878,44 @@ def _partial(exc: MirrorError, delivered: int, lines: list[str],
                        'and held keys were released.', details | exc.details)
 
 
+def _on_output(x, y, outputs):
+    return any(m['x'] <= x < m['x'] + m['w'] and m['y'] <= y < m['y'] + m['h'] for m in outputs)
+
+
+def _live_pointer_layout():
+    try:
+        return host.pointer_layout()
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        raise MirrorError('unavailable', 'could not check the current pointer layout') from exc
+
+
+def _frame_target(frame, x, y):
+    if frame is None:
+        return
+    try:
+        current = _window_capture(frame['window'])
+        layers = host.layers()
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        raise MirrorError('wrong_target', 'window frame target is unavailable; capture the output again') from exc
+    if current['view_only'] or any(current[key] != frame[key] for key in ('stable_id', 'region', 'output')):
+        raise MirrorError('wrong_target', 'window frame target moved or is covered; capture the output again')
+    wx, wy, width, height = current['region']
+    if not (wx <= x < wx + width and wy <= y < wy + height):
+        raise MirrorError('wrong_target', 'pointer is outside the window frame')
+    for layer in layers:
+        if layer['level'] < KEYBOARD_LEVEL or layer['namespace'] == 'omarchy-ai-mirror-frame':
+            continue
+        rect = layer.get('rect', [])
+        if len(rect) != 4 or any(type(v) is not int for v in rect):
+            raise MirrorError('wrong_target', 'a layer may cover the window frame; capture the output again')
+        lx, ly, lw, lh = rect
+        if lx <= x < lx + lw and ly <= y < ly + lh:
+            raise MirrorError('wrong_target', 'a layer covers the window frame; capture the output again')
+
+
 def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
-              window: str | None = None, owners: list[int] | None = None) -> dict:
+              window: str | None = None, owners: list[int] | None = None,
+              frame: dict | None = None) -> dict:
     """Run encoded input; recheck ownership and focus before every line, release on any failure.
 
     `window` follows `helper` rather than preceding it because callers already
@@ -880,8 +923,30 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
     lets a refusal say how far the batch got in actions, not just in lines.
     """
     require_agent(generation)
-    helper.start()
-    ox, oy = helper.origin
+    pointer = any(line.startswith(('M ', 'B ', 'S ')) for line in lines)
+    try:
+        layout = _live_pointer_layout() if pointer else None
+    except MirrorError:
+        helper.cancel()
+        raise
+    target = frame.get('_target') if pointer and frame else None
+    if layout is not None and frame and frame.get('_layout') != layout:
+        helper.cancel()
+        raise MirrorError('stale_frame', 'desktop layout changed; take a fresh screenshot')
+    box = host.layout_box(layout[1]) if layout is not None else None
+    if layout is not None:
+        for line in lines:
+            if line.startswith('M '):
+                x, y = map(int, line[2:].split())
+                if not _on_output(x, y, layout[1]):
+                    helper.cancel()
+                    raise MirrorError('invalid', 'pointer point is outside all active outputs')
+    if box is None:
+        helper.start()
+    else:
+        helper.start(box)
+    ox, oy = box[:2] if box else helper.origin
+    buttons = set()
     surface = None
     delivered = 0
     pressed, action, closed = set(), None, False
@@ -912,9 +977,22 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
                     helper.cancel()
                     raise _partial(exc, delivered, lines, owners) from None
                 closed = True
-        if line.startswith('M ') and (ox or oy):
-            x, y = map(int, line[2:].split())
-            line = f'M {x - ox} {y - oy}'
+        if line.startswith(('M ', 'B ', 'S ')):
+            try:
+                if _live_pointer_layout() != layout:
+                    raise MirrorError('stale_frame', 'desktop layout changed during the batch')
+                if line.startswith('M '):
+                    x, y = map(int, line[2:].split())
+                    if not buttons:
+                        _frame_target(target, x, y)
+                    line = f'M {x - ox} {y - oy}'
+                elif target and (line.startswith('S ') or line.endswith(' 1')):
+                    # A coordinate-free action must check where the pointer is now.
+                    _frame_target(target, *host.cursor_position())
+            except (MirrorError, OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                helper.cancel()
+                failure = exc if isinstance(exc, MirrorError) else MirrorError('unavailable', 'could not check the pointer target')
+                raise _partial(failure, delivered, lines, owners) from None
         try:
             ack = helper.cmd(line)
         except RuntimeError as exc:
@@ -928,6 +1006,8 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
         if line[:2] in ('K ', 'B '):
             head, _, edge = line.rpartition(' ')
             (pressed.add if edge == '1' else pressed.discard)(head)
+            if line.startswith('B '):
+                (buttons.add if edge == '1' else buttons.discard)(head)
         delivered += 1
     result = {'ok': True, 'acked': len(lines), 'generation': generation}
     if window is not None:
@@ -978,9 +1058,11 @@ def _window_capture(window):
             'visible': on_screen, 'view_only': not on_screen or covered, 'note': note}
 
 
-def screenshot(dest: Path, output: str | None = None, region=None, max_size=None, window=None) -> dict:
+def screenshot(dest: Path, output: str | None = None, region=None, max_size=None, window=None,
+               track_layout: bool = False) -> dict:
     """Capture global layout pixels with grim, or one window; return frame metadata."""
     extra, target = {}, []
+    layout = _live_pointer_layout() if track_layout else None
     if window is not None:
         if output is not None or region is not None:
             raise ValueError('window cannot be combined with output or region')
@@ -1023,6 +1105,17 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
                             stdin=subprocess.DEVNULL)
     if result.returncode:
         raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
+    if track_layout:
+        try:
+            if ((window is not None and _window_capture(window) != prepared)
+                    or _live_pointer_layout() != layout):
+                raise MirrorError('stale_frame', 'desktop layout or window changed during capture')
+        except Exception:
+            dest.unlink(missing_ok=True)
+            raise
+        extra['_layout'] = layout
+        if window is not None:
+            extra['_target'] = prepared
     with dest.open('rb') as png:
         image_width, image_height = struct.unpack('>II', png.read(24)[16:24])
     return {'path': str(dest), 'generation': state.get('generation', 0), 'owner': state.get('owner', 'off'),
@@ -1070,16 +1163,18 @@ def comparison_capture(window: str, max_size: int = 1280) -> tuple[dict, bytes]:
         raise ValueError('compare needs a nonempty window')
     if type(max_size) is not int or not 320 <= max_size <= 1280:
         raise ValueError('comparison max_size must be 320–1280')
+    layout = _live_pointer_layout()
     before = _window_capture(window)
     _, _, width, height = before['region']
     scale = min(1.0, max_size / max(width, height))
     png = _read_png(_grim_stdout(before['stable_id'], scale))
     after = _window_capture(window)
-    if after != before:
+    if after != before or _live_pointer_layout() != layout:
         raise MirrorError('unavailable', 'window changed during capture')
     if len(png) < 33 or png[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR':
         raise MirrorError('unavailable', 'grim returned an invalid PNG header')
     image_width, image_height = struct.unpack('>II', png[16:24])
     if not 0 < image_width <= max_size or not 0 < image_height <= max_size:
         raise MirrorError('unavailable', 'grim returned invalid PNG dimensions')
-    return {**before, 'width': image_width, 'height': image_height, 'scale': scale}, png
+    return {**before, '_target': before, '_layout': layout, 'width': image_width,
+            'height': image_height, 'scale': scale}, png
