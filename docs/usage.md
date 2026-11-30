@@ -271,7 +271,8 @@ packaged consent dialog, input helper and keyboard stop binding.
 - `--diagnostics DIR` saves a guest screenshot on failure if the display is
   still available. The runner prints bounded guest diagnostics.
 
-GitHub Actions runs this experimental job on manual dispatch. The regular
+The isolated check passed on the GitHub-hosted x86_64 Ubuntu runner.
+GitHub Actions runs the experimental job on manual dispatch. The regular
 `nix flake check` job runs the fast checks. `tests/smoke.py` targets your live
 desktop and can move the mouse.
 

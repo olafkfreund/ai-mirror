@@ -77,7 +77,7 @@ Remove the new check and isolated fixtures together. The fast check job remains 
 The guest uses a VirtIO DRM adapter to allocate buffers, then maps a named
 Hyprland headless output for the fixture. The runner requires KVM and checks
 read/write access before starting the guest. Forced software emulation rendered
-a frame but timed out waiting for the confirmation layer. The CI job remains
-experimental while hosted-runner acceptance is pending. The guest MCP client
+a frame but timed out waiting for the confirmation layer. The separate CI job is still manual. GitHub Actions run 46385981598
+verified startup, consent and revocation, and QEMU cleanup in 32.36 seconds. The guest MCP client
 uses the standard legacy handshake, and verifies both cancellation and
 stale-generation partial responses from the physical stop binding.
