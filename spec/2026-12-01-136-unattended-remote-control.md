@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 136
 intent: intent/2026-12-01-136-unattended-remote-control.md
 ---
