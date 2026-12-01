@@ -7,7 +7,7 @@ coders:
   2: "codex — connect the dedicated launcher, CLI, MCP instructions, and indicator"
   3: "codex — exercise the packaged path in the isolated guest and document it"
 reviewers:
-  - "agy (plan) — check the authorization boundary, arming races, and test feasibility"
+  - "claude (plan) — check the authorization boundary, arming races, and test feasibility"
   - "claude (diff) — check the implementation independently against the plan"
 files:
   - plan/2026-12-01-136-unattended-remote-control.md
