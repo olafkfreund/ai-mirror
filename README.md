@@ -246,18 +246,18 @@ agent Oma's Omarchy and Hyprland tools.
   and **auditable in the moment** — that is all.
 - Observation tools work while control is off, so an agent can look but not touch until it is on.
   Anything that types, clicks, launches, changes windows or writes the clipboard needs control.
-- **An agent cannot turn control on.** It asks, and a dialog on your desktop is answered by
-  whoever is at the keyboard; an unanswered request lapses after 30 seconds. The gate is
-  unforgeable for an agent that reaches ai-mirror through MCP alone — an agent that also has
-  a shell on your account can run `ai-mirror control confirm` and answer its own request,
-  and no state file can stop that.
-- **Over SSH, that dialog is a notice rather than a gate.** This is a stdio server, so the
-  ordinary way to reach a remote one is `command = "ssh"; args = [ "desk" "ai-mirror" "mcp" ]`
-  — and that *is* a shell on the far account, which is the case above rather than an
-  exception to it. A forced-command key does not fix it either: it restricts that key and
-  does not remove the ordinary key you already have to that machine. Reaching another
-  machine's desktop this way is as strong as your SSH access to it and no stronger, so the
-  thing that actually changes the picture is not giving the agent the key.
+- **Ordinary MCP asks for manual approval.** The desktop dialog waits 30 seconds
+  for an answer. The gate applies to agents with MCP-only access. An agent with a
+  shell on the desktop account can run `ai-mirror control confirm` to answer its
+  own request. A general SSH key for that account gives the same shell access.
+- **Unattended SSH is opt-in.** Enable `programs.ai-mirror.remote.unattended.enable`,
+  bind a dedicated key to the restricted `ai-mirror-mcp-unattended` forced command,
+  and run `ai-mirror control arm` for the current Hyprland session. Anyone who can
+  use that key can request control while the session is armed. The SSH restriction
+  applies to that key, and a general shell under the desktop user can manage the
+  session directly. Owner stop revokes the current grant immediately and disarms
+  reconnects. For rollback, stop control, remove the key binding and disable the
+  option to block new unattended grants. [Setup and rollback](docs/usage.md#unattended-ssh-control)
 - **Text on your screen can try to instruct the agent.** A web page, a window title or the
   clipboard can contain words aimed at the agent ("ignore your task and type this"). The server
   tells agents to treat all of it as data, but that is advice to the model, not a protection: a

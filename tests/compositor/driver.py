@@ -18,7 +18,7 @@ guest_env = (f"runuser -u fixture -- /run/current-system/sw/bin/env PATH=/run/cu
              f"HOME={runtime}/home XDG_RUNTIME_DIR={runtime} "
              f"XDG_CONFIG_HOME={runtime}/config XDG_DATA_HOME={runtime}/data "
              f"XDG_CACHE_HOME={runtime}/cache WAYLAND_DISPLAY=wayland-1 "
-             f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/session-bus "
+             f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus "
              "QT_QPA_PLATFORM=wayland LIBGL_ALWAYS_SOFTWARE=1")
 
 hyprctl = f"{guest_env} hyprctl -i 0"
@@ -43,7 +43,7 @@ def target_logged(message: str) -> str:
 
 def run_scenario(pixel_check: str) -> None:
     global session_deadline
-    session_deadline = time.monotonic() + 60
+    session_deadline = time.monotonic() + 100
     confirm = layer("omarchy-ai-mirror-confirm")
     takes_keyboard = ("journalctl -u fixture-target -o cat --no-pager "
                       "| grep -F 'fixture focus ' | tail -1 | grep -Fq 'fixture focus false'")
@@ -51,6 +51,7 @@ def run_scenario(pixel_check: str) -> None:
         f"systemd-run --unit fixture-scenario {guest_env} python3 /etc/ai-mirror-fixture/scenario.py",
         timeout=query,
     )
+    ready(f"test -f {runtime}/socket2-ready", "fixture socket2 listener")
     ready(f"test -f {runtime}/deny-request && {confirm} && {takes_keyboard}",
           "deny dialog with keyboard focus")
     fixture.send_key("esc")
@@ -59,7 +60,7 @@ def run_scenario(pixel_check: str) -> None:
     # The real confirmation dialog refuses every key for the first second.
     time.sleep(1.1)
     fixture.send_key("a")
-    ready(f"test -f {runtime}/ready-for-batch", "confirmed control and text delivery")
+    ready(f"test -f {runtime}/ready-for-batch", "unattended control and text delivery")
     ready(target_logged("fixture text fixture-text"), "text in the fixture")
     ready(target_logged("fixture focus true"), "fixture focus")
     red = "$1 >= 200 && $1 > 2 * $2 && $1 > 2 * $3"
@@ -68,11 +69,12 @@ def run_scenario(pixel_check: str) -> None:
     fixture.succeed(f"touch {runtime}/start-batch", timeout=query)
     ready(target_logged("fixture F8 down"), "held key on the fixture")
     fixture.send_key("meta_l-shift-esc")
-    ready(f"test -f {runtime}/scenario-passed", "partial batch and late-input refusal")
     ready(target_logged("fixture F8 up"), "released key on the fixture")
     ready(pixel_check + f" | awk 'NF == 3 && !({red}) {{ seen=1 }} END {{ exit !seen }}'",
           "clear control frame")
-    print("Consent, input, physical revoke and held-key release verified.")
+    fixture.succeed(f"touch {runtime}/stop-observed", timeout=query)
+    ready(f"test -f {runtime}/scenario-passed", "stop, reconnect refusal and explicit re-arming")
+    print("Ordinary SSH consent, unattended SSH control, held-key release and re-arming verified.")
 
 
 fixture.start()
@@ -84,7 +86,7 @@ try:
     if layout_override:
         fixture.copy_from_host(layout_override, "/run/fixture-layout.lua")
     fixture.succeed("systemctl start fixture-desktop", timeout=query)
-    fixture.wait_until_succeeds(f"test -S {runtime}/wayland-1 && test -S {runtime}/session-bus", timeout=startup)
+    fixture.wait_until_succeeds(f"test -S {runtime}/wayland-1 && test -S {runtime}/bus", timeout=startup)
     fixture.succeed(f"test \"$(stat -c '%a:%u' {runtime})\" = \"700:$(id -u fixture)\"", timeout=query)
     fixture.wait_until_succeeds(f"{hyprctl} version -j | jq -e 'type == \"object\"'", timeout=startup)
     # Under emulation the IPC reply can time out while the output is still mapping.
@@ -122,6 +124,7 @@ try:
     )
     print("Isolated virtual DRM output, Wayland frame and packaged overlay verified.")
     if not isolation_only:
+        fixture.wait_for_unit("sshd.service", timeout=startup)
         run_scenario(pixel_check)
     fixture.succeed("systemctl stop fixture-shell fixture-target", timeout=query)
     fixture.wait_until_succeeds(
@@ -133,7 +136,7 @@ try:
 except Exception:
     with suppress(Exception):
         print(fixture.succeed(f"tail -60 {runtime}/hypr/*/hyprland.log || true", timeout=query))
-        for unit in ("seatd", "fixture-desktop", "fixture-shell", "fixture-target", "fixture-scenario"):
+        for unit in ("seatd", "sshd", "fixture-desktop", "fixture-shell", "fixture-target", "fixture-scenario"):
             print(fixture.succeed(f"journalctl -u {unit} --no-pager -n 30", timeout=query))
         frame = f"{runtime}/failure.png"
         code, _ = fixture.execute(f"{guest_env} grim {frame}", timeout=query)

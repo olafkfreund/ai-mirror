@@ -207,7 +207,7 @@
           '';
         };
 
-      compositor-test = import ./tests/compositor/guest.nix { inherit pkgs ai-mirror plugin; };
+      compositor-test = import ./tests/compositor/guest.nix { inherit pkgs ai-mirror plugin unattendedLauncher; };
       compositor-check = pkgs.writeShellApplication {
         name = "compositor-check";
         inheritPath = false;

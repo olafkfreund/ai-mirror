@@ -4,7 +4,7 @@
 
 `$XDG_RUNTIME_DIR/ai-mirror/state.json` holds `{owner: agent|pending|off, generation, since, enabled_by}`.
 
-- **Control is asked for, not taken.** `control agent` — from an agent, the CLI or the bar —
+- **Ordinary control requires approval.** `control agent` from ordinary MCP, the CLI or the bar
   writes `owner: pending` with a `request {id, by, since, expires}` and opens a dialog on your
   desktop. Only you answer it: **A** allows once the dialog has been up for a second; any
   key before that denies, so typing when it appears refuses it. **Escape**, Enter or Deny
@@ -45,6 +45,56 @@
 - Results carry third-party text (screen, window titles and classes, layer namespaces, a11y,
   clipboard, index plugin descriptions, launch class/title). The server's instructions tell agents it is data; that is guidance, not a
   boundary.
+
+## Unattended SSH control
+
+Enable the following Home Manager options for the desktop user and apply that
+user's configuration. The unattended option defaults to off.
+
+```nix
+programs.ai-mirror = {
+  enable = true;
+  remote.unattended.enable = true;
+};
+```
+
+Create a dedicated SSH key and add its public key to the desktop user's
+authorized keys with a restricted forced command. Use the absolute launcher
+path for that user's installed profile.
+
+```text
+restrict,command="/absolute/path/to/ai-mirror-mcp-unattended" ssh-ed25519 <dedicated-public-key>
+```
+
+Configure the MCP client to use SSH stdio with that identity, for example
+`ssh -T -o IdentitiesOnly=yes -i ~/.ssh/ai-mirror-remote user@desk`. The fixed
+launcher ignores commands and arguments supplied by the SSH client. It uses
+the desktop user's runtime and configured XDG config directory and requires
+one live Hyprland instance. Keep the dedicated private key with the authorized
+client. Anyone who can use that key can request control whenever the session
+is armed. The forced-command restriction applies to that key. A general shell
+under the same desktop user can already answer requests, invoke the launcher
+and manage the session.
+
+Run `ai-mirror control arm` from the desktop user's trusted shell for each
+Hyprland session you want to arm. From a trusted SSH shell, set
+`XDG_RUNTIME_DIR` to `/run/user/$(id -u)` and `XDG_CONFIG_HOME` to the user's
+configured directory if they are missing. Once armed, the dedicated client
+explicitly calls `control agent` to request a grant. The grant uses the
+usual indicator and is recorded as `remote-policy`. An ordinary
+`ai-mirror mcp` client still asks for manual approval. The observation
+policy and separate desktop audio consent still apply.
+
+Press **Super+Shift+Escape** or run `ai-mirror control off` as the owner to
+revoke control immediately, release held input and disarm the session.
+Reconnects need an explicit re-arm after an owner stop. Agent release,
+disconnect and idle expiry leave the live session armed.
+
+To roll back, stop control as the owner, remove the dedicated SSH key binding,
+and disable `programs.ai-mirror.remote.unattended.enable` in the applied
+configuration. Disabling the option removes the launcher and policy marker
+and blocks new unattended grants. Use owner stop for immediate teardown of
+the current grant.
 
 ## MCP protocol
 
@@ -425,8 +475,10 @@ env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATU
 
 The disposable QEMU guest uses its own Wayland socket, D-Bus and synthetic
 keyboard seat. A virtual DRM adapter supplies buffers for the software-rendered
-Hyprland output. The check captures one guest frame, then exercises the
-packaged consent dialog, input helper and keyboard stop binding.
+Hyprland output. With the guest NIC disabled, a loopback SSH daemon serves
+two disposable forced-command keys. The check verifies the ordinary consent
+dialog, the unattended launcher's indicator and input, keyboard stop, and
+refusal on reconnect until the owner re-arms.
 
 - `--preflight` checks the runtime guard without booting a guest.
 - `--check-isolation` boots the guest and proves rendering and overlay mapping

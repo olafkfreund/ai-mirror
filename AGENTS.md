@@ -16,6 +16,8 @@ until `owner` is `agent` or `off`) → `a11y_find`/`windows`
 (cheap) or `screenshot` → `input` with the frame → … → `control off`. On `not_owner` or
 `stale_generation`: the human stopped you; stop, observe again, never retry blindly.
 Full reference: `docs/usage.md`.
+The opt-in unattended SSH launcher uses a dedicated forced-command key and an
+owner-armed Hyprland session. See [Unattended SSH setup](docs/usage.md#unattended-ssh-control).
 
 ## Code map
 
@@ -54,12 +56,18 @@ Full reference: `docs/usage.md`.
   deliberately not guarded. A test that genuinely needs a live seam calls `guard.disarm()`,
   in one line. Put the check on the innermost real call, the one a test stubs, never on the
   wrapper above it.
-- **Control is a request a human answers.** `set_owner('agent', …)` only ever writes
-  `owner: pending`; `confirm_request(id)` grants. The gate is unforgeable only for an agent
-  that reaches ai-mirror through MCP alone — one with a shell on the same account can run the
-  CLI. **`ssh host ai-mirror mcp` is such a shell**, so every remote configuration is in the
-  weaker case, not the stronger one. Do not add machinery claiming more, and do not describe
-  the dialog as a boundary for remote use.
+- **Ordinary control requests need a human answer.** The ordinary MCP and CLI paths
+  write `owner: pending` and the human answers with the dialog or owner CLI. A general
+  shell under the desktop user, including via SSH, can answer requests and manage
+  that session.
+- **Unattended SSH needs host policy and owner arming.** Enable
+  `programs.ai-mirror.remote.unattended.enable` and bind a dedicated SSH key with
+  `restrict,command="…/ai-mirror-mcp-unattended"`. The key grants the ability to
+  request control after the owner runs `ai-mirror control arm` for that Hyprland
+  session. The forced-command restriction applies to that key. Owner
+  `ai-mirror control off` revokes immediately and disarms reconnects. For rollback,
+  stop control, remove the key binding and disable the option to block new grants.
+  [Unattended SSH setup](docs/usage.md#unattended-ssh-control)
 - **Owner, holder, generation and compositor instance gate every mutation.** The holder is
   the requesting MCP server's PID and birth time or the explicit CLI owner. Only admitted
   writes refresh the monotonic inactivity deadline. The watchdog enforces expiry without traffic.
@@ -91,7 +99,7 @@ AI_MIRROR_HELPER=$(nix build .#ai-mirror-input --print-out-paths)/bin/ai-mirror-
 ```
 
 From a shell without desktop session variables, `nix run .#compositor-check` tests
-consent and input release in a disposable QEMU guest. See
+ordinary and unattended SSH, consent and input release in a disposable QEMU guest. See
 [Isolated compositor check](docs/usage.md#isolated-compositor-check) for preflight,
 fixture hooks and failure diagnostics. `tests/smoke.py` targets your live desktop.
 
