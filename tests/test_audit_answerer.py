@@ -3,13 +3,14 @@
 Evidence, not proof: every field is reported by the answering process itself.
 Needs no desktop; Base arms the guard and isolates XDG_RUNTIME_DIR.
 """
+import os
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from ai_mirror import api, cli, control
+from ai_mirror import api, cli, control, host
 
 from test_invariants import Base
 
@@ -36,6 +37,34 @@ class Answerer(Base):
         self.answer('confirm', id=self.ask(), via='dialog-key', key=65, mods=0)
         got = self.last()
         self.assertEqual((got['via'], got['key'], got['mods']), ('dialog-key', 65, 0))
+
+    def test_policy_reservation_refuses_manual_answers_and_audits_its_own_grant(self):
+        control.register_server()
+        self.addCleanup(control.unregister_server)
+        instance = os.environ[host.SIG]
+        policy = control.root() / 'unattended'
+        policy.touch()
+        control.arm_unattended(instance, policy)
+
+        def attempt_answers(pending, granted):
+            request = pending['request']
+            self.assertEqual(request['authorization'], 'remote-policy')
+            for mode in ('confirm', 'deny'):
+                for via in ({}, {'via': 'dialog-click'}, {'via': 'dialog-key', 'key': 65, 'mods': 0}):
+                    with self.subTest(mode=mode, via=via):
+                        with self.assertRaisesRegex(control.MirrorError, 'remote_policy'):
+                            self.answer(mode, id=request['id'], **via)
+            with self.assertRaisesRegex(control.MirrorError, 'remote_policy'):
+                self.answer('deny')
+            self.assertEqual(control.read_state(), pending)
+            self.assertEqual(self.last()['event'], 'requested')
+
+        with patch.object(control, '_start_watchdog', side_effect=attempt_answers):
+            granted = control.set_owner('agent', 'agent', unattended=(policy, instance))
+        got = self.last()
+        self.assertEqual(granted['enabled_by'], 'remote-policy')
+        self.assertEqual((got['event'], got['via'], got['holder'], got['id_given']),
+                         ('confirmed', 'remote-policy', os.getpid(), False))
 
     def test_bad_via_is_refused(self):
         rid = self.ask()
