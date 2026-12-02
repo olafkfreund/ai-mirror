@@ -19,8 +19,8 @@ on_switch = None  # (old, new) callback; control sets it, host cannot import con
 PROBE_TIMEOUT = 2
 
 
-def _live_instances(timeout):
-    result = subprocess.run(['hyprctl', 'instances', '-j'], capture_output=True, text=True, timeout=timeout)
+def _live_instances(timeout, env=None):
+    result = subprocess.run(['hyprctl', 'instances', '-j'], capture_output=True, text=True, timeout=timeout, env=env)
     try:
         live = {i['instance']: i for i in json.loads(result.stdout)} if not result.returncode else {}
     except (ValueError, TypeError, KeyError):
@@ -47,17 +47,38 @@ def _select_instance(live, old, timeout):
                        f'set {SIG} to the one to drive')
 
 
-def resolve(timeout=5) -> tuple[str | None, str] | None:
-    """Point this process at the live Hyprland instance after a restart."""
-    live = _live_instances(timeout)
+def resolve(timeout=5, *, strict=False) -> tuple[str | None, str] | None:
+    """Resolve Hyprland, requiring a unique reachable display for unattended control."""
     old = os.environ.get(SIG)
-    new = _select_instance(live, old, timeout)
+    if strict:
+        runtime = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.geteuid()}').resolve()
+        env = {**os.environ, 'XDG_RUNTIME_DIR': str(runtime)}
+        live = _live_instances(timeout, env=env)
+        if len(live) != 1:
+            raise RuntimeError('Hyprland: unattended control needs exactly one live instance')
+        new = next(iter(live))
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', new):
+            raise RuntimeError('Hyprland: invalid instance signature')
+        reported = live[new].get('wl_socket')
+        if not isinstance(reported, str) or not reported:
+            raise RuntimeError('Hyprland: instance did not report a Wayland socket')
+        path = (runtime / reported).resolve()
+        if not path.is_relative_to(runtime) or not path.is_socket():
+            raise RuntimeError('Hyprland: Wayland socket is unavailable inside the selected runtime')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(timeout)
+            client.connect(str(path))
+        ctl('activewindow', '-j', timeout=timeout, env={**env, SIG: new})
+        os.environ['XDG_RUNTIME_DIR'] = str(runtime)
+        os.environ['WAYLAND_DISPLAY'] = str(path.relative_to(runtime))
+    else:
+        live = _live_instances(timeout)
+        new = _select_instance(live, old, timeout)
+        if new != old and (sock := live[new].get('wl_socket')):
+            os.environ['WAYLAND_DISPLAY'] = sock
     if new == old:
         return None
     os.environ[SIG] = new
-    sock = live[new].get('wl_socket')
-    if sock and os.environ.get('WAYLAND_DISPLAY') != sock:
-        os.environ['WAYLAND_DISPLAY'] = sock
     if on_switch:
         on_switch(old, new)
     return old, new

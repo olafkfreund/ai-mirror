@@ -62,6 +62,14 @@ class OneDialog(unittest.TestCase):
                 self.assertEqual(qml.count('AgentOverlay {'), 1)
                 self.assertNotIn('AgentConfirmDialog', qml)
 
+    def test_policy_reservations_are_not_presented_for_manual_confirmation(self):
+        overlay = (PLUGIN / 'AgentOverlay.qml').read_text()
+        widget = (PLUGIN / 'Widget.qml').read_text()
+        self.assertIn('controlState.request.authorization !== "remote-policy"', overlay)
+        self.assertIn('request: root.pending ? root.controlState.request', overlay)
+        self.assertIn('state.request.authorization !== "remote-policy"', widget)
+        self.assertIn(': root.pending\n        ? "An agent is asking', widget)
+
     def test_manifest_declares_overlay(self):
         m = json.loads((PLUGIN / 'manifest.json').read_text())
         self.assertIn('overlay', m['kinds'])

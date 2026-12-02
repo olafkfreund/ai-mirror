@@ -189,6 +189,24 @@
         '';
       };
 
+      unattendedPolicy = "ai-mirror/unattended-enabled";
+      unattendedLauncher = pkgs: { ai-mirror, configHome, runtimeDir ? null }:
+        pkgs.writeShellApplication {
+          name = "ai-mirror-mcp-unattended";
+          inheritPath = false;
+          text = ''
+            export PATH=/run/current-system/sw/bin:/run/wrappers/bin
+            unset DISPLAY HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY WAYLAND_SOCKET
+            unset DBUS_SYSTEM_BUS_ADDRESS DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE AT_SPI_BUS_ADDRESS
+            export XDG_RUNTIME_DIR=${
+              if runtimeDir == null then ''"/run/user/$EUID"'' else lib.escapeShellArg runtimeDir
+            }
+            export XDG_CONFIG_HOME=${lib.escapeShellArg configHome}
+            export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+            exec ${ai-mirror}/bin/ai-mirror _mcp-unattended "$XDG_CONFIG_HOME/${unattendedPolicy}"
+          '';
+        };
+
       compositor-test = import ./tests/compositor/guest.nix { inherit pkgs ai-mirror plugin; };
       compositor-check = pkgs.writeShellApplication {
         name = "compositor-check";
@@ -298,6 +316,7 @@
               description = "Hyprland key combo that revokes agent control and releases held keys.";
             };
             browser.enable = lib.mkEnableOption "the ai-mirror reader for a dedicated Chromium profile";
+            remote.unattended.enable = lib.mkEnableOption "the dedicated ai-mirror MCP launcher for owner-armed unattended control";
             audio.enable = lib.mkEnableOption "consent-gated MCP desktop playback capture";
             a11y.enable = lib.mkOption {
               type = lib.types.bool;
@@ -325,6 +344,13 @@
             (lib.mkIf cfg.browser.enable {
               home.packages = [ (browserLauncher targetPkgs ai-mirror) ];
               xdg.configFile."ai-mirror/browser-enabled".text = "1\n";
+            })
+            (lib.mkIf cfg.remote.unattended.enable {
+              home.packages = [ (unattendedLauncher targetPkgs {
+                inherit ai-mirror;
+                inherit (config.xdg) configHome;
+              }) ];
+              xdg.configFile.${unattendedPolicy}.text = "1\n";
             })
             (lib.mkIf cfg.a11y.enable {
               home.sessionVariables = {

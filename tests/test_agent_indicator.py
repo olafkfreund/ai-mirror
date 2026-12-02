@@ -14,6 +14,12 @@ QML = (ROOT / 'plugin' / 'AgentOverlay.qml').read_text()
 
 
 class AgentIndicator(unittest.TestCase):
+    def test_active_indicators_follow_owner_for_every_authorization_source(self):
+        self.assertIn('readonly property bool agent: controlState !== null && controlState.owner === "agent"\n', QML)
+        widget = (ROOT / 'plugin' / 'Widget.qml').read_text()
+        self.assertIn('readonly property bool on: state !== null && state.owner === "agent"\n', widget)
+        self.assertIn('active: root.on', widget)
+
     def test_cursor_helper_receives_only_the_owner_mode(self):
         self.assertIn('["@ai-mirror-cursor@", runningMode]', QML)
         self.assertIn('next && next.owner === "agent" ? "agent" : "desktop"', QML)

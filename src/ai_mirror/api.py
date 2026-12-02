@@ -17,6 +17,7 @@ from .input import encode, needs_window
 MUTATING = {'input', 'window', 'launch', 'a11y_act'}
 # Ungated reads. An agent doing any of these lights the watching mark in the bar.
 OBSERVING = {'screenshot', 'windows', 'clipboard', 'a11y_tree', 'a11y_find', 'ocr', 'wait', 'index', 'events', 'shell_state'}
+UNATTENDED_POLICY = 'ai-mirror/unattended-enabled'
 
 
 def _rdp_client(cls) -> bool:
@@ -441,7 +442,8 @@ def _generation(args) -> int:
     return generation
 
 
-def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, can_observe=None) -> dict:
+def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, can_observe=None,
+        unattended: tuple[Path, str] | None = None) -> dict:
     args = args or {}
     if cancel:
         cancel.check()
@@ -478,6 +480,14 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         return {**result, **({'since': since} if since else {})}
     if op == 'control':
         mode = args.get('mode')
+        if mode == 'arm':
+            if by != 'human':
+                raise MirrorError('not_owner', 'only the desktop owner can arm unattended control')
+            policy = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / UNATTENDED_POLICY
+            if not control.unattended_enabled(policy):
+                raise MirrorError('remote_policy', 'unattended control is disabled')
+            host.resolve(strict=True)
+            return control.arm_unattended(os.environ[host.SIG], policy)
         if mode in ('confirm', 'deny'):
             # Only the human answers, and the agent reaches this dispatcher with by='agent'.
             if by == 'agent':
@@ -496,7 +506,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
             request = args.get('id') or control.read_state().get('request', {}).get('id')
             answer = control.confirm_request if mode == 'confirm' else control.deny_request
             return answer(request, via=via or 'cli', key=key, mods=mods, id_given=given)
-        return control.set_owner(mode, by)
+        return control.set_owner(mode, by, unattended=unattended)
     if op == 'screenshot':
         dest = Path(args.get('out') or control.root() / 'shot.png').absolute()
         return control.screenshot(dest, args.get('output'), args.get('region'), args.get('max_size'),

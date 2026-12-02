@@ -20,6 +20,7 @@ BarWidget {
   property var state: null
   readonly property bool on: state !== null && state.owner === "agent"
   readonly property bool pending: state !== null && state.owner === "pending"
+                                  && state.request != null && state.request.authorization !== "remote-policy"
   // Looking is not driving, so it is steady rather than the red pulse -- but it
   // is the theme's accent at full strength, not the dimmed foreground, so it can
   // be seen without hovering. Stale ten seconds after the last look.
