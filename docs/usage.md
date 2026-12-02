@@ -70,11 +70,12 @@ Configure the MCP client to use SSH stdio with that identity, for example
 `ssh -T -o IdentitiesOnly=yes -i ~/.ssh/ai-mirror-remote user@desk`. The fixed
 launcher ignores commands and arguments supplied by the SSH client. It uses
 the desktop user's runtime and configured XDG config directory and requires
-one live Hyprland instance. Keep the dedicated private key with the authorized
-client. Anyone who can use that key can request control whenever the session
-is armed. The forced-command restriction applies to that key. A general shell
-under the same desktop user can already answer requests, invoke the launcher
-and manage the session.
+one live Hyprland instance. Put the matching `hyprctl` on the host system
+profile's PATH. The launcher uses that system PATH for tools such as `qs`.
+Keep the dedicated private key with the authorized client. Anyone who can
+use that key can request control whenever the session is armed. The forced
+command applies to that key. A general shell under the same desktop user can
+already answer requests, invoke the launcher and manage the session.
 
 Run `ai-mirror control arm` from the desktop user's trusted shell for each
 Hyprland session you want to arm. From a trusted SSH shell, set

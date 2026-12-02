@@ -55,4 +55,6 @@ Use owner `ai-mirror control off` to revoke a live grant and disarm the session.
 
 ## Deviations
 
-None yet.
+Shared finalization limits accessibility rollback to the provisional grant
+generation for both approval paths. This keeps a failed reservation from
+restoring another generation's accessibility settings.

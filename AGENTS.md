@@ -25,9 +25,9 @@ owner-armed Hyprland session. See [Unattended SSH setup](docs/usage.md#unattende
 |---|---|
 | `bin/ai-mirror` | Checkout launcher → `ai_mirror.cli.main` (the flake wraps `python -m ai_mirror`) |
 | `src/ai_mirror/cli.py` | argparse → `api.run`, prints JSON; stops the helper on exit |
-| `src/ai_mirror/mcp.py` | Hand-rolled stdio JSON-RPC server: tool schemas + validation, frames (`observe`, `from_frame`), SIGUSR1 → `HELPER.abort()`, revokes agent grants on exit |
+| `src/ai_mirror/mcp.py` | Hand-rolled stdio JSON-RPC server: tool schemas + validation, frames (`observe`, `from_frame`), SIGUSR1 → `HELPER.abort()`, revokes agent grants on exit, dedicated unattended SSH entry point |
 | `src/ai_mirror/api.py` | Single dispatcher for CLI/MCP/bar; ownership gate for mutating ops; clipboard, launch |
-| `src/ai_mirror/control.py` | State file, `set_owner` (asks), `confirm_request`/`deny_request` (answer), `audit`, `watch`, `require_agent`, server identity, grant watchdog and scoped helper signaling, `Helper` (ai-mirror-input process), `run_batch`, `screenshot` (grim) |
+| `src/ai_mirror/control.py` | State file, `set_owner` (asks), `confirm_request`/`deny_request` (answer), owner arming, `audit`, `watch`, `require_agent`, server identity, grant watchdog and scoped helper signaling, `Helper` (ai-mirror-input process), `run_batch`, `screenshot` (grim) |
 | `src/ai_mirror/host.py` | `hyprctl`: monitors, `layout_box`, windows, `window_dispatch` (validated Lua) |
 | `src/ai_mirror/input.py` | Actions → helper lines `M x y` / `B code 0\|1` / `S dx dy` / `K code 0\|1` / `P code…` (a tap in one flush, #89) / `T utf8`; evdev key table |
 | `src/ai_mirror/wait.py` | Polls Hyprland state until one named prerequisite holds or a deadline passes. No events: a prerequisite that already holds never transitions |
