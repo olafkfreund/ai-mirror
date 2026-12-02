@@ -2,9 +2,20 @@
   pkgs,
   ai-mirror,
   plugin,
+  unattendedLauncher,
 }:
 
 let
+  runtimeDir = "/run/ai-mirror-fixture";
+  configHome = "${runtimeDir}/config";
+  sshDir = "/run/ai-mirror-fixture-ssh";
+  launcher = unattendedLauncher pkgs { inherit ai-mirror configHome runtimeDir; };
+  ordinary = pkgs.writeShellScript "ai-mirror-fixture-mcp" ''
+    export XDG_RUNTIME_DIR=${runtimeDir} XDG_CONFIG_HOME=${configHome}
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    export PATH=/run/current-system/sw/bin
+    exec ${ai-mirror}/bin/ai-mirror mcp
+  '';
   fixtureQml = pkgs.runCommand "ai-mirror-fixture-qml" { } ''
     cp -r ${./qml} "$out"
     chmod u+w "$out"
@@ -13,7 +24,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "ai-mirror-compositor";
-  globalTimeout = 220;
+  globalTimeout = 300;
   qemu.forceAccel = true;
 
   nodes.fixture = { lib, ... }: {
@@ -35,6 +46,8 @@ pkgs.testers.runNixOSTest {
 
     users.users.fixture = {
       isNormalUser = true;
+      # Linux sshd with UsePAM=no rejects a leading ! even for public-key login.
+      hashedPassword = "*";
       extraGroups = [
         "seat"
         "video"
@@ -44,8 +57,53 @@ pkgs.testers.runNixOSTest {
     services.seatd.enable = true;
     systemd.services.seatd.environment.SEATD_VTBOUND = "0";
 
+    services.openssh = {
+      enable = true;
+      openFirewall = false;
+      listenAddresses = [
+        {
+          addr = "127.0.0.1";
+          port = 22;
+        }
+      ];
+      hostKeys = [
+        {
+          path = "${sshDir}/host";
+          type = "ed25519";
+        }
+      ];
+      generateHostKeys = false;
+      authorizedKeysFiles = lib.mkForce [ "${sshDir}/authorized_keys" ];
+      allowSFTP = false;
+      settings = {
+        AllowUsers = [ "fixture" ];
+        UsePAM = false;
+        AuthenticationMethods = "publickey";
+        PasswordAuthentication = false;
+        KbdInteractiveAuthentication = false;
+        PermitEmptyPasswords = false;
+        PrintMotd = false;
+      };
+    };
+    systemd.services.sshd = {
+      serviceConfig.RuntimeDirectory = "ai-mirror-fixture-ssh";
+      preStart = ''
+        cd ${sshDir}
+        for key in host unattended ordinary; do
+          ${pkgs.openssh}/bin/ssh-keygen -q -t ed25519 -N "" -f "$key"
+        done
+        printf '127.0.0.1 %s\n' "$(cat host.pub)" > known_hosts
+        printf 'restrict,command="%s" %s\n' \
+          ${launcher}/bin/ai-mirror-mcp-unattended "$(cat unattended.pub)" \
+          ${ordinary} "$(cat ordinary.pub)" > authorized_keys
+        chmod 0644 known_hosts authorized_keys
+        chown fixture unattended ordinary
+      '';
+    };
+
     environment.systemPackages = [
       ai-mirror
+      pkgs.openssh
       pkgs.grim
       pkgs.jq
       pkgs.hyprland
@@ -63,15 +121,15 @@ pkgs.testers.runNixOSTest {
       ];
       requires = [ "seatd.service" ];
       environment = {
-        HOME = "/run/ai-mirror-fixture/home";
+        HOME = "${runtimeDir}/home";
         XCURSOR_PATH = "${pkgs.adwaita-icon-theme}/share/icons";
         XCURSOR_THEME = "Adwaita";
-        DBUS_SESSION_BUS_ADDRESS = "unix:path=/run/ai-mirror-fixture/session-bus";
+        DBUS_SESSION_BUS_ADDRESS = "unix:path=${runtimeDir}/bus";
         AQ_DRM_DEVICES = "/dev/dri/card0";
-        XDG_RUNTIME_DIR = "/run/ai-mirror-fixture";
-        XDG_CONFIG_HOME = "/run/ai-mirror-fixture/config";
-        XDG_DATA_HOME = "/run/ai-mirror-fixture/data";
-        XDG_CACHE_HOME = "/run/ai-mirror-fixture/cache";
+        XDG_RUNTIME_DIR = runtimeDir;
+        XDG_CONFIG_HOME = configHome;
+        XDG_DATA_HOME = "${runtimeDir}/data";
+        XDG_CACHE_HOME = "${runtimeDir}/cache";
         XDG_SEAT = "seat0";
         LIBSEAT_BACKEND = "seatd";
         LIBGL_ALWAYS_SOFTWARE = "1";
@@ -85,7 +143,7 @@ pkgs.testers.runNixOSTest {
         ProtectSystem = "strict";
         ProtectHome = true;
         NoNewPrivileges = true;
-        WorkingDirectory = "/run/ai-mirror-fixture";
+        WorkingDirectory = runtimeDir;
       };
       path = [
         pkgs.coreutils
@@ -95,6 +153,8 @@ pkgs.testers.runNixOSTest {
       ];
       script = ''
         mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+        mkdir -p "$XDG_CONFIG_HOME/ai-mirror"
+        touch "$XDG_CONFIG_HOME/ai-mirror/unattended-enabled"
         layout=/etc/ai-mirror-fixture/layout.lua
         if [[ -f /run/fixture-layout.lua ]]; then layout=/run/fixture-layout.lua; fi
         Hyprland --verify-config --config "$layout"

@@ -17,6 +17,160 @@ from ai_mirror.control import MirrorError
 from test_invariants import Base, FakeHelper, grant
 
 
+class Unattended(Base):
+    def setUp(self):
+        super().setUp()
+        self.policy = control.root() / 'unattended'
+        self.policy.touch()
+        self.instance = os.environ[host.SIG]
+        control.register_server()
+        self.addCleanup(control.unregister_server)
+        # Revoking this test server must not send SIGUSR1 to the test runner.
+        signals = patch.object(control, 'signal_helpers')
+        self.signals = signals.start()
+        self.addCleanup(signals.stop)
+
+    def arm(self, instance=None):
+        return control.arm_unattended(instance or self.instance, self.policy)
+
+    def request(self, instance=None):
+        return control.set_owner('agent', 'agent', unattended=(self.policy, instance or self.instance))
+
+    def assert_policy_refusal(self, call):
+        with self.assertRaises(MirrorError) as caught:
+            call()
+        self.assertEqual(caught.exception.code, 'remote_policy')
+
+    def test_missing_unreadable_or_disarmed_state_leaves_no_pending_request(self):
+        path = control.root() / 'state.json'
+        self.assert_policy_refusal(self.request)
+        self.assertFalse(path.exists())
+
+        armed = self.arm()
+        with patch.object(Path, 'read_text', side_effect=PermissionError):
+            self.assert_policy_refusal(self.request)
+        self.assertEqual(control._load(), armed)
+
+        off = control.set_owner('off', 'human')
+        self.assertEqual(off['generation'], armed['generation'] + 1)
+        self.assertNotIn('armed_instance', off)
+        self.assert_policy_refusal(self.request)
+        self.assertEqual(control._load(), off)
+
+    def test_disabled_policy_prevents_arming_and_reservation(self):
+        armed = self.arm()
+        self.policy.unlink()
+        self.assert_policy_refusal(self.arm)
+        self.assert_policy_refusal(self.request)
+        self.assertEqual(control._load(), armed)
+
+    def test_removing_policy_during_watchdog_start_aborts_the_grant(self):
+        self.arm()
+        with patch.object(control, '_start_watchdog', side_effect=lambda *_: self.policy.unlink()):
+            self.assert_policy_refusal(self.request)
+        self.assertEqual(control.read_state()['owner'], 'off')
+        self.assertEqual(self.bus, {'ScreenReaderEnabled': False, 'IsEnabled': False})
+
+    def test_unregistered_server_cannot_reserve(self):
+        armed = self.arm()
+        with patch.object(control, 'SERVER', None):
+            self.assert_policy_refusal(self.request)
+        self.assertEqual(control._load(), armed)
+
+    def test_unregistered_holder_cannot_publish_after_watchdog_start(self):
+        self.arm()
+        with patch.object(control, '_start_watchdog', side_effect=lambda *_: control.unregister_server()):
+            self.assert_policy_refusal(self.request)
+        self.assertEqual(control.read_state()['owner'], 'off')
+
+    def test_dead_bound_instance_cannot_reserve(self):
+        armed = self.arm()
+        with patch.object(control, '_instance_running', return_value=False):
+            self.assert_policy_refusal(self.request)
+        self.assertEqual(control._load(), armed)
+
+    def test_reservation_and_grant_exclude_other_holders_and_stale_generations(self):
+        armed = self.arm()
+        other = {'pid': os.getppid(), 'start': control.proc_start(os.getppid())}
+
+        def watchdog(pending, grant):
+            self.assertEqual(pending, control._load())
+            self.assertEqual(pending['request']['server'], control.SERVER)
+            self.assertEqual(pending['instance'], self.instance)
+            self.assertEqual(pending['armed_instance'], self.instance)
+            with patch.object(control, 'SERVER', other):
+                with self.assertRaisesRegex(MirrorError, 'not_owner'):
+                    self.request()
+
+        with patch.object(control, '_start_watchdog', side_effect=watchdog):
+            granted = self.request()
+        self.assertEqual(granted['generation'], armed['generation'] + 2)
+        self.assertEqual(granted['held_by'], control.SERVER)
+        self.assertEqual(granted['enabled_by'], 'remote-policy')
+        self.assertEqual(granted['armed_instance'], self.instance)
+        with self.assertRaisesRegex(MirrorError, 'stale_generation'):
+            control.require_agent(granted['generation'] - 1)
+        with patch.object(control, 'SERVER', other):
+            with self.assertRaisesRegex(MirrorError, 'not_owner'):
+                self.request()
+            with self.assertRaisesRegex(MirrorError, 'not_owner'):
+                control.require_agent(granted['generation'])
+        self.assertEqual(control.require_agent(granted['generation']), granted)
+
+    def test_stop_during_finalization_invalidates_old_reservation_after_rearm(self):
+        self.arm()
+
+        def stopped(pending):
+            published = control._load()
+            self.assertEqual(published['owner'], 'off')
+            self.assertNotIn('armed_instance', published)
+            self.assertEqual(published['generation'], pending['generation'] + 1)
+
+        def watchdog(pending, grant):
+            self.signals.side_effect = stopped
+            control.set_owner('off', 'human')
+            self.signals.assert_called_once_with(pending)
+            self.assert_policy_refusal(self.request)
+            self.arm()
+
+        with patch.object(control, '_start_watchdog', side_effect=watchdog):
+            with self.assertRaisesRegex(MirrorError, 'bad_request'):
+                self.request()
+        state = control.read_state()
+        self.assertEqual((state['owner'], state['armed_instance']), ('off', self.instance))
+        self.assertEqual(self.request()['generation'], state['generation'] + 2)
+        self.assertNotIn('armed_instance', control.set_owner('off', 'human'))
+
+    def test_agent_release_disconnect_and_idle_expiry_preserve_arming(self):
+        self.arm()
+        control.confirm_request(control.set_owner('agent', 'agent')['request']['id'])
+        self.assertEqual(control.set_owner('off', 'agent')['armed_instance'], self.instance)
+        self.request()
+        self.assertTrue(control.release_if_held(control.SERVER))
+        self.assertEqual(control.read_state()['armed_instance'], self.instance)
+
+        granted = self.request()
+        with patch.object(control, 'monotonic', return_value=granted['idle_deadline']):
+            off = control.read_state()
+        self.assertEqual((off['owner'], off['armed_instance']), ('off', self.instance))
+        self.assertIn('unused', off['why'])
+        self.assertEqual(self.request()['owner'], 'agent')
+
+    def test_replacing_the_compositor_requires_rearm_and_a_new_bound_server(self):
+        self.arm()
+        self.request()
+        with patch.dict(os.environ, {host.SIG: 'replacement'}), \
+                patch.object(control, '_instance_running', side_effect=lambda instance: instance == 'replacement'):
+            self.assert_policy_refusal(self.request)
+            off = control.read_state()
+            self.assertEqual(off['owner'], 'off')
+            self.assertNotIn('armed_instance', off)
+            self.assert_policy_refusal(lambda: self.request('replacement'))
+            self.arm('replacement')
+            self.assert_policy_refusal(self.request)
+            self.assertEqual(self.request('replacement')['instance'], 'replacement')
+
+
 class Registration(Base):
     """register_server publishes an identity; unregister_server takes it back."""
 

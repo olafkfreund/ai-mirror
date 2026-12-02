@@ -38,6 +38,7 @@ def _switched(old, new):
 host.on_switch = _switched
 
 REPO_HELPER = Path(__file__).resolve().parents[2] / 'build/ai-mirror-input'
+REMOTE_POLICY = 'remote-policy'
 
 
 class MirrorError(Exception):
@@ -355,7 +356,7 @@ def _holder_running(holder) -> bool:
 
 def _key(state: dict) -> tuple:
     return (state.get('owner'), state.get('generation'), state.get('instance'), _holder(state),
-            (state.get('request') or {}).get('id'))
+            state.get('request'))
 
 
 def _ended(state: dict) -> tuple[str, str] | None:
@@ -378,13 +379,23 @@ def _ended(state: dict) -> tuple[str, str] | None:
     return None
 
 
-def _revoke_locked(state: dict, expected: dict | None = None, why: str | None = None) -> dict:
+def _carry_arming(state: dict, replacement: dict) -> None:
+    armed = state.get('armed_instance')
+    instance = replacement.get('instance')
+    if isinstance(armed, str) and armed and (instance == armed or instance is None and _instance_running(armed)):
+        replacement['armed_instance'] = armed
+
+
+def _revoke_locked(state: dict, expected: dict | None = None, why: str | None = None, *,
+                   disarm: bool = False) -> dict:
     if expected is not None and _key(state) != _key(expected):
         return state
     off = {'owner': 'off', 'generation': int(state.get('generation', 0)) + 1,
            'since': stamp(), 'enabled_by': None}
     if why:
         off['why'] = why
+    if not disarm:
+        _carry_arming(state, off)
     _write(off)
     signal_helpers(state)
     return off
@@ -444,21 +455,54 @@ def release_if_held(server: dict | None, generation: int | None = None) -> bool:
     return True
 
 
-def set_owner(mode: str, by: str) -> dict:
-    """mode=agent asks the human; only confirm_request grants control."""
+def unattended_enabled(policy_path: Path) -> bool:
+    try:
+        return policy_path.is_file()
+    except OSError:
+        return False
+
+
+def arm_unattended(instance: str, policy_path: Path) -> dict:
+    """Arm a resolved instance from the trusted owner entry point."""
+    with locked('control'):
+        if not unattended_enabled(policy_path) or not instance or not _instance_running(instance):
+            raise MirrorError('remote_policy', 'unattended control needs an enabled policy and a live Hyprland instance')
+        return _write({**_load(), 'armed_instance': instance})
+
+
+def _check_unattended(state: dict, unattended: tuple[Path, str]) -> None:
+    policy_path, instance = unattended
+    if not unattended_enabled(policy_path):
+        raise MirrorError('remote_policy', 'unattended control is disabled')
+    if not _holder_running(SERVER):
+        raise MirrorError('remote_policy', 'unattended control requires a registered MCP server')
+    if (not instance or state.get('armed_instance') != instance or instance != os.environ.get(host.SIG)
+            or not _instance_running(instance)):
+        raise MirrorError('remote_policy', 'unattended control is not armed for this live Hyprland instance')
+
+
+def set_owner(mode: str, by: str, *, unattended: tuple[Path, str] | None = None) -> dict:
+    """Request control, optionally using the dedicated server's policy path and launch signature."""
     if mode not in ('agent', 'off') or by not in ('agent', 'human'):
         raise ValueError('mode must be agent or off')
+    if mode == 'off':
+        unattended = None
+    if unattended is not None and by != 'agent':
+        raise MirrorError('remote_policy', 'unattended control requires an agent request')
     cleanup = None
     with locked('control'):
         old = _load()
         if mode == 'off' and by == 'human':
-            state = _revoke_locked(old)
+            state = _revoke_locked(old, disarm=True)
             cleanup = (old, 'off')
         else:
+            if unattended is not None:
+                _check_unattended(old, unattended)
             state, cleanup = _effective_locked(old)
             active = state.get('owner') in ('agent', 'pending')
             if mode == 'agent':
-                if state.get('owner') == 'pending' and _holder(state) == SERVER:
+                if (unattended is None and state.get('owner') == 'pending' and _holder(state) == SERVER
+                        and 'authorization' not in state['request']):
                     return state
                 if active:
                     raise MirrorError('not_owner', 'control is already held or a human answer is pending')
@@ -467,8 +511,12 @@ def set_owner(mode: str, by: str) -> dict:
                 pending = {'owner': 'pending', 'generation': int(state.get('generation', 0)) + 1,
                            'since': stamp(), 'enabled_by': None, 'request': request}
                 instance = os.environ.get(host.SIG)
-                if instance and _instance_running(instance):
+                if unattended is not None:
+                    request['authorization'] = REMOTE_POLICY
+                    pending['instance'] = unattended[1]
+                elif instance and _instance_running(instance):
                     pending['instance'] = instance
+                _carry_arming(state, pending)
                 state = _write(pending)
             elif active:
                 holder = _holder(state)
@@ -481,6 +529,8 @@ def set_owner(mode: str, by: str) -> dict:
         _finish_revocation(prior, event, by=by, was=prior.get('owner'))
     if mode == 'agent':
         _audit_transition('requested', request=request['id'], by=by, holder=_holder_pid(SERVER))
+    if unattended is not None:
+        return _finalize(state, _answer_fields(request, REMOTE_POLICY, id_given=False), unattended)
     return state
 
 
@@ -527,6 +577,12 @@ def _chain(pid: int | None = None, depth: int = 3) -> str | None:
     return ' < '.join(names) or None
 
 
+def _answer_fields(request: dict, via: str, key: int | None = None,
+                   mods: int | None = None, id_given: bool = True) -> dict:
+    return {'by': request.get('by'), 'via': via, 'key': key, 'mods': mods,
+            'pid': os.getpid(), 'chain': _chain(), 'id_given': id_given}
+
+
 def _answer(request_id: str, granted: bool, *, via: str = 'cli', key: int | None = None,
             mods: int | None = None, id_given: bool = True) -> dict:
     pending = read_state()
@@ -534,8 +590,9 @@ def _answer(request_id: str, granted: bool, *, via: str = 'cli', key: int | None
     error = MirrorError('bad_request', 'no request with that id is waiting; ask again')
     if pending.get('owner') != 'pending' or not request_id or request_id != request.get('id'):
         raise error
-    fields = {'by': request.get('by'), 'via': via, 'key': key, 'mods': mods,
-              'pid': os.getpid(), 'chain': _chain(), 'id_given': id_given}
+    if 'authorization' in request:
+        raise MirrorError('remote_policy', 'this request is reserved for unattended control')
+    fields = _answer_fields(request, via, key, mods, id_given)
     if not granted:
         with locked('control'):
             state = _load()
@@ -545,41 +602,57 @@ def _answer(request_id: str, granted: bool, *, via: str = 'cli', key: int | None
             off = _revoke_locked(state, expected=pending)
         _finish_revocation(pending, 'denied', **fields)
         return off
+    return _finalize(pending, fields)
 
+
+def _finalize(pending: dict, fields: dict, unattended: tuple[Path, str] | None = None) -> dict:
+    request = pending['request']
     baseline = _baseline_layers()
-    instance = os.environ.get(host.SIG)
-    if (not instance or not _instance_running(instance)
-            or pending.get('instance') not in (None, instance)):
+    instance = unattended[1] if unattended is not None else os.environ.get(host.SIG)
+    if unattended is None and (not instance or not _instance_running(instance)
+                               or pending.get('instance') not in (None, instance)):
         raise MirrorError('bad_request', 'cannot tell which Hyprland this grant is for; is it running?')
+
+    def check_pending(state):
+        if _key(state) != _key(pending):
+            raise MirrorError('bad_request', 'no request with that id is waiting; ask again')
+        if unattended is not None:
+            if (request.get('authorization') != REMOTE_POLICY or _holder(state) != SERVER
+                    or state.get('instance') != instance):
+                raise MirrorError('remote_policy', 'unattended control reservation does not match this server and instance')
+            _check_unattended(state, unattended)
+        elif instance != os.environ.get(host.SIG) or not _instance_running(instance):
+            raise MirrorError('bad_request', 'cannot tell which Hyprland this grant is for; is it running?')
+        if _ended(state):
+            raise MirrorError('bad_request', 'no request with that id is waiting; ask again')
+
     generation = int(pending.get('generation', 0)) + 1
     grant = {'owner': 'agent', 'generation': generation, 'since': stamp(), 'instance': instance,
-             'enabled_by': 'human-confirmed', 'request_by': request.get('by'),
+             'enabled_by': REMOTE_POLICY if unattended is not None else 'human-confirmed',
+             'request_by': request.get('by'),
              'held_by': request.get('server')}
     if baseline is not None:
         grant['baseline_layers'] = baseline
     with locked('a11y'):
-        with locked('control'):
-            state = _load()
-            if _key(state) != _key(pending) or _ended(state):
-                raise error
-        _cleanup_a11y()
         try:
+            with locked('control'):
+                check_pending(_load())
+            _cleanup_a11y()
             _a11y_setup(generation)
             _start_watchdog(pending, grant)
             with locked('control'):
                 state = _load()
-                if (_key(state) != _key(pending) or _ended(state)
-                        or instance != os.environ.get(host.SIG) or not _instance_running(instance)):
-                    raise error
+                check_pending(state)
                 grant['idle_deadline'] = monotonic() + IDLE_LIMIT
+                _carry_arming(state, grant)
                 _write(grant)
         except (MirrorError, OSError):
             with locked('control'):
                 state = _load()
                 _revoke_locked(state, expected=pending, why='confirmation failed; ask again')
-            _cleanup_a11y()
+            _cleanup_a11y(generation)
             raise
-    _audit_transition('confirmed', request=request_id, holder=_holder_pid(_holder(grant)), **fields)
+    _audit_transition('confirmed', request=request['id'], holder=_holder_pid(_holder(grant)), **fields)
     return grant
 
 
@@ -632,8 +705,9 @@ SERVER: dict | None = None  # this process's identity while it serves, for #40
 def register_server() -> None:
     global SERVER
     pid = os.getpid()
-    SERVER = {'pid': pid, 'start': proc_start(pid)}
-    atomic_write_json(servers_dir() / f'{pid}.json', dict(SERVER))
+    server = {'pid': pid, 'start': proc_start(pid)}
+    atomic_write_json(servers_dir() / f'{pid}.json', server)
+    SERVER = server
 
 
 def unregister_server() -> None:

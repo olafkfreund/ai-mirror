@@ -1,8 +1,11 @@
 """StdIO wire tests using the published MCP 2026-07-28 revision and 2025-era handshakes."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
 import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -11,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from ai_mirror import control, mcp
+from ai_mirror import api, cli, control, host, mcp
 
 SERVER = Path(__file__).with_name('mcp_stdio_server.py')
 MODERN = {'io.modelcontextprotocol/protocolVersion': '2026-07-28',
@@ -141,6 +144,25 @@ class StdioTests(unittest.TestCase):
     def test_modern_can_send_a_tool_request_without_discover(self):
         result = self.request('tools/list', {'_meta': MODERN})['result']
         self.assertEqual(result['resultType'], 'complete')
+        self.close()
+
+    def test_ordinary_discovery_and_calls_keep_control_manual(self):
+        meta = {'_meta': MODERN}
+        instructions = self.request('server/discover', meta)['result']['instructions']
+        self.assertIn('ask the person at the keyboard', instructions)
+        tools = self.request('tools/list', meta)['result']['tools']
+        spec = next(tool for tool in tools if tool['name'] == 'control')
+        self.assertIn('dialog', spec['description'])
+        self.assertEqual(spec['inputSchema'], {
+            'type': 'object', 'properties': {'mode': {'type': 'string', 'enum': ['agent', 'off']}},
+            'required': ['mode'], 'additionalProperties': False})
+        for args in ({'mode': 'arm'}, {'mode': 'agent', 'authorization': 'remote-policy'},
+                     {'mode': 'agent', 'unattended': True}, {'mode': 'agent', 'policy_path': '/tmp/policy'}):
+            with self.subTest(args=args):
+                result = self.request('tools/call', {**meta, 'name': 'control', 'arguments': args})['result']
+                self.assertTrue(result['isError'])
+                self.assertEqual(json.loads(result['content'][0]['text'])['code'], 'ValueError')
+        self.assertFalse((self.runtime / 'ai-mirror' / 'state.json').exists())
         self.close()
 
     def test_discovery_leaves_legacy_fallback_open(self):
@@ -273,6 +295,85 @@ class StdioTests(unittest.TestCase):
         self.assertIn('abort', self.effects())
         self.assertEqual(self.state()['owner'], 'off')
         self.close()
+
+
+class UnattendedEntrypoints(unittest.TestCase):
+    def setUp(self):
+        self.runtime = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        config = self.runtime / 'desktop-config'
+        self.enterContext(patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(self.runtime),
+                                                'XDG_CONFIG_HOME': str(config)}, clear=True))
+        self.policy = config / api.UNATTENDED_POLICY
+        self.policy.parent.mkdir(parents=True)
+        self.policy.touch()
+
+    def test_only_human_dispatch_can_arm_from_an_independent_shell(self):
+        wayland = self.runtime / 'wayland-1'
+        live = {'fixture': {'wl_socket': str(wayland)}}
+        with (socket.socket(socket.AF_UNIX) as display,
+              patch.object(host, '_live_instances', return_value=live) as instances,
+              patch.object(host, 'ctl') as ctl,
+              patch.object(control, '_instance_running', return_value=True),
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            display.bind(str(wayland))
+            display.listen()
+            for caller in ('agent', 'observer'):
+                with self.assertRaisesRegex(control.MirrorError, 'not_owner'):
+                    api.run('control', {'mode': 'arm'}, by=caller)
+            instances.assert_not_called()
+            self.assertEqual(cli.main(['control', 'arm']), 0)
+            self.assertEqual(json.loads(out.getvalue())['armed_instance'], 'fixture')
+            self.assertEqual(os.environ[host.SIG], 'fixture')
+            self.assertEqual(os.environ['WAYLAND_DISPLAY'], 'wayland-1')
+            self.assertEqual(ctl.call_args.kwargs['env'][host.SIG], 'fixture')
+
+    def test_dedicated_startup_rejects_missing_policy_and_unresolved_display(self):
+        outside = self.runtime / 'outside'
+        selected = self.runtime / 'selected'
+        selected.mkdir()
+        os.environ['XDG_RUNTIME_DIR'] = str(selected)
+        cases = (
+            ({'fixture': {}, 'other': {}}, 'exactly one live instance'),
+            ({'fixture': {'wl_socket': str(outside)}}, 'inside the selected runtime'),
+            ({'fixture': {'wl_socket': 'missing'}}, 'inside the selected runtime'),
+        )
+        with socket.socket(socket.AF_UNIX) as display:
+            display.bind(str(outside))
+            display.listen()
+            for instances, error in cases:
+                with (self.subTest(error=error), patch.object(host, '_live_instances', return_value=instances),
+                      patch.object(control, 'register_server') as register,
+                      contextlib.redirect_stderr(io.StringIO()) as stderr):
+                    self.assertEqual(cli.main(['_mcp-unattended', str(self.policy)]), 1)
+                    self.assertIn(error, stderr.getvalue())
+                    register.assert_not_called()
+
+        self.policy.unlink()
+        with (patch.object(host, 'resolve') as resolve, contextlib.redirect_stderr(io.StringIO()) as stderr):
+            self.assertEqual(cli.main(['_mcp-unattended', str(self.policy)]), 1)
+            self.assertIn('remote_policy', stderr.getvalue())
+            resolve.assert_not_called()
+
+    def test_dedicated_protocol_uses_the_internal_policy_and_rechecks_it(self):
+        capability = (self.policy, 'fixture')
+        protocol = mcp.Protocol(unattended=capability)
+        meta = {'_meta': MODERN}
+        info = protocol.dispatch('server/discover', meta, None)
+        self.assertIn('armed this live session', info['instructions'])
+        tools = protocol.dispatch('tools/list', meta, None)['tools']
+        spec = next(tool for tool in tools if tool['name'] == 'control')
+        self.assertIn('returns the grant directly', spec['description'])
+        self.assertEqual(spec['inputSchema'], mcp.SPECS['control']['inputSchema'])
+        call = {**meta, 'name': 'control', 'arguments': {'mode': 'agent'}}
+        with patch.object(control, 'set_owner', return_value={'owner': 'agent'}) as request:
+            self.assertFalse(protocol.dispatch('tools/call', call, None)['isError'])
+            request.assert_called_once_with('agent', 'agent', unattended=capability)
+        self.policy.unlink()
+        control.set_observation_policy('paused')
+        result = protocol.dispatch('tools/call', call, None)
+        self.assertTrue(result['isError'])
+        self.assertEqual(json.loads(result['content'][0]['text'])['code'], 'remote_policy')
+        self.assertEqual(control.read_state()['owner'], 'off')
 
 
 if __name__ == '__main__':

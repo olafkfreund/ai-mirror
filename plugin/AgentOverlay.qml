@@ -13,6 +13,8 @@ Item {
   property AgentAppearance appearance: AgentAppearance {}
   property var controlState: null
   readonly property bool pending: controlState !== null && controlState.owner === "pending"
+                                  && controlState.request != null
+                                  && controlState.request.authorization !== "remote-policy"
   // Display only, like the bar: state.json is the gate, these just follow it (#78).
   readonly property bool agent: controlState !== null && controlState.owner === "agent"
   property var audio: null

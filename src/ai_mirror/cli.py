@@ -4,6 +4,7 @@ import json
 import signal
 import subprocess
 import sys
+from pathlib import Path
 
 from . import a11y, api, control
 from .control import MirrorError
@@ -67,9 +68,10 @@ def build_parser():
         commands.add_parser(name)
     p = commands.add_parser('observation', help='show or change the local observation policy')
     p.add_argument('mode', nargs='?', choices=[*control.OBSERVATION_MODES, 'resume'])
-    p = commands.add_parser('control', help='agent: ask the human for control; off: revoke and release held keys; '
+    p = commands.add_parser('control', help='agent: ask the human for control; arm: enable unattended requests for this session; '
+                                            'off: revoke, disarm and release held keys; '
                                             'confirm/deny: answer the waiting request')
-    p.add_argument('mode', choices=['agent', 'off', 'confirm', 'deny'])
+    p.add_argument('mode', choices=['agent', 'off', 'arm', 'confirm', 'deny'])
     p.add_argument('id', nargs='?', help='the request id; required for confirm, optional for deny (the waiting one)')
     p.add_argument('--via', choices=['dialog-key', 'dialog-click'], help='how the dialog was answered (audit only)')
     p.add_argument('--key', type=int, help='the key that answered, with --via dialog-key (audit only)')
@@ -156,6 +158,14 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) == 4 and argv[0] == '_watchdog':
         return control.watchdog(int(argv[1]), int(argv[2]), argv[3])
+    if len(argv) == 2 and argv[0] == '_mcp-unattended':
+        from . import mcp
+
+        try:
+            return mcp.main(policy_path=Path(argv[1]))
+        except (MirrorError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f'ai-mirror: {exc}', file=sys.stderr)
+            return 1
     if len(argv) == 3 and argv[0] == '_audio-ui':
         from . import audio
 
