@@ -439,6 +439,14 @@ would have to stop capture and input and release held keys. [RemoteDesktop porta
 - After a Hyprland restart, `doctor` shows `resolved` when its probes can locate
   the new instance. The diagnostic leaves grants and the caller's environment alone.
   An old grant is revoked by the normal control lifecycle (#81).
+- If approval stops working after an upgrade, run `ai-mirror doctor` and read
+  `confirmation_helper`. With `matching`, the live dialog and doctor use the
+  same executable. With `mismatch`, compare `dialog_path` and `diagnostic_path`.
+  Different builds can still be compatible. With `unverified`, read `reason`.
+  An older overlay may lack the IPC method, or several Quickshell processes may
+  share the display. For a stale overlay, turn control off and fully restart the
+  Omarchy shell, or relaunch the standalone overlay if you use it. Rerun doctor
+  and reconnect any outdated MCP client. The probe does not request a grant.
 - Background use: `a11y_act` needs no pointer, so it can work in a window on a workspace you are not
   looking at, and your cursor and focus stay put. Page-owned ARIA state (`aria-selected`) and
   Chrome spin buttons answer `not_confirmed`: screenshot to check, and do not repeat the action.
@@ -477,9 +485,13 @@ env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATU
 The disposable QEMU guest uses its own Wayland socket, D-Bus and synthetic
 keyboard seat. A virtual DRM adapter supplies buffers for the software-rendered
 Hyprland output. With the guest NIC disabled, a loopback SSH daemon serves
-two disposable forced-command keys. The check verifies the ordinary consent
-dialog, the unattended launcher's indicator and input, keyboard stop, and
-refusal on reconnect until the owner re-arms.
+two disposable forced-command keys. Before the target window starts, doctor
+must report `mismatch` for the guest-only stale helper. A synthetic A key
+confirms an ordinary SSH request. The guest checks the resulting `legacy`
+audit event and the refusal of a clipboard write from that same holder.
+After replacing the overlay, doctor must report `matching`. The check then
+verifies ordinary consent, the unattended launcher's indicator and input,
+keyboard stop, and refusal on reconnect until the owner re-arms.
 
 - `--preflight` checks the runtime guard without booting a guest.
 - `--check-isolation` boots the guest and proves rendering and overlay mapping

@@ -4,12 +4,13 @@ import Quickshell.Io
 // Runs the packaged CLI; @ai-mirror@ is replaced with its store path at build time.
 Item {
   id: root
+  readonly property string executable: "@ai-mirror@"
   property bool busy: process.running
   property string error: ""
   function run(args) {
     if (busy) return
     error = ""
-    process.command = ["@ai-mirror@"].concat(args)
+    process.command = [executable].concat(args)
     process.running = true
   }
   function toggleObservation(paused) {

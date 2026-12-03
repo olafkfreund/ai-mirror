@@ -39,6 +39,11 @@ Item {
   AgentCommand { id: dialogCommand }
   AgentCommand { id: indicatorCommand }
 
+  IpcHandler {
+    target: "ai-mirror"
+    function confirmationExecutable(): string { return dialogCommand.executable }
+  }
+
   AgentConfirmDialog {
     request: root.pending ? root.controlState.request
       : (root.currentAudio && root.audio.phase === "pending" ? root.audio : null)

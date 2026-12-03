@@ -1,6 +1,4 @@
-"""What the Omarchy shell reports about itself (#99). Only the (target, function)
-pairs in READS are ever sent to `qs ipc`, with no arguments: nothing a caller
-passes reaches the argv, and no name here changes state."""
+"""Read-only Quickshell queries with fixed IPC targets and no call arguments."""
 from __future__ import annotations
 
 import json
@@ -29,20 +27,23 @@ MEETING = ('active', 'forced', 'suppressed', 'reason', 'updated', 'call', 'callD
            'callApp', 'callTitle', 'callSince', 'since', 'pausedMedia')
 
 
-def _instance() -> int | None:
-    """The Quickshell on this session's display, or None if there is not exactly one."""
-    try:
-        out = subprocess.run(['qs', 'list', '--all'], stdin=subprocess.DEVNULL,
-                             capture_output=True, text=True, errors='replace', timeout=2).stdout
-    except (OSError, subprocess.SubprocessError):
+def _instance(display: str | None = None) -> int | None:
+    """The sole Quickshell on the selected display, if one can be identified."""
+    run = subprocess.run(['qs', 'list', '--all'], stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, errors='replace', timeout=2)
+    diagnostic = display is not None
+    if diagnostic and run.returncode:
         return None
-    want = f'wayland/{os.environ.get("WAYLAND_DISPLAY", "")}'
+    if display is None:
+        display = os.environ.get('WAYLAND_DISPLAY', '')
+    want = f'wayland/{display}'
     found = []
-    for block in re.split(r'(?m)^Instance ', out)[1:]:
-        pid = re.search(r'^\s*Process ID:\s*(\d+)', block, re.M)
-        display = re.search(r'^\s*Display connection:\s*(\S+)', block, re.M)
-        if pid and display and display.group(1) == want:
-            found.append(int(pid.group(1)))
+    for block in re.split(r'(?m)^Instance ', run.stdout)[1:]:
+        connection = re.search(r'^\s*Display connection:\s*(\S+)', block, re.M)
+        if connection and connection.group(1) == want:
+            pid = re.search(r'^\s*Process ID:\s*(\d+)', block, re.M)
+            if pid or diagnostic:
+                found.append(int(pid.group(1)) if pid else None)
     return found[0] if len(found) == 1 else None
 
 
@@ -52,6 +53,23 @@ def _call(pid: int, target: str, function: str) -> str:
     if run.returncode != 0 or not run.stdout.strip():
         raise RuntimeError(f'{target} {function} gave no answer')
     return run.stdout
+
+
+def confirmation_executable(display: str | None) -> str:
+    if not isinstance(display, str) or not display:
+        raise ValueError('Selected Hyprland instance did not report a Wayland display')
+    try:
+        pid = _instance(display)
+        if pid is None:
+            raise ValueError('Expected exactly one identifiable Quickshell instance on the selected display')
+        return _call(pid, 'ai-mirror', 'confirmationExecutable').removesuffix('\n')
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError('Quickshell confirmation helper query timed out') from exc
+    except OSError as exc:
+        raise ValueError('Could not run Quickshell to query the confirmation helper') from exc
+    except RuntimeError as exc:
+        raise ValueError('Quickshell did not report the confirmation helper. Restart the Omarchy shell '
+                         'or refresh the standalone overlay, then rerun doctor') from exc
 
 
 def _parse(text: str):
@@ -85,7 +103,10 @@ REDUCE = {'media': _media, 'meeting': _meeting}
 
 
 def state() -> dict:
-    pid = _instance()
+    try:
+        pid = _instance()
+    except (OSError, subprocess.SubprocessError):
+        pid = None
     if pid is None:
         return {**dict.fromkeys(READS, UNAVAILABLE), 'note': 'no Quickshell instance on this display'}
     out, hung = {}, False

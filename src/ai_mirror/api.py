@@ -397,6 +397,34 @@ def _doctor_capabilities(session, missing, grim):
     return caps
 
 
+def _doctor_confirmation_helper(display: str | None) -> dict:
+    from . import shell
+
+    try:
+        reported = shell.confirmation_executable(display)
+        dialog = Path(reported)
+        if not dialog.is_absolute() or not reported.isprintable() or '\ufffd' in reported:
+            raise ValueError('Quickshell did not report a valid absolute executable path for the confirmation helper')
+        diagnostic = Path(__file__).resolve().parents[2] / 'bin' / 'ai-mirror'
+        paths = {}
+        for name, path in (('dialog', dialog), ('diagnostic', diagnostic)):
+            try:
+                resolved = path.resolve(strict=True)
+                if not resolved.is_file() or not os.access(resolved, os.X_OK):
+                    raise ValueError('not an executable file')
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise ValueError(f'Could not verify the {name} launcher as an executable file') from exc
+            paths[f'{name}_path'] = str(resolved)
+    except PROBE_ERRORS as exc:
+        return {'status': 'unverified', 'reason': str(exc)}
+    if paths['dialog_path'] == paths['diagnostic_path']:
+        return {'status': 'matching', **paths}
+    return {'status': 'mismatch', **paths,
+            'reason': 'The dialog and doctor use different builds. If the overlay is stale, restart the '
+                      'Omarchy shell or refresh the standalone overlay, then rerun doctor and reconnect '
+                      'any outdated MCP client'}
+
+
 def doctor() -> dict:
     """Check dependencies and session readiness without capture or input."""
     from . import ocr
@@ -432,6 +460,7 @@ def doctor() -> dict:
             report['hint'] = ('Hyprland restarted after this process started; it now finds the '
                               'running instance itself. If this persists, restart the MCP server')
     report['capabilities'] = _doctor_capabilities(session, missing, binaries['grim'])
+    report['confirmation_helper'] = _doctor_confirmation_helper(session[1] if session else None)
     return {'ok': not missing and report['compositor'] == 'reachable', **report}
 
 

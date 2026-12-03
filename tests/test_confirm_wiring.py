@@ -62,6 +62,17 @@ class OneDialog(unittest.TestCase):
                 self.assertEqual(qml.count('AgentOverlay {'), 1)
                 self.assertNotIn('AgentConfirmDialog', qml)
 
+    def test_ipc_reads_the_executable_used_by_the_dialog(self):
+        command = (PLUGIN / 'AgentCommand.qml').read_text()
+        overlay = (PLUGIN / 'AgentOverlay.qml').read_text()
+        self.assertIn('readonly property string executable: "@ai-mirror@"', command)
+        self.assertIn('process.command = [executable].concat(args)', command)
+        self.assertIn('AgentCommand { id: dialogCommand }', overlay)
+        self.assertRegex(overlay, r'AgentConfirmDialog\s*\{[^}]*command: dialogCommand')
+        self.assertRegex(overlay, r'IpcHandler\s*\{\s*target: "ai-mirror"\s*'
+                                  r'function confirmationExecutable\(\): string\s*'
+                                  r'\{ return dialogCommand\.executable \}\s*\}')
+
     def test_policy_reservations_are_not_presented_for_manual_confirmation(self):
         overlay = (PLUGIN / 'AgentOverlay.qml').read_text()
         widget = (PLUGIN / 'Widget.qml').read_text()

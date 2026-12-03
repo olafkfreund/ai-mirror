@@ -41,6 +41,13 @@ def target_logged(message: str) -> str:
     return f"journalctl -u fixture-target -o cat --no-pager | grep -Fq {shlex.quote(message)}"
 
 
+def start_qml(name: str, source: str) -> None:
+    fixture.succeed(
+        f"systemd-run --unit fixture-{name} {guest_env} quickshell --path {shlex.quote(source)}",
+        timeout=query,
+    )
+
+
 def run_scenario(pixel_check: str) -> None:
     global session_deadline
     session_deadline = time.monotonic() + 100
@@ -108,23 +115,34 @@ try:
     assert len(instances) == 1 and instances[0]["wl_socket"] == "wayland-1", instances
     guest_env += f" HYPRLAND_INSTANCE_SIGNATURE={instances[0]['instance']}"
     fixture.succeed(f"{guest_env} ai-mirror control off", timeout=query)
-    shell = f"{qml}/plugin/{shell_entry}" if shell_entry else f"{qml}/shell.qml"
-    for name, source in (("shell", shell), ("target", f"{qml}/target.qml")):
-        fixture.succeed(
-            f"systemd-run --unit fixture-{name} {guest_env} quickshell --path {shlex.quote(source)}",
-            timeout=query,
-        )
-    fixture.wait_until_succeeds(
-        f"{hyprctl} layers -j | jq -e 'any(..|objects; .namespace? == \"omarchy-ai-mirror-frame\")'",
-        timeout=startup,
-    )
+    entry = f"plugin/{shell_entry}" if shell_entry else "shell.qml"
+    scenario = f"{guest_env} python3 /etc/ai-mirror-fixture/scenario.py"
+    frame_layer = layer("omarchy-ai-mirror-frame")
+    if not isolation_only:
+        fixture.wait_for_unit("sshd.service", timeout=startup)
+        stale_shell = f"{qml}/stale/{entry}"
+        start_qml("stale-shell", stale_shell)
+        fixture.wait_until_succeeds(frame_layer, timeout=startup)
+        fixture.succeed(f"systemd-run --unit fixture-stale-scenario {scenario} stale", timeout=query)
+        fixture.wait_until_succeeds(f"test -f {runtime}/stale-request && " + layer("omarchy-ai-mirror-confirm"),
+                                    timeout=startup)
+        time.sleep(1.1)
+        fixture.send_key("a")
+        fixture.wait_until_succeeds(f"test -f {runtime}/stale-passed", timeout=startup)
+        print(fixture.succeed("journalctl -u fixture-stale-scenario -o cat --no-pager", timeout=query))
+        fixture.succeed(f"{guest_env} qs kill --path {shlex.quote(stale_shell)}", timeout=query)
+        fixture.wait_until_succeeds("! systemctl is-active --quiet fixture-stale-shell", timeout=query)
+    start_qml("shell", f"{qml}/{entry}")
+    fixture.wait_until_succeeds(frame_layer, timeout=startup)
+    if not isolation_only:
+        print(fixture.succeed(f"{scenario} matching", timeout=startup))
+    start_qml("target", f"{qml}/target.qml")
     fixture.wait_until_succeeds(
         f"{hyprctl} clients -j | jq -e 'any(.[]; .title == \"ai-mirror fixture\")'",
         timeout=startup,
     )
     print("Isolated virtual DRM output, Wayland frame and packaged overlay verified.")
     if not isolation_only:
-        fixture.wait_for_unit("sshd.service", timeout=startup)
         run_scenario(pixel_check)
     fixture.succeed("systemctl stop fixture-shell fixture-target", timeout=query)
     fixture.wait_until_succeeds(
@@ -136,7 +154,8 @@ try:
 except Exception:
     with suppress(Exception):
         print(fixture.succeed(f"tail -60 {runtime}/hypr/*/hyprland.log || true", timeout=query))
-        for unit in ("seatd", "sshd", "fixture-desktop", "fixture-shell", "fixture-target", "fixture-scenario"):
+        for unit in ("seatd", "sshd", "fixture-desktop", "fixture-stale-shell", "fixture-stale-scenario",
+                     "fixture-shell", "fixture-target", "fixture-scenario"):
             print(fixture.succeed(f"journalctl -u {unit} --no-pager -n 30", timeout=query))
         frame = f"{runtime}/failure.png"
         code, _ = fixture.execute(f"{guest_env} grim {frame}", timeout=query)

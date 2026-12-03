@@ -6,8 +6,10 @@ from functools import partial
 from itertools import count
 from pathlib import Path
 import select
+import shutil
 import socket
 import subprocess
+import sys
 import time
 
 
@@ -133,6 +135,38 @@ def connect(credential, *remote_command):
     assert mcp.returncode == 0, f"{credential} SSH exited with {mcp.returncode}"
 
 
+def check_doctor(expected):
+    report = json.loads(subprocess.check_output(["ai-mirror", "doctor"], text=True, timeout=20))
+    helper = report.get("confirmation_helper", {})
+    assert helper.get("status") == expected, (expected, report)
+    diagnostic = Path(shutil.which("ai-mirror")).resolve(strict=True)
+    dialog_path = (Path("/etc/ai-mirror-fixture/qml/stale/confirmation-helper").resolve(strict=True)
+                   if expected == "mismatch" else diagnostic)
+    assert helper["diagnostic_path"] == str(diagnostic) and helper["dialog_path"] == str(dialog_path), helper
+    print("doctor", helper, flush=True)
+
+
+def exercise_stale(call):
+    check_doctor("mismatch")
+    pending = call("control", mode="agent")
+    assert pending["owner"] == "pending", pending
+    request = owner("pending")["request"]
+    assert request["id"] == pending["request"]["id"], pending
+    (root / "stale-request").touch()
+    generation = pending["generation"] + 1
+    # The fixture helper writes the legacy state without starting a watchdog.
+    grant = wait_for(lambda: owner("agent"), "legacy grant publication")
+    assert grant["generation"] == generation and grant["instance"] == signature, grant
+    assert "idle_deadline" not in grant, grant
+    refused = call("clipboard", error=True, action="write", text="fixture-stale", generation=generation)
+    assert refused["code"] == "not_owner", refused
+    off = wait_for(lambda: owner("off"), "legacy grant revocation")
+    assert off["generation"] == generation + 1 and off["why"] == "this grant must be renewed; ask again", off
+    wait_for(lambda: audit_has("legacy", None, holder=request["server"]["pid"]), "holder's legacy audit event")
+    print(f"Audited legacy revocation at generation {off['generation']}; clipboard write refused: {refused}",
+          flush=True)
+
+
 def exercise_ordinary(call, events):
     denied = call("control", mode="agent")
     assert denied["owner"] == "pending", denied
@@ -212,6 +246,15 @@ def exercise_unattended(call, events):
              "packaged input helper to exit after revocation")
     assert dialog_closed() and approval_opens(events) == 0, "unattended input opened a dialog"
 
+
+if sys.argv[1:] == ["stale"]:
+    with connect("ordinary") as tool:
+        exercise_stale(tool)
+    (root / "stale-passed").touch()
+    sys.exit(0)
+if sys.argv[1:] == ["matching"]:
+    check_doctor("matching")
+    sys.exit(0)
 
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
     listener.settimeout(5)

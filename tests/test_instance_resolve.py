@@ -289,6 +289,7 @@ class Doctor(Base):
     def setUp(self):
         super().setUp()
         self.enterContext(patch.object(api, '_doctor_capabilities', return_value={}))
+        self.enterContext(patch.object(api, '_doctor_confirmation_helper', return_value={}))
 
     def test_resolved_is_reported(self):
         with patch.dict(os.environ, {SIG: 'old'}), \
