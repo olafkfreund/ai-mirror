@@ -16,10 +16,54 @@ let
     export PATH=/run/current-system/sw/bin
     exec ${ai-mirror}/bin/ai-mirror mcp
   '';
+  # Model the missing inactivity deadline observed on p620 under the current control lock.
+  staleHelper = pkgs.writeScript "ai-mirror-fixture-confirm-3.1.0" ''
+    #!${pkgs.python3}/bin/python3 -I
+    import json
+    import os
+    import pwd
+    import sys
+    from pathlib import Path
+
+    runtime = Path("${runtimeDir}")
+    if (os.environ.get("XDG_RUNTIME_DIR") != str(runtime) or runtime.resolve() != runtime
+            or runtime.stat().st_mode & 0o777 != 0o700 or runtime.stat().st_uid != os.getuid()
+            or pwd.getpwuid(os.getuid()).pw_name != "fixture"
+            or os.environ.get("WAYLAND_DISPLAY") != "wayland-1"):
+        sys.exit("expected the private fixture desktop")
+    args = sys.argv[1:]
+    if (len(args) != 9 or args[:2] != ["control", "confirm"] or not args[2]
+            or args[3:] != ["--via", "dialog-key", "--key", "65", "--mods", "0"]):
+        sys.exit("expected the fixture dialog's A key")
+
+    sys.path.insert(0, "${ai-mirror}/lib")
+    from ai_mirror import control
+
+    with control.locked("control"):
+        pending = control._load()
+        request = pending.get("request") or {}
+        if (pending.get("owner") != "pending" or request.get("id") != args[2]
+                or "authorization" in request or request.get("expires", 0) <= control.now()
+                or pending.get("instance") != os.environ["HYPRLAND_INSTANCE_SIGNATURE"]):
+            sys.exit("no matching ordinary fixture request")
+        grant = {"owner": "agent", "generation": pending["generation"] + 1,
+                 "since": control.stamp(), "enabled_by": "human-confirmed",
+                 "request_by": request["by"], "held_by": request["server"],
+                 "instance": pending["instance"], "last_input": control.now()}
+        control._write(grant)
+    print(json.dumps(grant))
+  '';
   fixtureQml = pkgs.runCommand "ai-mirror-fixture-qml" { } ''
     cp -r ${./qml} "$out"
     chmod u+w "$out"
     ln -s ${plugin} "$out/plugin"
+    mkdir "$out/stale"
+    cp -r "$out"/{shell.qml,Commons,Ui} "$out/stale/"
+    cp -r ${plugin} "$out/stale/plugin"
+    chmod -R u+w "$out/stale/plugin"
+    substituteInPlace "$out/stale/plugin/AgentCommand.qml" \
+      --replace-fail "${ai-mirror}/bin/ai-mirror" "${staleHelper}"
+    ln -s ${staleHelper} "$out/stale/confirmation-helper"
   '';
 in
 pkgs.testers.runNixOSTest {

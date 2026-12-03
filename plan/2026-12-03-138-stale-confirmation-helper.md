@@ -57,7 +57,13 @@ None yet.
 ## Evidence
 
 - 1: `PYTHONPATH=src python3 -m unittest discover -s tests -p test_confirmation_doctor.py` → 11 passed.
-- 1: `git diff --check` → clean. The six focused suites passed 163 tests.
+- 1: `nix build --no-link .#ai-mirror .#plugin` → both packages built.
+- 2: `nix run .#compositor-check -- --preflight` → isolation preflight passed.
+- 2 red: `nix run "path:$fixture_copy#compositor-check"` → exit 1 at the guest's expected `mismatch` assertion. The copy contained the new fixture and the pre-feature `src/ai_mirror/api.py` from `074407f`, so the report lacked `confirmation_helper`.
+- 2: `nix run .#compositor-check` → mismatch detected, clipboard write refused, legacy revocation audited, matching replacement approved and released. Unattended and held-key checks passed.
+- 2: `nix run .#compositor-check -- --shell Standalone.qml` → same mismatch, revocation, recovery, and unattended checks passed.
+- 2: `nix run .#compositor-check -- --check-isolation` → packaged overlay mapped with no test keystrokes.
+- 2: `nix flake check -L` → all x86_64 checks passed, including 639 Python tests and the Chromium VM scenario.
 
 ## Review triage
 
@@ -65,3 +71,9 @@ None yet.
 - agy-plan r1 F1 [blocker] Two fixture Quickshell processes make display selection ambiguous => fixed (step 2 runs both version probes before the fixture target starts)
 - agy-plan r1 F2 [blocker] Existing doctor tests must stub the new probe and be listed as permitted files => fixed (step 1 and files list name the three affected suites)
 - agy-plan r1 F3 Launcher identity must work for the Nix Python module wrapper and checkout => fixed (step 1 derives the launcher from the module location and handles a missing executable)
+
+- claude-diff r1: 4 findings
+- claude-diff r1 F1 [blocker] The reviewed plan had no step 2 results yet => fixed (step 2 evidence records the requested red and green runs and the flake check)
+- claude-diff r1 F2 A watchdog could revoke the legacy state before the scenario observes it => rejected: only the normal answer path starts the watchdog, and the isolated test double publishes the legacy state directly without starting one. The write itself triggers revocation.
+- claude-diff r1 F3 The helper comment overstates equivalence to the v3.1.0 tag => fixed (the comment names the missing deadline observed on p620, whose installed helper did include the instance field)
+- claude-diff r1 F4 The new probe changed how shell-state parsed failed or incomplete listings => fixed (strict listing checks apply only to the diagnostic; the preexisting shell-state path keeps its original parsing)

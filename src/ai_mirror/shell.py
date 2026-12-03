@@ -31,17 +31,19 @@ def _instance(display: str | None = None) -> int | None:
     """The sole Quickshell on the selected display, if one can be identified."""
     run = subprocess.run(['qs', 'list', '--all'], stdin=subprocess.DEVNULL,
                          capture_output=True, text=True, errors='replace', timeout=2)
-    if run.returncode:
+    diagnostic = display is not None
+    if diagnostic and run.returncode:
         return None
     if display is None:
         display = os.environ.get('WAYLAND_DISPLAY', '')
     want = f'wayland/{display}'
     found = []
     for block in re.split(r'(?m)^Instance ', run.stdout)[1:]:
-        connection = re.search(r'^[ \t]*Display connection: (.+)$', block, re.M)
+        connection = re.search(r'^\s*Display connection:\s*(\S+)', block, re.M)
         if connection and connection.group(1) == want:
-            pid = re.search(r'^[ \t]*Process ID:[ \t]*([1-9][0-9]{0,9})[ \t]*$', block, re.M)
-            found.append(int(pid.group(1)) if pid else None)
+            pid = re.search(r'^\s*Process ID:\s*(\d+)', block, re.M)
+            if pid or diagnostic:
+                found.append(int(pid.group(1)) if pid else None)
     return found[0] if len(found) == 1 else None
 
 
