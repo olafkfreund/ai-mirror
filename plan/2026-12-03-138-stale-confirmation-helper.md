@@ -56,7 +56,8 @@ None yet.
 
 ## Evidence
 
-Pending implementation.
+- 1: `PYTHONPATH=src python3 -m unittest discover -s tests -p test_confirmation_doctor.py` → 11 passed.
+- 1: `git diff --check` → clean. The six focused suites passed 163 tests.
 
 ## Review triage
 

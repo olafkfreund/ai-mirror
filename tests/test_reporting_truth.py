@@ -178,6 +178,12 @@ class Baseline(Base):
 class Doctor(Base):
     """#32: the check that exists for "nothing works" must not pass when nothing works."""
 
+    def setUp(self):
+        super().setUp()
+        from unittest.mock import patch
+        from ai_mirror import api
+        self.enterContext(patch.object(api, '_doctor_confirmation_helper', return_value={}))
+
     def test_an_unreachable_compositor_fails(self):
         import os
         from unittest.mock import patch

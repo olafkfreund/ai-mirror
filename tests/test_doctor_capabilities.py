@@ -55,6 +55,7 @@ class DoctorCapabilities(unittest.TestCase):
                                        side_effect=lambda name: None if name in self.absent else f'/selected/{name}'))
         self.enterContext(patch.object(control, 'helper_binary', return_value='/selected/ai-mirror-input'))
         self.enterContext(patch.object(ocr, 'languages', return_value=['eng']))
+        self.enterContext(patch.object(api, '_doctor_confirmation_helper', return_value={}))
         self.switch = self.enterContext(patch.object(host, 'on_switch'))
         self.enterContext(patch.object(subprocess, 'run', side_effect=self.run_command))
 
