@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -131,7 +132,8 @@ class ConfirmationDoctor(Base):
 
     def test_an_overlay_without_the_kinds_function_does_not_know_ask(self):
         # The same executable path as doctor's: only the running overlay's QML is old (#144).
-        for old in (done('No such function', code=1), done('grant playback\n')):
+        for old in (done('Function not found.\n', code=1), done('grant playback\n'),
+                    SimpleNamespace(returncode=1, stdout='', stderr='Function not found.\n')):
             with self.subTest(old=old):
                 result = self.report(done(str(self.launcher)), kinds=old)
                 self.assertEqual((result['status'], result['ask']), ('matching', 'unsupported'))
@@ -141,8 +143,13 @@ class ConfirmationDoctor(Base):
                 self.assert_commands(LIST, CALL, LIST, KINDS)
 
     def test_a_kinds_query_that_fails_is_unknown_not_fine(self):
+        # A broken connection is not evidence of an old overlay: only "Function not found" is (codex-diff F6).
         for failure, reason in ((subprocess.TimeoutExpired(KINDS, 2), 'timed out'),
-                                (FileNotFoundError('qs'), 'Could not run Quickshell')):
+                                (FileNotFoundError('qs'), 'Could not run Quickshell'),
+                                (done('', code=1), 'did not answer'),
+                                (done('Failed to connect to the instance\n', code=1), 'did not answer'),
+                                (done('Target not found.\n', code=1), 'did not answer'),
+                                (done(''), 'did not answer')):
             with self.subTest(failure=failure):
                 result = self.report(done(str(self.launcher)), kinds=failure)
                 self.assertEqual((result['status'], result['ask']), ('matching', 'unknown'))

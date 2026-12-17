@@ -507,8 +507,14 @@ def _close_binds() -> list[str]:
         return []   # no readable config: the built-in close combos still ask
 
 
-def _input_gate(actions, lines, owners, window, generation, cancel, unattended):
-    """Ask before a risky batch (#144). Returns the lines to send, their owners and the keys left down.
+_NOT_PROBED = object()
+
+
+def _input_gate(actions, lines, owners, window, generation, cancel, unattended, probe=None):
+    """Ask before a risky batch (#144).
+
+    Returns the lines to send, their owners, the keys they leave down, the keys
+    they assume are down beforehand, and the `confirm` baseline if it was read here.
 
     Runs after the grant check and before one line is sent. A no raises
     `declined`, so nothing of the batch is sent.
@@ -521,7 +527,8 @@ def _input_gate(actions, lines, owners, window, generation, cancel, unattended):
     close = _close_binds()
     reasons, down = risk.input_reasons(actions, focus, held, close)
     if not reasons:
-        return lines, owners, down
+        return lines, owners, down, held, _NOT_PROBED
+    baseline = _NOT_PROBED
     ask.action({'rule': 'input', 'role': focus['role'] if focus else 'unknown',
                 'name': focus['names'][0] if focus else '', 'reason': ' '.join(reasons)},
                generation, cancel, unattended=unattended is not None)
@@ -539,15 +546,47 @@ def _input_gate(actions, lines, owners, window, generation, cancel, unattended):
             if cancel:
                 cancel.check()
             time.sleep(0.05)
+        # The `confirm` baseline can take a second: read it now, so nothing slow sits between the
+        # element check below and the send.
+        if probe is not None:
+            baseline = probe()
         again = a11y.focused(window)
-        if (again and again['identity']) != (focus and focus['identity']):
+        # The yes was for one element. If it could not be read before or cannot be read now, nobody
+        # knows what the batch would land in, so the yes does not cover it.
+        if not focus or not again:
+            raise MirrorError('wrong_target', 'the focused element could not be read, so the approval cannot '
+                                              'be tied to it; nothing was sent. Use a11y_act on the control '
+                                              'itself, or focus a field that a11y_find can see, then send again')
+        if again['identity'] != focus['identity']:
             raise MirrorError('stale_node', 'the focused element changed while the question was open; '
                                             'observe again before sending input')
     # Only carried modifiers go down again, first, so the combo that runs is the one approved. A carried
     # ordinary key stays released: pressing it again would be an action nobody approved.
     mods = sorted(k for k in held if k in risk._MODS)
     again_down = [f'K {key_code(k)} 1' for k in mods]
-    return again_down + lines, owners[:1] * len(again_down) + owners, risk.input_reasons(actions, None, mods, close)[1]
+    after = risk.input_reasons(actions, None, mods, close)[1]
+    # The question released every key, so these lines assume nothing is held.
+    return again_down + lines, owners[:1] * len(again_down) + owners, after, set(), baseline
+
+
+def _send_input(actions, lines, owners, window, generation, cancel, unattended, probe, frame):
+    """Judge the batch, then deliver it with the helper state it was judged for."""
+    for attempt in (1, 2):
+        send, send_owners, after, assumed, baseline = _input_gate(
+            actions, lines, owners, window, generation, cancel, unattended, probe)
+        if baseline is _NOT_PROBED and probe is not None:
+            baseline = probe()
+        try:
+            out = control.run_batch(send, generation, window=window, owners=send_owners, cancel=cancel,
+                                    held=assumed, **frame)
+        except MirrorError as exc:
+            # The helper had to be started again and holds nothing now. Nothing was sent: judge the
+            # batch again without the keys it no longer holds. Once is enough; they are forgotten.
+            if exc.code != 'held_changed' or attempt == 2:
+                raise
+            continue
+        control.commit_held(generation, after)
+        return out, baseline
 
 
 def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, can_observe=None,
@@ -741,20 +780,21 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
                                              'typed. Put the text on the clipboard (clipboard write) and paste '
                                              'it with key ["CTRL","V"]; use key for Enter, Tab and shortcuts.')
             lines, owners = encode(actions, with_owners=True)
-            lines, owners, held = _input_gate(actions, lines, owners, window, generation, cancel, unattended)
             pointer_frame = {'frame': args['_frame']} if '_frame' in args else {}
             if confirm is None or not _readback_allowed(can_observe):
-                out = control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
-                control.commit_held(generation, held)
-                return out
+                return _send_input(actions, lines, owners, window, generation, cancel, unattended, None,
+                                   pointer_frame)[0]
             _, timeout, before, finish = confirm
-            try:
-                # Capped apart from timeout: a slow read must not hold the keystroke back.
-                b0 = before(1.0)
-            except Exception as exc:  # noqa: BLE001 - still send; finish reports it
-                b0 = exc
-            out = control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
-            control.commit_held(generation, held)
+
+            def probe():
+                try:
+                    # Capped apart from timeout: a slow read must not hold the keystroke back.
+                    return before(1.0)
+                except Exception as exc:  # noqa: BLE001 - still send; finish reports it
+                    return exc
+
+            out, b0 = _send_input(actions, lines, owners, window, generation, cancel, unattended, probe,
+                                  pointer_frame)
             return {**out, 'confirm': finish(b0)} if _readback_allowed(can_observe) else out
         if op == 'window':
             return _window(args, cancel=cancel, can_observe=can_observe)
@@ -762,10 +802,16 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
             return _launch(args, by, generation, cancel=cancel)
         if op == 'a11y_act':
             from . import a11y, ask
+
+            def recheck():
+                # At the write itself: a request cancelled after the yes must not write (#144).
+                if cancel:
+                    cancel.check()
+                return control.require_agent(generation, refresh=True)
+
             return a11y.act(args.get('node'), args.get('action'), args.get('text'), args.get('expect'),
                          args.get('timeout'), args.get('value'),
-                         recheck=lambda: control.require_agent(generation, refresh=True),
-                         can_observe=can_observe,
+                         recheck=recheck, can_observe=can_observe,
                          confirm=lambda what: ask.action(what, generation, cancel,
                                                          unattended=unattended is not None))
     raise ValueError(f'Unknown operation: {op}')

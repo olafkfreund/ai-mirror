@@ -47,11 +47,17 @@ def _instance(display: str | None = None) -> int | None:
     return found[0] if len(found) == 1 else None
 
 
+class NoFunction(RuntimeError):
+    """The shell answered, and the target has no such function."""
+
+
 def _call(pid: int, target: str, function: str) -> str:
     run = subprocess.run(['qs', 'ipc', '--pid', str(pid), 'call', target, function],
                          stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace', timeout=2)
     if run.returncode != 0 or not run.stdout.strip():
-        raise RuntimeError(f'{target} {function} gave no answer')
+        # Quickshell's own words for a target that lacks the function; anything else is a failed call.
+        said = f"{run.stdout} {getattr(run, 'stderr', None) or ''}"
+        raise (NoFunction if 'Function not found' in said else RuntimeError)(f'{target} {function} gave no answer')
     return run.stdout
 
 
@@ -81,11 +87,17 @@ def confirmation_executable(display: str | None) -> str:
 
 
 def confirmation_kinds(display: str | None) -> list[str]:
-    """The request kinds the running overlay can show. An older overlay has no such function: none."""
+    """The request kinds the running overlay can show. An older overlay has no such function: none.
+
+    Only the shell saying so counts as "no such function". A call that failed
+    for another reason proves nothing about the overlay, and raises.
+    """
     try:
         return _overlay(display, 'confirmationKinds').split()
-    except RuntimeError:
+    except NoFunction:
         return []
+    except RuntimeError as exc:
+        raise ValueError('Quickshell did not answer the confirmation kinds query') from exc
 
 
 def _parse(text: str):

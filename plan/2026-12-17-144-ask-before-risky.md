@@ -411,6 +411,10 @@ safe: an ask it cannot show lapses and denies.
 - Step 8: doctor runs `qs list` twice, once per query.
 - Step 10: the not-covered list also names the routes that never ask (a plain Enter that submits a form, menu shortcuts, `launch`, `window`, clipboard writes), and the docs say words outside the word tables are not caught.
 - Step 9: `guest.nix` is unchanged; cases (b) and (c) check nothing arrived as the content unchanged 0.7 s after the reply; in case (c) the scenario brings the other window forward itself while the question is open.
+- Steps 6-8, after the Codex diff review: held keys belong to one generation and one helper process, and `run_batch(held=)` refuses with the internal `held_changed` (retried once in api.py, which judges the batch again) when the delivering helper holds something else.
+- Step 7, after the review: after a yes, delivery needs the focused element readable before and after and equal (pid, index path, role, name); otherwise `wrong_target`. A focus that became unreadable is now `wrong_target`, not `stale_node`. Consequence: in an app whose focus cannot be read, an Enter that asked can never be delivered. No stable AT-SPI object id is used.
+- Step 7, after the review: the `confirm` baseline probe runs inside the gate, before the final element check; a11y_act's write checks cancellation as well as the grant.
+- Step 8, after the review: only Quickshell's "Function not found" counts as an old overlay; any other failed call makes doctor report `unknown`.
 
 ## Evidence
 
@@ -439,6 +443,8 @@ safe: an ask it cannot show lapses and denies.
 - 10 red: the same test file against 3078b3c → FAILED (failures=12): no section named 'What the check does not cover'
 - 9: `env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SYSTEM_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS nix run .#compositor-check` → exit 0; (a) yes: asked before any text, then the text arrived; (b) no: declined, nothing arrived, grant kept; (c) another window in front: wrong_target, nothing arrived; a11y.focused median about 87 ms on the guest's GTK window
 - 9 red: the same command in a copy of 76b9d11 with step 9's guest case → exit 1; AssertionError: a pending ask exists before the text arrives: ask=None
+- 7: `python3 -B -m unittest discover -s tests` → Ran 743 tests, OK (after the Codex review fixes)
+- 7 red: `python3 -B -m unittest discover -s tests -p test_risk_review.py` against 9d17e3a → FAILED (failures=8); `-p test_confirmation_doctor.py` → FAILED (failures=4)
 
 ## Review triage
 
@@ -506,3 +512,10 @@ safe: an ask it cannot show lapses and denies.
 - claude-diff r1 F6 a masked multi-monitor capture without max_size holds the whole PPM in memory => rejected: the MCP default max_size of 1280 keeps normal use small; the CLI caller asked for full size
 - codex-pr r1: 1 finding
 - codex-pr r1 F1 the walk lists every child of a wide frame before the 150 ms and node budget is checked => fixed (tests/test_capture_password.py)
+- codex-diff r1: 6 findings
+- codex-diff r1 F1 [blocker] held keys can outlive the helper that held them, so a question can be skipped => fixed (tests/test_risk_review.py)
+- codex-diff r1 F2 [blocker] an unknown focus before and after a yes passes the same-element check => fixed (tests/test_risk_review.py)
+- codex-diff r1 F3 a field replaced at the same index path looks unchanged => fixed (tests/test_risk_review.py)
+- codex-diff r1 F4 the confirm baseline probe runs after the final element check => fixed (tests/test_risk_review.py)
+- codex-diff r1 F5 a cancelled MCP request can still complete an a11y_act write => fixed (tests/test_risk_review.py)
+- codex-diff r1 F6 doctor reports a failed IPC call as an old overlay => fixed (tests/test_confirmation_doctor.py)

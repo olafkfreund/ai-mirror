@@ -469,8 +469,10 @@ def focused(window: str) -> dict | None:
         if len(found) != 1:
             return None
         node_id, acc, Atspi = found[0]
-        # The identity is the application and the index path, so twins with one name are still two.
-        return {**risk_facts(acc, Atspi), 'identity': (pid, node_id)}
+        # The identity is the application and the index path, so twins with one name are still two,
+        # plus role and name, so an element swapped in at the same place is not taken for the old one.
+        facts = risk_facts(acc, Atspi)
+        return {**facts, 'identity': (pid, node_id, facts['role'], facts['names'][0])}
     except (MirrorError, RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None
 
