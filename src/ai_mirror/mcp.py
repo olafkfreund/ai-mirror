@@ -472,7 +472,8 @@ def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
                 return _tool_result({'code': code, 'message': 'Unattended control requires an enabled policy '
                                                              'and owner arming for this session.'}, error=True)
             safe_codes = {'not_owner', 'stale_generation', 'stale_node', 'wrong_target', 'no_such_window',
-                          'not_confirmed', 'unsupported', 'invalid', 'unavailable', 'sensitive', 'ValueError'}
+                          'not_confirmed', 'unsupported', 'invalid', 'unavailable', 'sensitive', 'ValueError',
+                          'declined', 'busy'}
             failure = _action_ack(name, args, details)
             delivered = failure.get('delivered')
             if delivered:

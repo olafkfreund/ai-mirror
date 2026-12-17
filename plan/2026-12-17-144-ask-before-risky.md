@@ -393,6 +393,13 @@ safe: an ask it cannot show lapses and denies.
 - Step 2, after the Claude diff review (F3): the no-box fast path now reads the boxes again after the capture; if a box appeared, the result is `not_checked` (nothing painted). The plan said that path stays untouched; this only makes the reported result more cautious.
 - Step 2, after the Claude diff review (F4): the a11y walk no longer descends into frames outside the capture area, so the node and time budget is spent on windows that can be in the picture.
 - Step 2, after Codex's PR review (P2 on #148): `a11y._walk` takes an optional `stop()` that it checks while it lists a node's children, and `password_boxes` passes its deadline, so one wide frame cannot run past the 150 ms budget. Running out of time gives `not_checked`.
+- Step 6: the ask file's `what` carries four keys, `rule`, `role`, `name` and `reason`; the audit needs the rule, so step 7 passes it.
+- Step 6: `ask` and a lapse (`ask-denied`, `via: timeout`) are audited by the waiting process; `ask-confirmed` and a clicked `ask-denied` by the `_ask-ui` process, so `pid` and `chain` are the answerer's. `by` is always `agent`.
+- Step 6: a playback blocks an ask only while it is unanswered; an approved playback that is recording does not.
+- Step 6: `busy` is added to the codes in `mcp.py` beside `declined`.
+- Step 6: `render_audit` in `cli.py`, outside `:169-180`, keeps a space after an event name longer than its column (`ask-confirmed`); short names render as before.
+- Step 6: the dialog's Deny and Allow labels set `textFormat: Text.PlainText`.
+- Step 6: `ask.action` works for a CLI grant too, unlike `audio.consent`.
 
 ## Evidence
 
@@ -411,6 +418,8 @@ safe: an ask it cannot show lapses and denies.
 - 4 red: `python3 -B -m unittest discover -s tests -p test_risk_words.py` without src/ai_mirror/risk.py → ImportError: Failed to import test module: test_risk_words
 - 5: `python3 -B -m unittest discover -s tests -p test_risk_input.py` → OK; full suite → OK (in a clean copy of 6e5cc56 plus step 5)
 - 5 red: `python3 -B -m unittest discover -s tests -p test_risk_input.py` against 6e5cc56's risk.py → FAILED (errors=46), AttributeError: module 'ai_mirror.risk' has no attribute 'input_reasons'
+- 6: `python3 -B -m unittest discover -s tests -p test_risk_ask.py` → OK (17 tests); test_audit.py, test_audio_consent.py and test_confirm_wiring.py → OK; full suite → OK (696 tests)
+- 6 red: the four step-6 test files against 37747b9 → test_risk_ask FAILED (errors=1, No module named 'ai_mirror.ask'); test_audio_consent FAILED (failures=2, 'not_owner' != 'busy'); test_audit FAILED (errors=5); test_confirm_wiring FAILED (failures=3)
 
 ## Review triage
 

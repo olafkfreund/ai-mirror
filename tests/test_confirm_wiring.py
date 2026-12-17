@@ -88,6 +88,40 @@ class OneDialog(unittest.TestCase):
 
 
 
+class AskKind(unittest.TestCase):
+    """#144: the third request kind, a yes or no before one risky action."""
+
+    def test_an_ask_is_answered_through_its_own_private_command(self):
+        answer = QML[QML.index('function answer('):QML.index('Timer { id: grace')]
+        self.assertIn('typeof request.reason === "string"', QML)
+        self.assertIn('asking ? "_ask-ui" : "control"', answer)
+        self.assertIn('"--via", via', answer)
+        self.assertIn('argv.push("--key", String(key), "--mods", String(mods))', answer)
+
+    def test_the_ask_shows_role_name_and_reason_as_plain_text(self):
+        self.assertIn('"Let the agent do this?"', QML)
+        self.assertIn('root.request.role + ": " + root.request.name', QML)
+        self.assertIn('root.request.reason', QML)
+        # Every label is plain text, so a name like <b>Send</b> is shown as typed, never rendered.
+        self.assertEqual(len(re.findall(r'^\s*Text \{', QML, re.M)), QML.count('textFormat: Text.PlainText'))
+        self.assertNotIn('Text.RichText', QML)
+        self.assertNotIn('Text.StyledText', QML)
+        self.assertNotIn('Text.AutoText', QML)
+
+    def test_deny_stays_the_default_for_an_ask(self):
+        # One key handler and one grace timer serve all three kinds.
+        self.assertEqual(QML.count('Keys.onPressed'), 1)
+        self.assertEqual(QML.count('Timer { id: grace; interval: 1000'), 1)
+
+    def test_the_overlay_watches_the_ask_file_and_a_grant_request_wins(self):
+        overlay = (PLUGIN / 'AgentOverlay.qml').read_text()
+        self.assertIn('"/ai-mirror/ask.json"', overlay)
+        self.assertIn('ask.phase === "pending"', overlay)
+        self.assertIn('ask.generation === controlState.generation', overlay)
+        self.assertRegex(overlay, r'request: root\.pending \? root\.controlState\.request\s*'
+                                  r': \(root\.currentAsk \? root\.ask\b')
+
+
 class OverlayState(unittest.TestCase):
     def test_overlay_retries_until_the_state_file_exists(self):
         # A shell started before the first request has no state file to watch;

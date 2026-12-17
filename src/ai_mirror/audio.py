@@ -53,6 +53,14 @@ def _overlay_mapped(pid):
         return False
 
 
+def pending():
+    """A playback question the person has not answered yet. Call under locked('control')."""
+    request = _load()
+    deadline = request.get('deadline')
+    return (request.get('phase') == 'pending' and type(deadline) in (int, float)
+            and control.monotonic() < deadline)
+
+
 def ui(action, request_id):
     """Private CLI entry point used by the real overlay's command process."""
     pid = os.getppid()
@@ -106,6 +114,9 @@ def consent(seconds, generation, cancel=None):
         state = control._load()
         control._require_locked(state, generation)
         _check_cancel(cancel)
+        from . import ask          # (here, not at the top: ask imports this module)
+        if ask.taken():            # one dialog, so one question at a time (#144)
+            raise MirrorError('busy', 'another question is waiting for the person at the keyboard; try again')
         deadline = control.monotonic() + CONSENT_TIMEOUT
         request = {'id': request_id, 'generation': generation, 'instance': state['instance'],
                    'holder': state['held_by'], 'seconds': seconds, 'phase': 'pending',
