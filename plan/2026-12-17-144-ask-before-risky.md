@@ -462,3 +462,10 @@ safe: an ask it cannot show lapses and denies.
   `--via`, `--key`, `--mods` as the grant dialog passes them, a lapse as `via: timeout`; positive audit fields
   asserted in step 6)
 - codex-plan r3 F6 step 10 was light but its only check is a new test => fixed (tier is now standard)
+- claude-diff r1: 6 findings
+- claude-diff r1 F1 a decorated floating window or a window= capture may shift the box by the shadow margin while the result says hidden => fixed (tests/compositor/scenario.py)
+- claude-diff r1 F2 a password field on a layer surface over an empty area is neither masked nor checked => deferred: #144 (step 10, PR 2, lists it under what is not covered in docs/usage.md)
+- claude-diff r1 F3 a field that appears between the box read and the no-box capture is captured unmasked with result none => fixed (b78b00d)
+- claude-diff r1 F4 the walk spends its node and time budget inside frames outside the capture area => fixed (b78b00d)
+- claude-diff r1 F5 none also means the overlapping app exposed no tree => deferred: #144 (step 10, PR 2, says what none means in docs/usage.md)
+- claude-diff r1 F6 a masked multi-monitor capture without max_size holds the whole PPM in memory => rejected: the MCP default max_size of 1280 keeps normal use small; the CLI caller asked for full size
