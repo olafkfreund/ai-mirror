@@ -115,15 +115,24 @@ depends on step 1 only because both edit `a11y.py`.
 
 **How the plan applies those decisions** (mechanics the spec left to the plan; none changes a decision):
 - **Focus inside a batch.** The focus is read once, before the batch. It is trusted only up to the first
-  action that can move it: any `key`, `key_down`, `click` or `drag`. After such an action, later actions in the
-  same batch are judged with **unknown** focus, so a later Enter or Delete asks. `type` without a line break,
-  `move` and `scroll` do not end the trust. So "type a query, press Enter" in a search field still does not
-  ask, and "Tab, Enter" does.
+  action that can move it: any `key`, `key_down`, `click`, `drag`, `mouse_down` or `mouse_up`, and a `type`
+  whose text holds a tab, which the encoder sends as a real Tab press (`src/ai_mirror/input.py:136-140`). After
+  such an action, later actions in the same batch are judged with **unknown** focus:
+  - a later Enter or Delete asks;
+  - a later `type` asks too, because the focus may now be a password field. "Type a name, Tab, type a
+    password" in one batch therefore asks, and so does "click, type".
+  `type` without a tab or line break, `move` and `scroll` do not end the trust. So "type a query, press Enter"
+  in a search field still does not ask. An agent avoids the question honestly by sending the click and the
+  typing as two batches: the focus is read fresh for the second one. The reason text says so.
 - **Held keys.** The remembered set is per generation and is **committed** only when a batch was delivered in
   full. It is **cleared** whenever the helper releases keys: when an ask is shown (`HELPER.cancel()`), when a
-  batch fails or is cancelled (`src/ai_mirror/control.py:1282`), and when the grant ends. A batch judged with
-  carried keys that gets a yes is sent with those keys pressed again first, in the same batch, so what runs is
-  the combo that was approved. On a no nothing is sent and the set stays empty.
+  batch fails or is cancelled (`src/ai_mirror/control.py:1282`), and when the grant ends. After a yes, only
+  carried **modifiers** (Shift, Ctrl, Alt, Super) are pressed again, first, in the same batch, so the combo
+  that runs is the combo that was approved. A carried ordinary key is never pressed again: `key_down` accepts
+  any key (`input.py:146-147`), and a fresh press would be an action nobody approved. It stays released, and
+  the batch's own `key_up` for it is harmless. For the same reason only carried modifiers count when a combo
+  is judged; the key of a combo is always one the batch itself presses. On a no nothing is sent and the set
+  stays empty.
 - **One request at a time, both ways.** An ask refuses with `busy` while a playback request is pending, and a
   playback request refuses with `busy` while an ask is pending. Both checks run under `locked('control')`. A
   request file whose deadline has passed is stale and is removed by whoever finds it.
@@ -149,9 +158,10 @@ depends on step 1 only because both edit `a11y.py`.
 
 ## Steps
 
-A **red run** below always means: the new test file, run against the parent commit's `src/` and `plugin/`
-(keep the test, stash or revert the production change). The expected failure is named. A loader error other
-than the one named is not a red run.
+A **red run** below always means: the new test file, run against the production code (`src/` and `plugin/`)
+of **the parent of the step's commit**, unless the step names another revision; or run before the fix inside
+the same step. Keep the test, stash or revert the production change. The expected failure is named. A loader
+error other than the one named is not a red run.
 
 1. `src/ai_mirror/a11y.py:146-171` (`_node`) and `:466-515` (`_read_back`), `tests/test_a11y_password.py`
    (new): for role `password text`, set no `text` and no `value`, add `"withheld": "password"`; `_read_back`
@@ -177,20 +187,25 @@ than the one named is not a red run.
    → verify by `T test_capture_password.py`: the painter on a synthetic PPM; a valid PNG header and size; each
    of the three values through `control.screenshot`, `control.comparison_capture` and `ocr.read`; and with the
    accessibility bus reported off, all three calls return `not_checked` and make **no** call that enables it.
+   The synthetic frame is not black anywhere, so a black box proves the painter and not the picture.
    Red: `control.screenshot` with a fake password node fails the assertion "result has `password_fields`".
    Deps: 1
-   Traps: no Pillow, no ImageMagick. `screenshot` and `ocr.read` call `subprocess.run` for `grim` directly, not
-   through `guard`: stub `subprocess.run` at each of the three capture seams, or the test runs a real capture.
+   Traps: no Pillow, no ImageMagick. The three capture paths have two different seams. `screenshot` and
+   `ocr.read` call `subprocess.run` for `grim` directly, not through `guard`: stub `subprocess.run` there, or
+   the test runs a real capture. `comparison_capture` calls `control._grim_stdout` (`control.py:1402-1405`),
+   which checks `guard` and starts `subprocess.Popen`, and reads a PNG from it (`:1446`): stub `_grim_stdout`
+   with a small fake process that yields the synthetic frame, and switch that path to PPM when there are boxes.
    Keep the `privacy.refuse` check before the capture exactly where it is (`control.py:1363-1370`). Scaled
    outputs: boxes are layout pixels, the frame may be scaled; convert with the scale the capture used. Never
    stage, commit or push.
    Skills: none
 
 3. `tests/compositor/scenario.py`, `tests/compositor/driver.py`, `tests/compositor/guest.nix`: one guest case.
-   A GTK password entry is on screen: the screenshot's pixels inside its box are black and `password_fields`
-   is `hidden`.
-   → verify by `nix run .#compositor-check` (pass). Red: the same case against the parent's `src/` fails the
-   "pixels are black" assertion.
+   A GTK password entry is on screen: the screenshot's pixels inside its box are black, a known light area
+   beside the entry is **not** black, and `password_fields` is `hidden`.
+   → verify by `nix run .#compositor-check` (pass). Red: the same guest case, kept, against the production code
+   of **the parent of step 2's commit** (before the painter exists) fails the "pixels are black" assertion.
+   Step 3's own parent already has the painter, so it is not the red target.
    Deps: 2
    Traps: needs KVM; runs only in the isolated guest, never on the owner's desktop. If AT-SPI gives no usable
    window-relative extents for GTK in the guest, stop and report: O7 depends on it. Never stage, commit or
@@ -216,8 +231,10 @@ than the one named is not a red run.
    input rule, the password rule, and "Focus inside a batch" above. Key names follow `KEYS` and its aliases
    (`src/ai_mirror/input.py:13-26`).
    → verify by `T test_risk_input.py`: each rule and each combo; a combo built with `key_down` across two
-   actions; a key carried in `held`; "type, Enter" in a single-line search field does not ask; "Tab, Enter" and
-   "click, Enter" from that same field **do** ask. Red: exactly
+   actions; a carried modifier counts and a carried ordinary key does not; "type, Enter" in a single-line
+   search field does not ask; from that same field each of these **does** ask: "Tab, Enter", "click, Enter",
+   "`mouse_down`, `mouse_up`, Enter", "`type` with a tab in the text, then Enter", "Tab, then `type`", and
+   "click, then `type`". Red: exactly
    `AttributeError: module 'ai_mirror.risk' has no attribute 'input_reasons'`.
    Deps: 4
    Traps: pure code, no AT-SPI and no Hyprland calls here; the caller passes facts in. A line break in typed
@@ -274,13 +291,19 @@ than the one named is not a red run.
    - after a yes the focused element in the same window changed: `stale_node`, zero lines sent;
    - `key_down CTRL` delivered in one batch, `ENTER` in the next: it asks as a send combo; on yes the helper
      gets `CTRL` down and then `ENTER`; on no it gets nothing and the held set is empty;
+   - `key_down A` delivered in one batch, then a batch that asks and releases `A`: on yes the helper lines
+     hold **no** press of `A`, only its release;
+   - `set_text` on a `password text` entry named "Account" (no risk word) waits for the answer;
+   - `focus` on a button named "Send" runs at once and writes no request;
    - a batch that fails part-way, and a cancelled one, leave the held set empty, and a following plain Enter is
      judged without `CTRL`.
    Red: the O1 case fails "no write before the answer" and the line-break case fails "`run_batch` was not
    called", because the parent acts at once.
    Deps: 1, 4, 5, 6
    Traps: the gate must sit after `control.require_agent` (`api.py:644`). A no must send nothing of the batch.
-   Reads, `focus`, `set_value` and `select` on non-risky names must not ask. Do not log or return the control's
+   In `a11y_act` (`a11y.py:427-440`): `focus` never asks, whatever the name; `set_text` on a password field
+   always asks, whatever the name; every other action uses the name floor and the dialog rule, so it does not
+   ask on a non-risky name. Do not log or return the control's
    name in errors when observation is paused. Step 1 edits the same file (`a11y.py`): start from its result.
    Skills: none
 
@@ -299,8 +322,9 @@ than the one named is not a red run.
    trip, three guest cases. Typed text with a line break into a text window: (a) answer yes in the dialog, the
    text arrives in that window; (b) answer no, nothing arrives; (c) answer yes while another window is brought
    to the front and kept there: `wrong_target`, nothing arrives in either window.
-   → verify by `nix run .#compositor-check` (pass). Red: case (a) against the parent's `src/` fails "a pending
-   ask exists before the text arrives".
+   → verify by `nix run .#compositor-check` (pass). Red: case (a), kept, against the production code of **the
+   parent of step 7's commit** (before the gate exists) fails "a pending ask exists before the text arrives".
+   Step 9's own parent already has the gate, so it is not the red target.
    Deps: 3, 7
    Traps: needs KVM; runs only in the isolated guest. Never stage, commit or push.
    Skills: none
@@ -364,3 +388,18 @@ safe: an ask it cannot show lapses and denies.
   depends on the a11y step)
 - codex-plan r1 note: "each of the twelve languages" was wrong => fixed (thirteen, named, and the test table is
   keyed by name). The approved spec's Verification says twelve; the decision it records is unchanged.
+- codex-plan r2: 5 findings
+- codex-plan r2 F1 [blocker] pressing every carried key again after a yes could send an ordinary key press
+  nobody approved => fixed ("Held keys": only carried modifiers are pressed again and only they count in a
+  combo; a carried-`A` case checks the helper lines in step 7)
+- codex-plan r2 F2 [blocker] a tab inside `type` is a real Tab press, and `mouse_down` / `mouse_up` were not in
+  the focus rule; a later `type` was not judged => fixed ("Focus inside a batch": both added; after a
+  focus-moving action a later `type` asks; six cases in step 5)
+- codex-plan r2 F3 [blocker] the guest red runs in steps 3 and 9 targeted a revision that already had the fix
+  => fixed (red runs are defined against the parent of the step's commit; step 3 names the parent of step 2's
+  commit and step 9 the parent of step 7's)
+- codex-plan r2 F4 [blocker] `comparison_capture` goes through `_grim_stdout` and `Popen`, not
+  `subprocess.run`, and the pixel check could not tell a mask from a dark picture => fixed (step 2 names both
+  seams; the synthetic frame and the guest case have a known non-black area)
+- codex-plan r2 F5 [blocker] the gate step left password `set_text` and `focus` ambiguous => fixed (step 7
+  states both rules at `a11y.py:427-440` and adds one API-level case each)
