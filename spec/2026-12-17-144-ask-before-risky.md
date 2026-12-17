@@ -176,3 +176,7 @@ Unit tests arm `guard` (`tests/test_invariants.py:57`). "Red" names a run that m
   (`declined`, no dialog). `nix run .#compositor-check` covers the focus round trip: yes, then the text
   arrives in the target window.
 - Whole suite: `python3 -m unittest discover -s tests -v` and `nix flake check`.
+
+## Decisions
+
+Owner, 2026-12-17: every point this spec decided beyond the intent is accepted as written.
