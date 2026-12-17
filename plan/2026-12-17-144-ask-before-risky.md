@@ -19,7 +19,7 @@ tiers:
   7: "heavy — security: the gate in front of every write and every key batch; red run"
   8: "standard — one read-only capability in an existing doctor check, with a regression test"
   9: "heavy — no other reliable check of the focus round trip; red run in the guest"
-  10: "light — documentation and one small docs test"
+  10: "standard — documentation, checked by a new docs test, so not light"
 reviewers:
   - "codex (plan) — agent-team plan reviewer: heavy steps"
   - "claude (diff) — a fresh Claude reviews the steps Codex and agy implement: 1, 2, 3, 4, 5, 9"
@@ -121,6 +121,9 @@ depends on step 1 only because both edit `a11y.py`.
   - a later Enter or Delete asks;
   - a later `type` asks too, because the focus may now be a password field. "Type a name, Tab, type a
     password" in one batch therefore asks, and so does "click, type".
+  - one `type` action is judged as the pieces the encoder sends, in order: it splits the text at every tab
+    and line break (`input.py:137-142`). The text **after** a tab in the same action is a `type` with unknown
+    focus, so `type "name<tab>secret"` asks by itself. A tab at the very end only ends the trust.
   `type` without a tab or line break, `move` and `scroll` do not end the trust. So "type a query, press Enter"
   in a search field still does not ask. An agent avoids the question honestly by sending the click and the
   typing as two batches: the focus is read fresh for the second one. The reason text says so.
@@ -134,8 +137,20 @@ depends on step 1 only because both edit `a11y.py`.
   is judged; the key of a combo is always one the batch itself presses. On a no nothing is sent and the set
   stays empty.
 - **One request at a time, both ways.** An ask refuses with `busy` while a playback request is pending, and a
-  playback request refuses with `busy` while an ask is pending. Both checks run under `locked('control')`. A
-  request file whose deadline has passed is stale and is removed by whoever finds it.
+  playback request refuses with `busy` while an ask exists. Both checks run under `locked('control')`.
+- **The answer slot.** `ask.json` is the one slot, and it stays taken from the request until **its own waiter
+  has read the answer**, not only while it is pending. The dialog's answer changes the phase to approved or
+  denied (as `audio.ui` does, `src/ai_mirror/audio.py:64-72`); the file stays. Only the waiter removes it,
+  under the lock, after reading the phase, and only if the id is still its own (as `audio.py:126-130`). A new
+  ask finds the file and gets `busy`, whatever the phase. A file past its deadline is stale: whoever finds it
+  removes it under the lock after checking the id it read is the id it removes.
+- **Which element.** The focus record also holds the element's identity: its application and its index path
+  from the application root, the same path the a11y ids are built from (`src/ai_mirror/a11y.py:205-220`). After
+  a yes the focus is read again and the identity must be equal, not only role and names.
+- **Who answered.** The dialog calls `_ask-ui confirm|deny <id> --via <via>`, plus `--key` and `--mods` for a
+  key answer, exactly as it does for a grant (`plugin/AgentConfirmDialog.qml:36-37`). The audit event takes
+  its answerer fields from `control._answer_fields` (`src/ai_mirror/control.py:580-583`). A lapse is audited as
+  `ask-denied` with `via: "timeout"`.
 - **Looking for password boxes changes nothing.** The probe walks with `enable=False`
   (`src/ai_mirror/a11y.py:179`). With the accessibility bus off it reports `not_checked` and leaves the bus off.
 - **What the shell reports.** The overlay's IPC handler (`plugin/AgentOverlay.qml:42-45`) gains a read-only
@@ -174,7 +189,8 @@ error other than the one named is not a red run.
    Skills: none
 
 2. `src/ai_mirror/mask.py` (new), `src/ai_mirror/control.py:1337-1400` and `:1437-1456`,
-   `src/ai_mirror/ocr.py:100-112`, `docs/usage.md` (one line for `password_fields`),
+   `src/ai_mirror/ocr.py:100-112`, `src/ai_mirror/mcp.py:217-221`, `docs/usage.md` (one line for
+   `password_fields`),
    `tests/test_capture_password.py` (new).
    - `password_boxes(rect)`: showing `password text` nodes in windows inside `rect`, walked with
      `enable=False`; at most 2000 nodes and 150 ms; boxes from window-relative extents plus the window position
@@ -184,10 +200,14 @@ error other than the one named is not a red run.
    - Boxes: capture as PPM (as `ocr.py:106` does), paint the boxes black in the raw bytes, read the boxes again
      and paint any that moved, write the PNG with `zlib` and `struct` only.
    - `screenshot`, `comparison_capture` and `ocr.read` use the same painter and report `password_fields`.
+   - `mcp._frame_content` (`src/ai_mirror/mcp.py:217-221`) copies a fixed list of keys into what the agent
+     sees: add `password_fields` there, and to the OCR tool's answer.
    → verify by `T test_capture_password.py`: the painter on a synthetic PPM; a valid PNG header and size; each
    of the three values through `control.screenshot`, `control.comparison_capture` and `ocr.read`; and with the
    accessibility bus reported off, all three calls return `not_checked` and make **no** call that enables it.
-   The synthetic frame is not black anywhere, so a black box proves the painter and not the picture.
+   The synthetic frame is not black anywhere, so a black box proves the painter and not the picture. Through
+   `mcp.call_tool`, the JSON the agent gets for an ordinary screenshot, a comparison screenshot and an OCR read
+   holds `password_fields`, including `not_checked`.
    Red: `control.screenshot` with a fake password node fails the assertion "result has `password_fields`".
    Deps: 1
    Traps: no Pillow, no ImageMagick. The three capture paths have two different seams. `screenshot` and
@@ -234,7 +254,8 @@ error other than the one named is not a red run.
    actions; a carried modifier counts and a carried ordinary key does not; "type, Enter" in a single-line
    search field does not ask; from that same field each of these **does** ask: "Tab, Enter", "click, Enter",
    "`mouse_down`, `mouse_up`, Enter", "`type` with a tab in the text, then Enter", "Tab, then `type`", and
-   "click, then `type`". Red: exactly
+   "click, then `type`"; and the single action `type "name<tab>secret"` asks, while `type "name<tab>"` alone
+   does not. Red: exactly
    `AttributeError: module 'ai_mirror.risk' has no attribute 'input_reasons'`.
    Deps: 4
    Traps: pure code, no AT-SPI and no Hyprland calls here; the caller passes facts in. A line break in typed
@@ -247,12 +268,15 @@ error other than the one named is not a red run.
    `tests/test_confirm_wiring.py`.
    - `ask.action(what, generation, cancel)` follows `audio.consent`: release held input, then under
      `locked('control')` re-check the generation, remove a stale request file, refuse with `busy` if an ask or
-     a playback request is pending, and write `ask.json` (id, generation, instance, holder, role, name cut to
-     80 characters, reason, 30-second deadline). Poll every 50 ms with `require_agent(generation)`. Yes: delete
-     the request and return. No or lapse: delete it and raise `MirrorError('declined', …)`.
+     a playback request is pending or any `ask.json` exists, and write `ask.json` (id, generation,
+     instance, holder, role, name cut to
+     80 characters, reason, 30-second deadline, phase `pending`). Poll every 50 ms with
+     `require_agent(generation)`. The waiter reads the phase and removes the file under the lock, id checked,
+     as "The answer slot" says. Approved: return. Denied or lapse: raise `MirrorError('declined', …)`.
    - `audio.consent` (`audio.py:104-112`) gains the mirror check under the same lock: `busy` while `ask.json`
      is pending.
-   - `ask.ui(action, id)` follows `audio.ui` (`audio.py:56-79`), reached as `_ask-ui confirm|deny <id>`.
+   - `ask.ui(action, id, via, key, mods)` follows `audio.ui` (`audio.py:56-79`), reached as
+     `_ask-ui confirm|deny <id> --via <via> [--key <k> --mods <m>]`. It sets the phase; it never deletes.
    - The overlay watches `ask.json` beside `audio.json` (`AgentOverlay.qml:57`). The dialog gets a third kind
      (`AgentConfirmDialog.qml:22`, `:32-36`, `:120-145`): title "Let the agent do this?", the role and name with
      `textFormat: Text.PlainText`, the reason. A grant request wins the dialog over an ask.
@@ -261,8 +285,13 @@ error other than the one named is not a red run.
    → verify by `T test_risk_ask.py`, `T test_audit.py`, `T test_audio_consent.py`, `T test_confirm_wiring.py`:
    confirm, deny, lapse; revoke during the wait (`not_owner`); ask while an ask is pending, ask while playback
    is pending, and playback while an ask is pending (all `busy`); a request file past its deadline is removed
-   and does not block; cancellation removes the request; the events hold no name and no text; the QML check for
-   plain text and for a markup-like name. Red: exactly `ModuleNotFoundError: No module named 'ai_mirror.ask'`
+   and does not block; cancellation removes the request; the QML check for plain text and for a markup-like
+   name. The lost-answer case: the first waiter is paused right after the dialog answered yes; a second ask
+   then gets `busy` and the file is unchanged; the first waiter resumes and returns its yes; a second ask made
+   after that gets its own question and its own answer (a no). The audit cases: a pointer yes has
+   `via: dialog-click` and no key; a key yes has `via: dialog-key` with `key` and `mods`; a
+   lapse has `via: timeout`; every event has `pid` and `by`; none holds the name or any text. Red: exactly
+   `ModuleNotFoundError: No module named 'ai_mirror.ask'`
    for `test_risk_ask.py`, and for `test_audio_consent.py` the assertion "playback is refused while an ask is
    pending" fails.
    Deps: none
@@ -289,6 +318,9 @@ error other than the one named is not a red run.
    - a batch with a line break never reaches `run_batch` before the answer, and never on a no;
    - after a yes the target does not regain focus within 1 second: `wrong_target`, zero lines sent;
    - after a yes the focused element in the same window changed: `stale_node`, zero lines sent;
+   - the same with two fields in one window that share role, name and every other recorded value: focus moves
+     from one to the other during the question: `stale_node`, zero lines sent;
+   - the single action `type "name<tab>secret"`: the helper gets zero lines before the answer;
    - `key_down CTRL` delivered in one batch, `ENTER` in the next: it asks as a send combo; on yes the helper
      gets `CTRL` down and then `ENTER`; on no it gets nothing and the held set is empty;
    - `key_down A` delivered in one batch, then a batch that asks and releases `A`: on yes the helper lines
@@ -403,3 +435,18 @@ safe: an ask it cannot show lapses and denies.
   seams; the synthetic frame and the guest case have a known non-black area)
 - codex-plan r2 F5 [blocker] the gate step left password `set_text` and `focus` ambiguous => fixed (step 7
   states both rules at `a11y.py:427-440` and adds one API-level case each)
+- codex-plan r3: 6 findings
+- codex-plan r3 F1 [blocker] a tab inside one `type` action moves focus before the rest of that text => fixed
+  ("Focus inside a batch": one `type` is judged as the pieces the encoder sends; cases in steps 5 and 7, the
+  second with zero helper lines before the answer)
+- codex-plan r3 F2 [blocker] `password_fields` was dropped by `_frame_content` at the MCP boundary => fixed
+  (step 2 adds the key at `mcp.py:217-221` and to the OCR answer, and checks the agent-visible JSON)
+- codex-plan r3 F3 [blocker] an answer could be lost between the dialog's phase write and the waiter's poll
+  => fixed ("The answer slot": the file stays taken until its own waiter has read it, removal is id-checked
+  under the lock; the paused-waiter case is in step 6)
+- codex-plan r3 F4 [blocker] nothing identified the focused element across the question => fixed ("Which
+  element": application and index path; the two-identical-fields case is in step 7)
+- codex-plan r3 F5 the proposed `_ask-ui` command could not carry who answered => fixed ("Who answered":
+  `--via`, `--key`, `--mods` as the grant dialog passes them, a lapse as `via: timeout`; positive audit fields
+  asserted in step 6)
+- codex-plan r3 F6 step 10 was light but its only check is a new test => fixed (tier is now standard)
