@@ -111,11 +111,17 @@ class Review(Base):
 
     # F2: a yes covers the element that was shown, so an element nobody could read is not covered.
 
-    def test_f2_an_unknown_focus_before_and_after_a_yes_delivers_nothing(self):
+    # The owner's choice (#144): an app that never shows its focus, such as many terminals, is held to
+    # the window check alone.
+    def test_f2_an_unknown_focus_before_and_after_a_yes_is_held_to_the_window(self):
         self.focus_on(None)
         self.send([{'type': 'key', 'keys': ['ENTER']}], 'confirm')
+        self.assertEqual((len(self.asked), self.code(), self.sent()), (1, None, ['P 28']))
+
+    def test_f2_an_unknown_focus_and_another_window_in_front_delivers_nothing(self):
+        self.focus_on(None)
+        self.send([{'type': 'key', 'keys': ['ENTER']}], lambda: setattr(self, 'focus', '0xother'))
         self.assertEqual((len(self.asked), self.code(), self.sent()), (1, 'wrong_target', []))
-        self.assertIn('focused element could not be read', str(self.error))
 
     def test_f2_a_focus_that_became_unreadable_delivers_nothing(self):
         self.focus_on(self.to)

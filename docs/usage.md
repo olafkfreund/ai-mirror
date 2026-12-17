@@ -361,8 +361,9 @@ call, is Ctrl+Enter. The question releases every held key. After a yes the held 
 pressed again before the batch; other held keys stay released. After a yes the target window must
 hold the keyboard again within 1 second (`wrong_target` otherwise), and the focused element must be
 the same one: same application, same place in the tree, same role and name (`stale_node` otherwise).
-If the focused element could not be read before the question, or cannot be read after it, the yes
-cannot be tied to an element and typing is refused with `wrong_target`; nothing is sent. For
+If the focused element could be read on one side of the question but not the other, typing is refused
+with `wrong_target`; nothing is sent. If it could be read on neither side (an app that never shows its
+focus, such as many terminals), only the window check above applies. For
 `a11y_act` the control must still have the same role and name. Observe again after any of these
 errors. A request that is cancelled while the question is open writes nothing, even after a yes.
 
@@ -382,9 +383,8 @@ It does not replace watching what the agent does. It does not cover:
 - a custom control with no name, an icon-only button, or a name that is not in the word tables
   (which hold a fixed set of words in a few languages);
 - an app that is silent to AT-SPI, and a Chromium page without accessibility turned on: the focused
-  element cannot be read, so only the key patterns apply. A typing batch that asks there cannot be
-  approved: after a yes it is refused with `wrong_target`, because the yes cannot be tied to an
-  element. In a terminal without accessibility this means the agent cannot press Enter;
+  element cannot be read, so only the key patterns apply, and after a yes only the window is checked:
+  a field that changes inside the same window is not noticed;
 - an element the application swaps for another with the same role and name at the same place while
   the question is open: the two cannot be told apart;
 - a risky action reached another way: a plain Enter in a single-line field that submits a form, a

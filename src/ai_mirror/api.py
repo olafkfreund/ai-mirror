@@ -551,13 +551,13 @@ def _input_gate(actions, lines, owners, window, generation, cancel, unattended, 
         if probe is not None:
             baseline = probe()
         again = a11y.focused(window)
-        # The yes was for one element. If it could not be read before or cannot be read now, nobody
-        # knows what the batch would land in, so the yes does not cover it.
-        if not focus or not again:
+        # The yes was for one element. An app that never shows its focus (many terminals) is held to the
+        # window check above, by the owner's choice (#144); focus that appears or vanishes is a change.
+        if bool(focus) != bool(again):
             raise MirrorError('wrong_target', 'the focused element could not be read, so the approval cannot '
                                               'be tied to it; nothing was sent. Use a11y_act on the control '
                                               'itself, or focus a field that a11y_find can see, then send again')
-        if again['identity'] != focus['identity']:
+        if focus and again['identity'] != focus['identity']:
             raise MirrorError('stale_node', 'the focused element changed while the question was open; '
                                             'observe again before sending input')
     # Only carried modifiers go down again, first, so the combo that runs is the one approved. A carried

@@ -415,6 +415,7 @@ safe: an ask it cannot show lapses and denies.
 - Step 7, after the review: after a yes, delivery needs the focused element readable before and after and equal (pid, index path, role, name); otherwise `wrong_target`. A focus that became unreadable is now `wrong_target`, not `stale_node`. Consequence: in an app whose focus cannot be read, an Enter that asked can never be delivered. No stable AT-SPI object id is used.
 - Step 7, after the review: the `confirm` baseline probe runs inside the gate, before the final element check; a11y_act's write checks cancellation as well as the grant.
 - Step 8, after the review: only Quickshell's "Function not found" counts as an old overlay; any other failed call makes doctor report `unknown`.
+- Step 7, owner's decision after the review fix (option 1, 2026-12-17): when the focused element can be read on neither side of the question, a yes is held to the window check alone, so agents can still press Enter in terminals without accessibility; readable on only one side is still `wrong_target`.
 
 ## Evidence
 
@@ -445,6 +446,7 @@ safe: an ask it cannot show lapses and denies.
 - 9 red: the same command in a copy of 76b9d11 with step 9's guest case → exit 1; AssertionError: a pending ask exists before the text arrives: ask=None
 - 7: `python3 -B -m unittest discover -s tests` → Ran 743 tests, OK (after the Codex review fixes)
 - 7 red: `python3 -B -m unittest discover -s tests -p test_risk_review.py` against 9d17e3a → FAILED (failures=8); `-p test_confirmation_doctor.py` → FAILED (failures=4)
+- 7: `python3 -B -m unittest discover -s tests` → OK (after the owner's unreadable-focus decision)
 
 ## Review triage
 
