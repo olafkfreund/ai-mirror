@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -355,6 +356,165 @@ def check_form(call, decorated=False):
         wire.close()
 
 
+# -- #144 step 9: the focus round trip of a risky batch, against the real dialog and a real GTK text field.
+
+ask_path = state_path.with_name("ask.json")
+TEXT = "one\ntwo"
+
+
+def typed(name):
+    return (root / f"ask-{name}.txt").read_text()
+
+
+def show_text(name):
+    """A window with one multi-line text field. Every change of its text is written to a file."""
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    window = Gtk.Window(title=f"Fixture {name}")
+    window.set_default_size(300, 200)
+    view = Gtk.TextView()
+    buffer = view.get_buffer()
+    target = root / f"ask-{name}.txt"
+
+    def changed(_buffer):
+        target.write_text(buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True))
+
+    buffer.connect("changed", changed)
+    window.add(view)
+    window.show_all()
+    view.grab_focus()
+    changed(buffer)
+    Gtk.main()
+
+
+def pending_ask():
+    try:
+        return json.loads(ask_path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def active_window():
+    return json.loads(subprocess.check_output(["hyprctl", "activewindow", "-j"], text=True, timeout=2)).get("address")
+
+
+def ask_case(call, marker, error, before, during=None, **arguments):
+    """Send one batch that must ask. The driver answers in the dialog once `marker` exists."""
+    box = {}
+
+    def run():
+        try:
+            box["reply"] = call("input", error=error, **arguments)
+        except BaseException as exc:  # noqa: BLE001 - handed to the main thread
+            box["failed"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    wait_for(lambda: pending_ask() or box, "the question, or the batch's own reply")
+    request = pending_ask()
+    assert request and not box and (typed("notes"), typed("other")) == before, (
+        f"a pending ask exists before the text arrives: ask={request}, reply={box}, "
+        f"notes={typed('notes')!r}, other={typed('other')!r}")
+    wait_for(lambda: not dialog_closed(), "the mapped ask dialog")
+    if during:
+        during()
+    (root / marker).touch()
+    thread.join(25)
+    assert not thread.is_alive(), f"the batch did not return after {marker}"
+    if "failed" in box:
+        raise box["failed"]
+    wait_for(dialog_closed, "dismissed ask dialog")
+    return request, box["reply"]
+
+
+def check_ask(call):
+    from ai_mirror import a11y, host
+
+    pending = call("control", mode="agent")
+    assert pending["owner"] == "pending", pending
+    wait_for(lambda: not dialog_closed(), "mapped grant dialog")
+    (root / "ask-grant-request").touch()
+    generation = wait_for(lambda: owner("agent"), "dialog grant")["generation"]
+    wait_for(dialog_closed, "dismissed grant dialog")
+    apps = [subprocess.Popen(["fixture-form", "show-text", name]) for name in ("other", "notes")]
+    try:
+        def address(name):
+            return next((w["address"] for w in call("windows")["windows"] if w["title"] == f"Fixture {name}"), None)
+
+        notes = wait_for(lambda: address("notes"), "mapped notes window")
+        other = wait_for(lambda: address("other"), "mapped other window")
+        wait_for(lambda: (root / "ask-notes.txt").is_file() and (root / "ask-other.txt").is_file(), "text files")
+        call("window", action="focus", generation=generation, address=notes)
+        batch = dict(generation=generation, window=notes, actions=[{"type": "type", "text": TEXT}])
+
+        # (a) yes: the question comes first, and the text then arrives in the window it was meant for.
+        request, reply = ask_case(call, "ask-yes-request", False, ("", ""), **batch)
+        assert reply["acked"] == 3, reply  # the text, Enter, the text
+        wait_for(lambda: typed("notes") == TEXT, f"the text in the notes window, got {typed('notes')!r}")
+        assert typed("other") == "", typed("other")
+        wait_for(lambda: audit_has("ask-confirmed", "dialog-key", rule="input"), "audited yes")
+        print(f"(a) yes: asked as {request['role']!r} before any text, then {TEXT!r} arrived in the notes window",
+              flush=True)
+
+        # How long the gate's focus read takes on a real GTK application (step 7 left this unmeasured).
+        wait_for(lambda: active_window() == notes, "focus back on the notes window")
+        times = []
+        for _ in range(20):
+            start = time.perf_counter()
+            focus = a11y.focused(notes)
+            times.append((time.perf_counter() - start) * 1000)
+        assert focus and focus["multi_line"], focus
+        times.sort()
+        print(f"a11y.focused on the GTK text window: median {times[10]:.1f} ms, min {times[0]:.1f} ms, "
+              f"max {times[-1]:.1f} ms over 20 reads; role {focus['role']!r}, identity {focus['identity']}",
+              flush=True)
+
+        # (b) no: nothing arrives, and the grant is kept.
+        request, reply = ask_case(call, "ask-no-request", True, (TEXT, ""), **batch)
+        assert reply["code"] == "declined", reply
+        time.sleep(0.7)
+        assert (typed("notes"), typed("other")) == (TEXT, ""), (typed("notes"), typed("other"))
+        assert owner("agent")["generation"] == generation, owner("agent")
+        wait_for(lambda: audit_has("ask-denied", "dialog-key", rule="input"), "audited no")
+        print(f"(b) no: {reply['code']}, nothing arrived, grant kept", flush=True)
+
+        # (c) yes, but another window was brought to the front during the question and stays there.
+        wait_for(lambda: active_window() == notes, "focus back on the notes window")
+
+        def bring_other_forward():
+            subprocess.run(["hyprctl", "dispatch", host.window_dispatch("focus", other)], check=True, timeout=5,
+                           stdout=subprocess.DEVNULL)
+
+        request, reply = ask_case(call, "ask-other-request", True, (TEXT, ""), bring_other_forward, **batch)
+        assert reply["code"] == "wrong_target", reply
+        time.sleep(0.7)
+        assert (typed("notes"), typed("other")) == (TEXT, ""), (typed("notes"), typed("other"))
+        assert active_window() == other, (active_window(), other)
+        print(f"(c) yes with another window in front: {reply['code']}, nothing arrived in either window",
+              flush=True)
+        assert call("control", mode="off")["owner"] == "off"
+    finally:
+        for app in apps:
+            app.terminate()
+        for app in apps:
+            app.wait(timeout=5)
+
+
+if sys.argv[1:2] == ["show-text"]:
+    show_text(sys.argv[2])
+    sys.exit(0)
+if sys.argv[1:] == ["check-ask"]:
+    from ai_mirror import a11y
+    a11y.ensure_enabled()
+    try:
+        with connect("ordinary") as tool:
+            check_ask(tool)
+    finally:
+        a11y.release_bus()
+    (root / "ask-passed").touch()
+    sys.exit(0)
 if sys.argv[1:] in (["show-form"], ["show-decorated-form"]):
     show_form(sys.argv[1] == "show-decorated-form")
     sys.exit(0)

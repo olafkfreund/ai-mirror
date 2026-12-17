@@ -410,6 +410,7 @@ safe: an ask it cannot show lapses and denies.
 - Step 8: doctor reports a separate `ask` field (`supported`, `unsupported`, `unknown`, with `ask_reason`) beside the unchanged `status`; an overlay that answers without `ask` is `unsupported`; when the launcher check is `unverified` no kinds query is made.
 - Step 8: doctor runs `qs list` twice, once per query.
 - Step 10: the not-covered list also names the routes that never ask (a plain Enter that submits a form, menu shortcuts, `launch`, `window`, clipboard writes), and the docs say words outside the word tables are not caught.
+- Step 9: `guest.nix` is unchanged; cases (b) and (c) check nothing arrived as the content unchanged 0.7 s after the reply; in case (c) the scenario brings the other window forward itself while the question is open.
 
 ## Evidence
 
@@ -436,6 +437,8 @@ safe: an ask it cannot show lapses and denies.
 - 8 red: the same test file against 5b4bae4 → FAILED (failures=2, errors=4): KeyError: 'ask'
 - 10: `python3 -B -m unittest discover -s tests -p test_docs_limits.py` → OK (6 tests); full suite → OK (733 tests)
 - 10 red: the same test file against 3078b3c → FAILED (failures=12): no section named 'What the check does not cover'
+- 9: `env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SYSTEM_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS nix run .#compositor-check` → exit 0; (a) yes: asked before any text, then the text arrived; (b) no: declined, nothing arrived, grant kept; (c) another window in front: wrong_target, nothing arrived; a11y.focused median about 87 ms on the guest's GTK window
+- 9 red: the same command in a copy of 76b9d11 with step 9's guest case → exit 1; AssertionError: a pending ask exists before the text arrives: ask=None
 
 ## Review triage
 
