@@ -407,6 +407,8 @@ safe: an ask it cannot show lapses and denies.
 - 3: `env -u DISPLAY … nix run .#compositor-check` (after the Claude diff review F1 cases) → exit 0; decorated floating GTK3 window with its shadow kept (xdg geometry 38, 34, 340, 207): entry black on the region capture and the window= capture, light one pixel outside all four edges, password_fields=hidden; mask offset (0, 0)
 - 2: `python3 -B -m unittest discover -s tests -p test_capture_password.py -k wide_frame` → OK; full suite OK (after the PR review P2 fix)
 - 2 red: the same test before the fix → AssertionError: 100000 not less than 1000
+- 4: `python3 -B -m unittest discover -s tests -p test_risk_words.py` → OK; `python3 -B -m unittest discover -s tests` → OK
+- 4 red: `python3 -B -m unittest discover -s tests -p test_risk_words.py` without src/ai_mirror/risk.py → ImportError: Failed to import test module: test_risk_words
 
 ## Review triage
 

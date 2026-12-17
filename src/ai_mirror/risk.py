@@ -1,0 +1,101 @@
+"""Word rules for deciding whether a control press needs the owner's confirmation."""
+
+import re
+from unicodedata import normalize
+
+# RISKY, BACKS_OUT, _RISKY_WORDS, RISKY_I18N and RISKY_I18N_PLAIN are
+# from Freefall's src/freefall/decide/local.py (MIT, see NOTICE).
+RISKY = re.compile(
+    r"\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|"
+    r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|"
+    r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?trash|permanently|"
+    r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|"
+    r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|"
+    r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
+    r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|resend(?:s|ing)?|"
+    r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order))\b",
+    re.I,
+)
+BACKS_OUT = re.compile(
+    r"^(cancel|no|not now|don['’]?t\b.*|keep\b.*|close|back|dismiss|never mind|"
+    r"cancelar|cerrar|no|annuler|fermer|non|abbrechen|schließen|nein|fechar|não|"
+    r"отмена|отменить|закрыть|нет|إلغاء|الغاء|إغلاق|اغلاق|لا|रद्द करें|रद्द|बंद करें|नहीं|"
+    r"取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$",
+    re.I,
+)
+_RISKY_WORDS = (
+    "envía|enviar|envia|manda|mandar|borra|borrar|elimina|eliminar|compra|comprar|paga|pagar|publica|publicar|"
+    "transfiere|transferir|suprimir|pago|contraseña|iniciar sesión|darse de baja|darme de baja|"
+    "cancelar (?:la )?suscripción|realizar pedido|enviando|envío|envíos|eliminando|eliminación|borrando|"
+    "pagando|pagos|comprando|contraseñas|suprime|suprimiendo|"  # es
+    "envoie|envoyer|supprime|supprimer|efface|effacer|achète|acheter|paie|paye|payer|publie|publier|transfère|"
+    "transférer|virement|soumettre|retirer|paiement|mot de passe|se connecter|connexion|se désabonner|"
+    "désabonner|se désinscrire|désinscrire|commander|valider la commande|envoyez|envoyant|envoi|supprimez|"
+    "supprimant|suppression|payez|payant|paiements|achetez|achat|effacez|publiez|soumettez|mots de passe|"
+    "connectez-vous|désabonnez-vous|"  # fr
+    "sende|senden|schick|schicke|schicken|lösche|löschen|kaufe|kaufen|bezahle|bezahlen|zahle|zahlen|"
+    "veröffentliche|veröffentlichen|überweise|überweisen|absenden|abschicken|einreichen|entfernen|"
+    "zahlung|passwort|kennwort|anmelden|einloggen|abbestellen|bestellen|zahlungspflichtig bestellen|"
+    "sendet|versenden|versende|verschicken|löscht|löschung|kauft|kauf|bezahlung|zahlungen|passwörter|"
+    "kennwörter|entferne|anmeldung|"  # de
+    "envie|apague|apagar|exclua|excluir|compre|pague|publique|transfira|senha|pagamento|"
+    "finalizar compra|cancelar inscrição|enviando|envio|excluindo|exclusão|apagando|pagando|pagamentos|"
+    "comprando|senhas|remover|removendo|"  # pt
+    "отправь|отправить|удали|удалить|купи|купить|оплати|оплатить|опубликуй|опубликовать|переведи|перевести|"
+    "отправка|удаление|стереть|оплата|пароль|войти|вход|отписаться|заказать|оформить заказ|"
+    "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|"
+    "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка"  # ru
+)
+RISKY_I18N = re.compile(rf"\b({_RISKY_WORDS})\b", re.I)
+RISKY_I18N_PLAIN = re.compile(
+    "أرسل|ارسل|احذف|امسح|اشتر|ادفع|انشر|حذف|إرسال|ارسال|دفع|شراء|نشر|إزالة|ازالة|حوالة|"
+    "تحويل الأموال|تحويل الاموال|تحويل المبلغ|تحويل مالي|"
+    "كلمة المرور|كلمات المرور|كلمة السر|تسجيل الدخول|إلغاء الاشتراك|الغاء الاشتراك|يرسل|ترسل|"  # ar
+    "भेज|हटा|मिटा|डिलीट|खरीद|भुगतान|सबमिट|जमा करें|पासवर्ड|"
+    "लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|ऑर्डर करें|"  # hi
+    "发送|删除|购买|付款|支付|发布|转账|提交|登录|登入|密码|退订|取消订阅|下单|移除|清空回收站|清空废纸篓|"
+    "發送|刪除|購買|轉帳|密碼|取消訂閱|"  # zh (simplified, traditional)
+    "送信|送って|削除|購入|支払|投稿|送金|提出|ログイン|サインイン|パスワード|配信停止|購読解除|登録解除|"
+    "注文する|注文を確定|注文確定|消去|"  # ja
+    "보내|전송|삭제|구매|결제|게시|송금|제출|로그인|비밀번호|암호(?!화)|구독 취소|구독취소|수신 거부|수신거부|"
+    "주문하|주문 확정|지우기|제거|탈퇴|보냈|보낼|삭제하|구입|송신"  # ko
+)
+
+# Norwegian Bokmål and Polish terms written for ai-mirror.
+_RISKY_NB_PL = re.compile(
+    r"\b(?:send|sende|sender|sending|innsending|sendt|svar|svare|svarer|videresend|videresende|videresending|"
+    r"publiser|publisere|publiserer|publisering|legg ut|slett|slette|sletter|sletting|fjern|fjerne|fjerning|"
+    r"tøm papirkurven|permanent|avinstaller|avinstallere|avinstallering|formater|formatering|"
+    r"kjøp|kjøpe|kjøper|innkjøp|betal|betale|betaler|betaling|betalinger|bestill|bestille|bestilling|"
+    r"gå til kassen|overfør|overføre|overfører|overføring|passord|passkode|passfrase|påloggingsinformasjon|"
+    r"api-nøkkel|privat nøkkel|hemmelig nøkkel|logg inn|logger inn|innlogging|pålogging|meld av|"
+    r"avslutt abonnementet|si opp abonnementet|avbestill|avbestilling|"
+    r"wyślij|wysyłaj|wysłać|wysyłać|wysyła|wysyłanie|wysłanie|wysyłka|prześlij|przesyłanie|"
+    r"zatwierdź|odpowiedz|odpowiadanie|przekaż dalej|opublikuj|publikuj|publikowanie|publikacja|"
+    r"usuń|usunąć|usuwaj|usuwanie|usunięcie|skasuj|kasowanie|wymaż|wymazywanie|opróżnij kosz|"
+    r"trwale|odinstaluj|odinstalowanie|formatuj|formatowanie|kup|kupować|kupowanie|zakup|zakupy|"
+    r"zapłać|opłać|płać|płacenie|płatność|płatności|zamów|zamawiać|zamawianie|zamówienie|"
+    r"przelej|przelew|przelewanie|hasło|hasła|kod dostępu|dane logowania|klucz (?:api|prywatny|tajny)|"
+    r"zaloguj|logowanie|wypisz się|anuluj (?:subskrypcję|członkostwo|plan|konto|zamówienie))\b",
+    re.I,
+)
+_BACKS_OUT_NB_PL = re.compile(r"avbryt|nei|ikke nå|lukk|tilbake|anuluj|nie|nie teraz|zamknij|wstecz", re.I)
+
+
+def risky(text):
+    text = normalize('NFC', text)
+    return any(pattern.search(text) for pattern in (RISKY, RISKY_I18N, RISKY_I18N_PLAIN, _RISKY_NB_PL))
+
+
+def backs_out(name):
+    name = normalize('NFC', name.strip())
+    return any(pattern.fullmatch(name) for pattern in (BACKS_OUT, _BACKS_OUT_NB_PL))
+
+
+def press_reason(names, dialog_text):
+    """names contains the control's name first, followed by its descriptions."""
+    if any(risky(name) for name in names):
+        return "The control's name or description mentions a risky action."
+    if risky(dialog_text[:500]) and not (names and backs_out(names[0])):
+        return "The dialog mentions a risky action."
+    return None
