@@ -409,6 +409,7 @@ safe: an ask it cannot show lapses and denies.
 - Step 8: `tests/test_confirm_wiring.py` changes too: its regex pinned the IPC handler to one function.
 - Step 8: doctor reports a separate `ask` field (`supported`, `unsupported`, `unknown`, with `ask_reason`) beside the unchanged `status`; an overlay that answers without `ask` is `unsupported`; when the launcher check is `unverified` no kinds query is made.
 - Step 8: doctor runs `qs list` twice, once per query.
+- Step 10: the not-covered list also names the routes that never ask (a plain Enter that submits a form, menu shortcuts, `launch`, `window`, clipboard writes), and the docs say words outside the word tables are not caught.
 
 ## Evidence
 
@@ -433,6 +434,8 @@ safe: an ask it cannot show lapses and denies.
 - 7 red: the same two test files against 76b9d11 → test_risk_ask FAILED (failures=10): Lists differ: [] != [[]] (a risky name did not wait); test_risk_input FAILED (failures=10, errors=5): a line break reached run_batch before the answer
 - 8: `python3 -B -m unittest discover -s tests -p test_confirmation_doctor.py` → OK (14 tests); full suite → OK (727 tests)
 - 8 red: the same test file against 5b4bae4 → FAILED (failures=2, errors=4): KeyError: 'ask'
+- 10: `python3 -B -m unittest discover -s tests -p test_docs_limits.py` → OK (6 tests); full suite → OK (733 tests)
+- 10 red: the same test file against 3078b3c → FAILED (failures=12): no section named 'What the check does not cover'
 
 ## Review triage
 
