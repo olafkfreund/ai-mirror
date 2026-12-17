@@ -4,27 +4,27 @@ issue: 149
 spec: spec/2026-12-17-149-targeting-wait-privacy.md
 coders:
   1: codex    # independent: new module and its tests only; the owner's team (Codex, agy, Fable lead)
-  2: claude   # Fable (model fable, high): heavy, touches the gate; Fable leads
-  3: claude   # Fable, same session as 2: heavy (concurrency), sequential after 2
+  2: claude   # Fable session A (model fable, high): heavy, the gate; Fable leads
+  3: claude   # Fable session B, in parallel with 2 in its own worktree: heavy (concurrency), independent of 2
   4: agy      # independent once 2 is integrated; owns its run_batch hunk and the QML
-  5: codex    # independent once 1 and 2 are integrated; owns screenshot marks and input mark
-  6: codex    # same Codex session as 5, sequential: wait predicates reuse 1 and 3
+  5: codex    # independent once 1, 2 and 7 are integrated; owns marks
+  6: codex    # same Codex session as 5, after 5 is integrated: wait predicates
   7: agy      # independent: a11y.py and measured.md only
-  8: codex    # independent once 1 is integrated: compare only
+  8: codex    # independent once 1 is integrated: comparison capture and compare
   10: claude  # Fable: heavy, privacy (PR B)
-  11: claude  # Fable, same session as 10: heavy, the gate and the dialog (PR B)
+  11: claude  # Fable, same session as 10: heavy, the gate, watchdog and dialog (PR B)
 tiers:
   1: "standard — new stdlib module with round-trip tests"
   2: "heavy — changes which pointer lines the ownership gate admits"
   3: "heavy — concurrency between the event reader and waiters"
-  4: "standard — run_batch writer plus QML drawing, unit tests and a live check"
+  4: "standard — run_batch writer plus QML drawing, with a recheck test and a live check"
   5: "heavy — a new way to aim input (marks) that must refuse stale frames"
   6: "standard — read-only predicates reusing existing seams, unit tests"
-  7: "standard — local a11y logic with a fallback, unit tests and a measurement"
-  8: "standard — compare metadata from synthetic images"
+  7: "standard — local a11y logic with a fallback, parity tests and a measurement"
+  8: "standard — capture format change under existing guards, synthetic-image tests"
   9: "light — one comment, grep check"
   10: "heavy — privacy: what private pixels reach the agent"
-  11: "heavy — new owner state in the gate, dialog and watchdog"
+  11: "heavy — new owner state in the gate, watchdog and dialog"
 reviewers:
   - codex        # plan review (agent-team default)
   - codex-diff   # PR A diff review of steps 2-4 and 7 (Fable and agy)
@@ -47,68 +47,39 @@ files:
   - src/ai_mirror/measured.md
   - plugin/AgentOverlay.qml
   - plugin/AgentConfirmDialog.qml
-  - plugin/ConfirmKeys.js
   - tests/**
-  - tests/compositor/scenario.py
   - docs/usage.md
 dependencies: []
 ---
 
 # Plan: Agent targeting, event-driven wait and privacy masking
 
-This plan implements the approved spec in two PRs from one branch line.
+This plan implements the approved spec (reopened for codex r1) in two PRs.
 
 - **PR A**, branch `feat/149-targeting-wait-privacy`: steps 1–9 (O1–O4,
   O6, O7, O9, O10).
 - **PR B**, branch `feat/149b-mask-handoff`: steps 10–11 (O5, O8).
-  - It is cut from PR A's head after PR A merges.
+  - It is cut after PR A merges.
   - Both are rebased onto master once #147 merges.
 
-**Lead and roles:**
-- Fable leads the heavy steps.
-- Codex and agy take the independent ones.
-- Opus manages: integrates, runs every check and commits.
-
-**Workers run in linked worktrees** (`worktree: feat/149-…`) and never
-stage or commit. Fable runs untiered (`model: fable, effort: high`): the
-tiered heavy route refuses Fable as `off_ladder` (#146).
-
-**Settled decisions carried from the spec:**
-- `image.py` is stdlib only. It reads grim's `-t ppm` output and writes PNG
-  with `zlib`. Plain captures keep grim's PNG.
-- **Hit-test rule:**
-  - a Top or Overlay layer (except the frame and baseline) gives `covered`;
-  - a fullscreen window wins;
-  - one floating window wins; two floating give `ambiguous`;
-  - a tiled window wins;
-  - nothing gives `no_window`.
-  Pointer lines of a `--window W` batch are admitted when they hit W.
-  Keyboard lines wait up to 500 ms for focus on W.
-- `wait` is event-driven only while this server's agent holds control and
-  `events.RUNNING` is true. Each block is capped at 0.5 s, and the reply
-  carries `via: events | poll`.
-- **Highlight:** written to `target.json`, drawn on the existing frame
-  surface, 120 ms pause per new target, policy key `highlight`.
-- **Marks:** `e1…eN` (at most 200), stored in `FRAMES[frame]`. A mark from
-  any frame other than this server's newest marked frame raises
-  `stale_frame`.
-- **Masking:** refused when the private window is focused, the cursor is
-  inside it, or it moved or opened during the capture. Rects get 2 px of
-  padding. `mask_private: false` restores outright refusal.
-- **Handoff:**
-  - owner `handoff`, generation bumped, `limit` 30–300 s, `reason` at most
-    120 characters;
-  - `control resume` is owner-only;
-  - a corner card that does not take keyboard focus, `ConfirmKeys`
-    unchanged;
-  - unattended grants refused.
+**Roles:**
+- Fable leads the heavy steps. Codex and agy take the independent ones.
+- Opus manages: integrates, runs every check, writes `docs/usage.md` and
+  commits.
+- **Workers:**
+  - run in linked worktrees and never stage or commit;
+  - do not edit `docs/usage.md`. Each reports the user-facing change, and
+    the manager writes the docs at integration, so no two steps share that
+    file;
+  - Fable runs untiered (`model: fable, effort: high`), because the tiered
+    heavy route refuses Fable as `off_ladder` (#146).
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 A click hit-tests; click then type into an unfocused window works in one batch | tests/test_hit_test.py; live check of a `[click, type]` batch on unfocused Chromium | pre-merge |
-| O2 wait returns within one event while the reader runs; polls otherwise | tests/test_wait_events.py (fires within 100 ms of notify; `via` field) | pre-merge |
+| O1 A click hit-tests; click then type into an unfocused window works in one batch | tests/test_hit_test.py; live `[click, type]` batch on unfocused Chromium | pre-merge |
+| O2 wait returns within one event while the reader runs; polls otherwise and for owner | tests/test_wait_events.py | pre-merge |
 | O3 The frame outlines the target before each pointer action, no new surface | tests/test_highlight.py; live grim of the outline | pre-merge |
 | O4 Screenshots return marks; input accepts a current mark, refuses a stale one | tests/test_marks.py; live `click e<n>` on the test page | pre-merge |
 | O5 A private window is blacked out instead of refusing; unsafe cases refuse | tests/test_masking.py; live private Chromium screenshot | pre-merge |
@@ -121,200 +92,368 @@ tiered heavy route refuses Fable as `off_ladder` (#146).
 ## Steps
 
 Test commands run as `PYTHONPATH=tests python3 -B -m unittest <modules>`.
-`python3 -m unittest tests.x` fails to import `test_invariants`.
+`python3 -m unittest tests.x` fails to import `test_invariants`. Every
+heavy step gets a red run first, on the pre-step tree.
 
-1. `src/ai_mirror/image.py` (new), `tests/test_image.py` (new): implement
-   the image module.
-   - PPM parse (P6, maxval 255);
-   - `fill`, `outline` and `label` (3×5 bitmap of `e0-9`, ×3);
-   - `changed_box(a, b, block=8)`;
-   - `to_png(img)` (IHDR, one zlib IDAT, filter 0, `zlib.crc32`);
-   - refuse more than 3840×2160 with `ValueError`.
+1. **`src/ai_mirror/image.py` (new), `tests/test_image.py` (new).**
+   - **Functions:**
+     - `read_ppm(bytes)`: P6, maxval 255, header comments allowed;
+     - `fill(img, rect)`;
+     - `outline(img, rect, width=2)`;
+     - `label(img, x, y, text)`: a 3×5 bitmap of `e0-9`, scaled ×3,
+       white on black;
+     - `changed_box(a, b, block=8) -> rect | None`;
+     - `to_png(img)`: IHDR, one zlib IDAT, filter 0 per row, CRCs from
+       `zlib.crc32`.
+   - **Bounds:** rects are clipped to the image. An image larger than
+     3840×2160 raises `ValueError`.
+
    → verify by `PYTHONPATH=tests python3 -B -m unittest test_image`. The
-   PNG must decode back through zlib to the same pixels, with valid CRCs.
+   PNG must decompress back to the same pixels, with valid CRCs and
+   correct box maths.
    Deps: none
-   Traps: stdlib only; no file I/O in the module beyond bytes in and out.
+   Traps: stdlib only; bytes in, bytes out, no file I/O.
    Skills: none
 
-2. `src/ai_mirror/host.py` (new `window_at`), `src/ai_mirror/control.py`
-   (`run_batch` 1226ff, `_require_target` 1131, `_require_focus` 941),
-   `src/ai_mirror/api.py` (the input reply gets `hit`), `tests/test_hit_test.py`
-   (new):
-   - `window_at(x, y, windows, layers, baseline)` follows the stacking rule
-     above, over visible workspaces only.
-   - In `run_batch`, for a `--window W` batch, `M`/`B` lines are admitted
-     when the hit is W. Any other hit gives `wrong_target`, carrying the
-     reason; a private hit gives `sensitive`.
-   - Before the first keyboard line after a click, poll focus every 25 ms
-     for up to 500 ms, then `wrong_target`.
-   - The per-line `require_agent` and the recheck order are unchanged.
-   - Without `--window`, return `hit` and do not refuse.
+2. **`src/ai_mirror/host.py`, `src/ai_mirror/control.py`,
+   `src/ai_mirror/api.py`, `tests/test_hit_test.py` (new).**
+   - **`host.windows()` rows** (`host.py:303` keys) gain `pinned`.
+   - **New `host.window_at(x, y, windows, layers)`** returns `(address |
+     None, reason)` over visible workspaces, with pinned floating windows
+     counted on their monitor:
+     1. any Top or Overlay layer containing the point gives `covered`. Only
+        `omarchy-ai-mirror-frame` is exempt; the baseline is not;
+     2. a window with missing or zero geometry on that monitor gives
+        `ambiguous`;
+     3. a fullscreen window wins only when no floating or pinned window
+        contains the point, otherwise `ambiguous`;
+     4. else exactly one floating or pinned window wins; two or more give
+        `ambiguous`;
+     5. else the tiled window; none gives `no_window`.
+   - **Private hits always raise `sensitive`.**
+   - **The point checked:** an `M` line at its coordinates; a `B` or `S`
+     line at the cursor read just before it (`cursorpos` through
+     `host.ctl`).
+   - **`run_batch` (`control.py:1226`) with `--window W`** (W a window
+     address):
+     - pointer lines are admitted when the hit is W, even if W is
+       unfocused. This replaces `_require_focus` (`:941`) for pointer lines
+       only;
+     - any other hit gives `wrong_target`, carrying the reason;
+     - before the first keyboard line after a click, focus is polled every
+       25 ms for up to 500 ms, else `wrong_target`.
+   - **Layer-address targets** (`_require_target` `:1131`) are unchanged.
+   - **Without `--window`,** the reply gets `hit` and the click proceeds,
+     except on a private hit.
+   - **New helper `_recheck_line(...)`,** used after any pause. It runs, in
+     this order: cancellation, `_require_target`, the layout and frame
+     check, the hit-test for pointer lines, then `require_agent`. Any
+     failure sends `C`.
+
    → verify by `PYTHONPATH=tests python3 -B -m unittest test_hit_test test_window_verified test_input_confirm test_verified_input test_layer_typing`.
-   Red run first, on the pre-step tree.
+   Tests:
+   - every `window_at` case in the spec;
+   - a `B` line hit-tested at the cursor;
+   - a click on an unfocused W, then typing, passes;
+   - a wrong hit sends nothing;
+   - a target changed during the focus wait sends no further line and
+     releases input.
    Deps: none
    Traps:
-   - `run_batch` rechecks before every helper line and sends `C` on failure
-     (AGENTS.md).
-   - Never resolve a point with a pointer move.
-   - Layer baseline by address (#146 step 4).
+   - The recheck before every helper line stays, and `C` is sent on
+     failure (AGENTS.md).
+   - Never resolve a point by moving the pointer.
+   - The `host.ctl` dispatch guard rules apply.
    Skills: none
 
-3. `src/ai_mirror/events.py` (`Recorder` 75ff: `threading.Condition` on
-   `self.lock`, `notify_all` in `add`/`gap`/`clear`, new
-   `wait_for(after_seq, timeout)`), `src/ai_mirror/wait.py` (`until` 236,
-   `poll` 258), `src/ai_mirror/mcp.py` (passes the recorder),
-   `tests/test_wait_events.py` (new):
-   - The event path is used for `window_class`, `window_title`,
-     `workspace`, `monitor`, `layout` and `layer`, when the grant is held,
-     the reader is running and `caught_up()` is true.
-   - Each block is capped at 0.5 s.
-   - The result gets `via`.
+3. **`src/ai_mirror/events.py`, `src/ai_mirror/wait.py`,
+   `src/ai_mirror/mcp.py`, `tests/test_wait_events.py` (new).**
+   - **`Recorder` (`events.py:75`):**
+     - a `threading.Condition` on `self.lock`;
+     - `notify_all` in `add`, `gap` and `clear`, and `clear` increments
+       `epoch`;
+     - `snapshot() -> (seq, epoch)`;
+     - `wait_for(snap, timeout) -> bool`.
+   - **`wait.until` (`wait.py:236`) and `poll` (`:258`),** for
+     `window_class`, `window_title`, `workspace`, `monitor`, `layout` and
+     `layer`:
+     1. take `snapshot()` first;
+     2. check the prerequisite outside the lock, and return if it holds;
+     3. if this server's agent holds control, `events.RUNNING` is true and
+        `caught_up(min(0.25, remaining))` is true, then
+        `wait_for(snap, min(0.5, remaining))`. Otherwise sleep `INTERVAL`;
+     4. after waking, check cancellation and eligibility again, then go
+        back to step 1.
+   - **`owner`** always polls.
+   - **The reply** gets `via: events | poll`.
+   - **`mcp.py`** passes the recorder.
+
    → verify by `PYTHONPATH=tests python3 -B -m unittest test_wait_events test_events test_privacy_hardening`.
-   Red run first.
+   Tests:
+   - an event between the snapshot and the probe still wakes the waiter;
+   - `clear` wakes it;
+   - cancellation and expiry;
+   - `poll` without a grant or reader, and for `owner`;
+   - confirmed within 100 ms of the notify.
    Deps: none
    Traps:
-   - The prerequisite is checked before any blocking. Something that already
-     holds never transitions (the `wait.py` docstring).
-   - Never hold the recorder lock while calling `hyprctl`.
+   - Never hold the lock while calling `hyprctl`.
    - The CLI has no recorder.
+   - A prerequisite that already holds never transitions.
    Skills: none
 
-4. `src/ai_mirror/control.py` (`run_batch`: write
-   `$XDG_RUNTIME_DIR/ai-mirror/target.json` atomically before the first
-   pointer line of each new target more than 8 px away, then sleep 120 ms;
-   skipped when the observation policy key `highlight` is false),
-   `src/ai_mirror/api.py` (the `observation` policy key),
-   `plugin/AgentOverlay.qml` (a `FileView` on `target.json` plus a
-   `Rectangle` in each frame `PanelWindow` at `box` minus the screen's
-   `x`/`y`, shown while agent, generation equal and `until` not passed, with
-   a hide `Timer`), `tests/test_highlight.py` (new), `docs/usage.md`.
+4. **`src/ai_mirror/control.py`, `src/ai_mirror/api.py`,
+   `plugin/AgentOverlay.qml`, `tests/test_highlight.py` (new).**
+   - **`run_batch`:** before the first pointer line of each new target
+     (more than 8 px from the last), atomically write
+     `$XDG_RUNTIME_DIR/ai-mirror/target.json`:
+     `{"generation", "box": [x,y,w,h], "until": now + 0.6}`.
+     - The box is global: the hit window's rect, or a 24 px square centred
+       on a bare point.
+     - Then sleep 120 ms, then run `_recheck_line` from step 2.
+   - **The observation policy key `highlight`** (default on), handled in
+     `api.py` next to the other keys, turns off both the write and the
+     sleep.
+   - **QML:**
+     - a `FileView` on `target.json`, like `audioFile`;
+     - in each frame `PanelWindow` (`AgentOverlay.qml:113`), one
+       `Rectangle` at `box` minus `modelData.x`/`modelData.y`;
+     - visible while `root.agent`, the generation equals
+       `controlState.generation`, and `Date.now()/1000 < until`;
+     - a `Timer` hides it at `until`.
+
    → verify by `PYTHONPATH=tests python3 -B -m unittest test_highlight test_hit_test`
-   and `nix build .#plugin`. The live outline is checked by the manager.
+   and `nix build .#plugin`.
+   Tests:
+   - the file is written before the pointer line;
+   - the policy off skips the write and the sleep;
+   - a target changed during the sleep sends nothing and releases input.
    Deps: 2
    Traps:
    - No new `PanelWindow` and no mask change (#78).
    - The plugin dir has no symlinks.
-   - The sleep happens after the recheck. `require_agent` runs again before
-     the line.
    Skills: none
 
-5. `src/ai_mirror/control.py` (`screenshot` 1385: `marks` captures PPM via
-   `-t ppm`, draws through `image.py`, encodes PNG), `src/ai_mirror/a11y.py`
-   (a read-only call for interactive nodes in a rect),
-   `src/ai_mirror/mcp.py` (`_frame_content` 254 stores `marks`;
-   `from_frame` 325 resolves `mark`), `src/ai_mirror/input.py` (the `click`
-   action accepts `mark` and `frame` instead of x/y), `src/ai_mirror/api.py`,
-   `src/ai_mirror/cli.py` (`--marks`), `tests/test_marks.py` (new),
-   `docs/usage.md`.
-   - Mark rules: interactive roles, global bounds only, at least 50%
-     inside, the window visible and not private, reading order, at most
-     200, names at most 80 characters.
-   - `"ocr"` adds OCR lines for windows without a11y marks.
+5. **`src/ai_mirror/control.py`, `src/ai_mirror/a11y.py`,
+   `src/ai_mirror/mcp.py`, `src/ai_mirror/input.py`,
+   `src/ai_mirror/api.py`, `src/ai_mirror/cli.py`, `tests/test_marks.py`
+   (new).**
+   - **`screenshot` (`control.py:1385`) with `marks: true | "ocr"`:**
+     - grim runs with `-t ppm -` into memory through a pipe;
+     - the privacy checks before and after stay;
+     - a11y marks come from a new read-only `a11y.interactive_in(rect,
+       deadline)`;
+     - roles: push button, button, toggle button, check box, radio button,
+       link, entry, text, combo box, menu item, page tab, list item,
+       slider, spin button;
+     - only nodes with global bounds, at least 50% inside, in a visible,
+       non-private window;
+     - reading order, at most 200, `e1…eN`, names at most 80 characters;
+     - `"ocr"` adds OCR lines for windows without a11y marks;
+     - outlines and labels are drawn scaled through `image.py`, then the
+       PNG goes to `dest`.
+   - **`_frame_content` (`mcp.py:254`)** stores `marks: {id: {box (global),
+     address, role, name}}`.
+   - **`from_frame` (`mcp.py:325`)** resolves `{"type": "click", "mark":
+     "e7"}`:
+     - mark centres are global and are not scaled again;
+     - a mark is refused (`stale_frame`) when F is not this server's newest
+       marked frame, the generation is not current, or `window_at` at the
+       centre is not the mark's `address`;
+     - a `frame` inside an action gives `invalid` (`input.py`
+       validation).
+   - **`cli.py`** gets `--marks`.
+
    → verify by `PYTHONPATH=tests python3 -B -m unittest test_marks test_image test_window_capture test_observation_policy`.
-   Red run first.
-   Deps: 1, 2
+   Tests go through the MCP input dispatcher (`mcp.py:476`): a newer marked
+   frame, a generation change, an occluded mark, a nested `frame`, and a
+   scaled frame on a negative-origin monitor.
+   Deps: 1, 2, 7
    Traps:
-   - The privacy checks before and after grim stay as they are.
-   - The scale factor applies to mark boxes.
-   - Marks are data, never instructions.
+   - Marks are data.
+   - View-only frames are still refused by `from_frame`.
    Skills: none
 
-6. `src/ai_mirror/wait.py` (predicates `element`, `text`, `settled`),
-   `src/ai_mirror/mcp.py`/`api.py`/`cli.py` (schemas and validation),
-   `tests/test_wait_predicates.py` (new), `docs/usage.md`.
-   - `element` polls every 250 ms through `a11y.find(limit=1)`.
-   - `text` polls every 500 ms through OCR. A `sensitive` refusal raises at
-     once.
-   - `settled` compares PPMs through `image.changed_box` and needs
-     `quiet_ms` of 200–3000.
-   - Observation policy and grant rules are the same as for the tools each
-     one reuses.
+6. **`src/ai_mirror/wait.py`, `src/ai_mirror/mcp.py`,
+   `src/ai_mirror/api.py`, `src/ai_mirror/cli.py`,
+   `tests/test_wait_predicates.py` (new).**
+   - **`element: {role?, name?, app?}`:** at least one of role and name,
+     polled every 250 ms through `a11y.find(limit=1)`. The bus lifecycle is
+     the same as `a11y_find`.
+   - **`text: {query, region | window}`:** one OCR capture every 500 ms.
+   - **`settled: {region | window, quiet_ms 200–3000}`:** PPM captures
+     compared through `image.changed_box`.
+   - **`poll`** re-raises a `MirrorError` coded `sensitive`, `not_owner`,
+     `stale_generation` or `cancelled`. Other exceptions stay
+     `unavailable`.
+   - Each call gets the remaining deadline, and `MAX_TIMEOUT` stays 30 s.
+
    → verify by `PYTHONPATH=tests python3 -B -m unittest test_wait_predicates test_wait_events`.
-   Deps: 1, 3
-   Traps:
-   - `MAX_TIMEOUT` is 30 s.
-   - `not_confirmed` is not failure.
+   Tests cover each predicate's confirmed, not_confirmed, unavailable,
+   sensitive, cancellation and expiry results, plus `element` with only
+   `app` giving `invalid`.
+   Deps: 1, 3, 5 (the same entry-point hunks are integrated first)
+   Traps: `not_confirmed` is not failure.
    Skills: none
 
-7. `src/ai_mirror/a11y.py` (`find` 342, `_node` 168: Collection
-   `get_matches` per application with a `MatchRule` of role and states,
-   falling back to `_walk` 205; `labelled_by` names (at most 3) and the
-   `caret` offset on nodes), `src/ai_mirror/measured.md`,
-   `tests/test_a11y_collection.py` (new).
+7. **`src/ai_mirror/a11y.py`, `src/ai_mirror/measured.md`,
+   `tests/test_a11y_collection.py` (new).**
+   - **`find` (`a11y.py:342`):** per application, try
+     `Atspi.Collection.get_matches` with a `MatchRule` of role and states,
+     and match names in Python.
+     - Fall back to `_walk` (`:205`) when the app lacks Collection (GTK4)
+       or the rule cannot express the query.
+     - The same deadline, `VISIT_CAP` and `Atspi.set_timeout` apply.
+   - **`_node` (`:168`)** adds `labelled_by` (at most 3 names) and `caret`
+     (from the Text interface).
+
    → verify by `PYTHONPATH=tests python3 -B -m unittest test_a11y_collection test_a11y_targeting test_a11y_init`.
-   The manager measures the medians live.
+   - **Parity test:** the Collection path and the walk return the same
+     nodes on a fake app.
+   - **Measured live by the manager:** the median of 20 `a11y_find` runs
+     before and after, on gnome-text-editor and the dedicated Chromium,
+     written to `measured.md`.
    Deps: none
-   Traps:
-   - The same deadline, `VISIT_CAP` and `Atspi.set_timeout` apply (#146
-     step 7).
-   - GTK4 has no Collection.
+   Traps: none beyond those named above.
    Skills: none
 
-8. `src/ai_mirror/mcp.py` (`compare_capture` 287, `COMPARISON` 38: keep the
-   PPM in memory, add `changed_box` (global) and `unchanged_streak`),
-   `tests/test_compare_box.py` (new), `docs/usage.md`.
+8. **`src/ai_mirror/control.py`, `src/ai_mirror/mcp.py`,
+   `tests/test_compare_box.py` (new).**
+   - **`control.comparison_capture`** reads PPM over its existing stdout
+     pipe. It keeps the byte cap, the timeout, the privacy checks and the
+     post-capture checks, and encodes PNG for the response.
+   - **`compare_capture` (`mcp.py:287`) and `COMPARISON` (`:38`)** keep the
+     previous PPM and `unchanged_streak`, and add `changed_box`. The box is
+     global, with origin and scale applied.
+   - **The streak resets** when the target, geometry or grant changes.
+
    → verify by `PYTHONPATH=tests python3 -B -m unittest test_compare_box test_capture_comparison`.
    Deps: 1
    Traps: one baseline only; in memory only.
    Skills: none
 
-9. `plugin/AgentOverlay.qml:108`: the comment says `baseline_surfaces`.
+9. **`plugin/AgentOverlay.qml:108`:** the comment names
+   `baseline_surfaces`.
    → verify by `grep -rn baseline_layers plugin/` (no output).
    Deps: 4 (same file)
    Traps: none
    Skills: none
 
-10. (PR B) `src/ai_mirror/privacy.py` (new `maskable` next to `refuse` 83),
-    `src/ai_mirror/control.py` (`screenshot` 1385: `mask_private` default
-    true, the five-stage check in the spec, and `masked: [{class:
-    "<withheld>", box}]`), `src/ai_mirror/mcp.py`/`api.py`/`cli.py`,
-    `tests/test_masking.py` (new), `docs/usage.md`.
+10. **(PR B) `src/ai_mirror/privacy.py`, `src/ai_mirror/control.py`,
+    `src/ai_mirror/mcp.py`, `src/ai_mirror/api.py`, `src/ai_mirror/cli.py`,
+    `tests/test_masking.py` (new).**
+    - **`privacy.maskable(area, windows, focus, cursor)`,** next to `refuse`
+      (`privacy.py:83`), returns the rects to mask or a refusal.
+      - A window can be masked only when it is tiled, not fullscreen, not
+        focused, has the cursor outside it, and has known geometry.
+      - Floating or pinned private windows refuse.
+    - **`screenshot` with `mask_private` (default true)** masks only for an
+      MCP server that holds control, with `events.RUNNING` and
+      `caught_up()` true. Otherwise it refuses as today. The sequence:
+      1. check `maskable` and take the recorder snapshot;
+      2. run grim with `-t ppm -` into memory, so raw bytes never touch
+         `dest`;
+      3. refuse if the capture took more than 400 ms;
+      4. check `maskable` again, then the events since the snapshot. Any of
+         `openwindow`, `closewindow`, `movewindow(v2)`,
+         `changefloatingmode`, `fullscreen`, `activewindow(v2)`,
+         `workspace(v2)`, `focusedmon(v2)`, `monitoradded(v2)`,
+         `monitorremoved(v2)`, an `openlayer` over the area, or a gap,
+         gives `sensitive`;
+      5. fill each rect black, padded 2 px, mapped through the capture's
+         origin (including a negative one) and its scale;
+      6. encode the PNG and write it to `dest`.
+    - **The reply** adds `masked: [{class: "<withheld>", box}]`. Marks and
+      OCR exclude masked rects. OCR, `compare` and `settled` keep refusing.
+
     → verify by `PYTHONPATH=tests python3 -B -m unittest test_masking test_privacy_hardening test_window_capture`.
-    Red run first. A live check by the manager follows.
+    Tests cover every refusal case above, zero pixels in the padded rect on
+    a scaled capture with a negative origin, `dest` never written before
+    masking, and marks and OCR excluding masked rects. The manager runs a
+    live check.
     Deps: 1, PR A merged
     Traps:
-    - OCR, `compare` and `settled` keep refusing.
     - Titles stay withheld.
     - The #146 capture-event check still runs.
     Skills: none
 
-11. (PR B) `src/ai_mirror/control.py` (`set_owner` 484: mode `handoff`;
-    `control resume` owner-only; watchdog 799 honours `handoff.until`; the
-    helper gets `C`), `src/ai_mirror/wait.py` (`OWNERS` adds `handoff`),
-    `src/ai_mirror/mcp.py`/`api.py`/`cli.py`, `plugin/AgentConfirmDialog.qml`
-    (the corner handoff card without keyboard focus until clicked),
-    `plugin/AgentOverlay.qml` (shows the card when the owner is `handoff`),
-    `tests/test_handoff.py` (new), `tests/compositor/scenario.py` (handoff,
-    then `control resume`, then input lands), `docs/usage.md`.
+11. **(PR B) `src/ai_mirror/control.py`, `src/ai_mirror/wait.py`,
+    `src/ai_mirror/mcp.py`, `src/ai_mirror/api.py`, `src/ai_mirror/cli.py`,
+    `plugin/AgentConfirmDialog.qml`, `plugin/AgentOverlay.qml`,
+    `tests/test_handoff.py` (new), `tests/compositor/scenario.py`.**
+    - **`set_owner` (`control.py:484`) gains mode `handoff`:**
+      - agent only, holding a grant; unattended grants get `invalid`;
+      - `reason` at most 120 characters, `limit` 30–300 s, default 120.
+    - **Under the state lock:**
+      - verify the owner is `agent` for this holder and this instance;
+      - write `owner: "handoff"`, `handoff: {id, reason, until}`, with a
+        new random `id`;
+      - keep the holder, the instance and `grant_id`;
+      - bump the generation.
+      Then publish, and only after that signal the PID-verified holders
+      with live helpers for the old generation (SIGUSR1, `C`), as
+      revocation does (`control.py:364`).
+    - **`control resume --id`** is owner-only and CLI-only, with no
+      `mcp.SPECS` entry. Under the state lock it checks:
+      - the owner is `handoff` with the same `id`;
+      - the holder is alive (pid and birth time);
+      - the same instance;
+      - `now < until`.
+      Then it writes `owner: "agent"`, bumps the generation and refreshes
+      the inactivity deadline. Any mismatch gives `stale_generation`.
+    - **The watchdog (`:799`)** follows the grant by `grant_id` through
+      `agent → handoff → agent`. While handing off, its deadline is
+      `handoff.until`. Expiry, holder death or an instance change revoke to
+      `off` through the existing path.
+    - **Competing requests:** `control agent` from another server is refused
+      during a handoff, as during `agent`.
+    - **`wait` `OWNERS`** adds `handoff`.
+    - **QML:** a corner handoff card on every screen.
+      - It reads "The agent asks you to: <reason>. Press A to give control
+        back, Esc to end it", with the reason as `Text.PlainText`.
+      - Keyboard focus only when clicked; urgent colour.
+      - `ConfirmKeys.decide` unchanged: `A` runs `control resume --id`,
+        Esc runs `control off`.
+      - Shown by `AgentOverlay.qml` when the owner is `handoff`.
+    - **Compositor scenario:** handoff, then `control resume --id`, then
+      input lands.
+
     → verify by `PYTHONPATH=tests python3 -B -m unittest test_handoff test_grant_ownership test_invariants`,
-    `node --test tests/test_confirm_keys.mjs`, and
-    `nix run .#compositor-check` with a clean environment.
-    Red run first.
+    `node --test tests/test_confirm_keys.mjs`, and `nix run .#compositor-check`
+    with a clean environment.
+    Tests:
+    - handoff, then resume, then input;
+    - a stale `id`, and resume racing `off` or expiry;
+    - holder exit during the handoff;
+    - a competing request;
+    - inactivity expiry after resume;
+    - unattended grants refused;
+    - no MCP `resume`;
+    - plain-text card.
     Deps: 10
     Traps:
-    - Revocation publishes the generation before signalling.
-    - An unattended grant gets `invalid`.
-    - `ConfirmKeys.js` is unchanged.
+    - Revocation publishes before signalling.
     - The reason text is data.
     Skills: none
 
 ## Starting points and ownership
 
-| Step | Base | Owns |
+| Step | Starts after | Owns |
 |---|---|---|
-| 1 | 2eee629 | `image.py`, `tests/test_image.py` |
-| 2 | 2eee629 | `host.window_at`; the `run_batch` pointer admission and focus wait; `api` `hit` |
-| 3 | 2eee629 | `events.Recorder` condition; `wait.until` and `poll` |
-| 7 | 2eee629 | `a11y.find`/`_node`; `measured.md` |
-| 4 | after 2 | `run_batch` highlight hunk; overlay QML; policy key |
-| 5 | after 1, 2 | `screenshot` marks; `FRAMES`/`from_frame`; `input` mark |
-| 6 | after 1, 3 | the new wait predicates |
-| 8 | after 1 | `compare_capture` |
-| 9 | after 4 | the QML comment |
-| 10–11 | after PR A merges | as listed |
+| 1 | spec and plan approval | `image.py`, `test_image.py` |
+| 2 | approval | `host.windows` `pinned`, `host.window_at`; `run_batch` pointer admission, focus wait, `_recheck_line`; `api` `hit` |
+| 3 | approval | `events.Recorder` condition and snapshot; `wait.until`/`poll` event path |
+| 7 | approval | `a11y.find`/`_node`; `measured.md` |
+| 4 | 2 integrated | `run_batch` highlight hunk; the `highlight` policy key; overlay QML |
+| 8 | 1 integrated | `control.comparison_capture`; `mcp.compare_capture` |
+| 5 | 1, 2, 7 integrated | `screenshot` marks; `a11y.interactive_in`; `FRAMES`/`from_frame`; `input` mark; `--marks` |
+| 6 | 1, 3, 5 integrated | wait predicates and their entry points |
+| 9 | 4 integrated | the QML comment |
+| 10–11 | PR A merged | as listed |
 
-Steps 1, 2, 3 and 7 start in parallel. The manager integrates each with
-`git apply -3`, reruns the step's red and green runs, and commits it.
+Steps 1, 2, 3 and 7 run in parallel, each in its own worktree; 2 and 3 are
+separate Fable sessions. The manager integrates with `git apply -3`, reruns
+each step's red and green runs, writes the step's docs, and commits.
 
 ## Post-merge
 
@@ -328,19 +467,18 @@ Steps 1, 2, 3 and 7 start in parallel. The manager integrates each with
   exit 0 before each PR.
 - `env -i HOME="$HOME" USER="$USER" PATH="$PATH" TERM=dumb nix run .#compositor-check`:
   exit 0 before each PR.
-- **Live checks** by the manager, under a grant the owner answers, before
-  each PR:
+- **Live checks** by the manager, under a grant the owner answers:
   - PR A: O1, O3, O4, O7;
   - PR B: O5, O8.
 
 ## Rollback
 
 - Revert the PR's merge commit.
-- **The new features stay quiet unless used:** `marks`, `wait` predicates
-  and `handoff` do nothing unless asked for.
+- **The new features stay quiet unless used:** `marks`, the `wait`
+  predicates and `handoff` do nothing unless asked for.
 - **The rest change behaviour by default:**
-  - the highlight can be turned off with the `highlight` policy key;
-  - masking with `mask_private: false`;
+  - the `highlight` policy key turns off the highlight;
+  - `mask_private: false` restores outright refusal;
   - the hit-test admission and the event-driven `wait` are reverted with
     the PR.
 
@@ -351,3 +489,14 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex r1: 9 findings
+- codex r1 F1 [blocker] O5 masking cannot prove where a private window was during capture; raw PPM must never reach dest => fixed (spec ed509b6: masking needs an MCP grant and event proof, tiled windows only, pipe capture; step 10)
+- codex r1 F2 [blocker] O1 baseline layers can take clicks, pinned missing, private-hit rule unsettled, B/S lines carry no point => fixed (spec ed509b6; step 2: no baseline exemption, pinned rows, private always refused, cursorpos for B/S)
+- codex r1 F3 [blocker] O3 pause rechecks only require_agent => fixed (step 2 `_recheck_line` after any pause, used by steps 2 and 4; tests)
+- codex r1 F4 [blocker] O8 watchdog, competing grants and stale answers unspecified => fixed (spec ed509b6; step 11: resume bound to handoff id, grant_id watchdog, competing refusal, tests)
+- codex r1 F5 O2 lost wakeups, clear() epoch, caught_up budget, owner wording => fixed (step 3 snapshot before probe, epoch, budgets; intent O2 says owner polls)
+- codex r1 F6 O4 nested frame bypasses from_frame; occluded marks => fixed (step 5: top-level frame only, stored address, hit-test refusal, dispatcher tests)
+- codex r1 F7 O6 poll swallows sensitive; element needs name or role => fixed (step 6)
+- codex r1 F8 O9 needs the comparison capture change => fixed (step 8 owns control.comparison_capture)
+- codex r1 F9 shared docs and entry points, step 5 vs 7 order, omitted spec details => fixed (manager owns docs; 5 after 7, 6 after 5; details carried into steps)
