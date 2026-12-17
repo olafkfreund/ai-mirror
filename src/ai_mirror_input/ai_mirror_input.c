@@ -59,7 +59,7 @@ static uint32_t extent_w, extent_h;
 static struct xkb_context *xkb_ctx;
 static struct xkb_keymap *default_map;
 static struct xkb_state *key_state;
-static char *default_map_str;
+static bool fail_next_type_keymap;
 
 /* Tracked pressed state for release on cancel. */
 static bool keys_down[KEY_MAX + 1];
@@ -72,17 +72,22 @@ static uint32_t now_ms(void) {
 	return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
-static bool send_keymap(struct zwp_virtual_keyboard_v1 *to, struct xkb_keymap *map) {
-	const char *str = xkb_keymap_get_as_string(map, XKB_KEYMAP_USE_ORIGINAL_FORMAT);
+static bool send_keymap(struct zwp_virtual_keyboard_v1 *to, struct xkb_keymap *map,
+		bool fail_serialization) {
+	char *str = fail_serialization ? NULL :
+		xkb_keymap_get_as_string(map, XKB_KEYMAP_USE_ORIGINAL_FORMAT);
 	if (!str) {
-		str = default_map_str;
+		return false;
 	}
 	size_t len = strlen(str) + 1;
 	int fd = memfd_create("ai-mirror-keymap", MFD_CLOEXEC);
 	if (fd < 0) {
+		free(str);
 		return false;
 	}
-	if (write(fd, str, len) != (ssize_t)len) {
+	ssize_t written = write(fd, str, len);
+	free(str);
+	if (written != (ssize_t)len) {
 		close(fd);
 		return false;
 	}
@@ -427,7 +432,8 @@ static void handle_line(char *line) {
 			}
 			struct xkb_keymap *map = build_type_map(distinct, nd);
 			if (!map) {
-				printf("ERR keymap failed\n");
+				printf("ERR keymap\n");
+				fflush(stdout);
 				return;
 			}
 			/* A keyboard of its own per round: Hyprland can miss a keymap
@@ -436,10 +442,13 @@ static void handle_line(char *line) {
 				zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(kbd_mgr, seat);
 			/* A keyboard without a keymap is a protocol error on its next
 			 * request, which would end the helper as "compositor gone". */
-			if (!send_keymap(tk, map)) {
+			bool sent = send_keymap(tk, map, fail_next_type_keymap);
+			fail_next_type_keymap = false;
+			if (!sent) {
 				zwp_virtual_keyboard_v1_destroy(tk);
 				xkb_keymap_unref(map);
-				printf("ERR keymap failed\n");
+				printf("ERR keymap\n");
+				fflush(stdout);
 				return;
 			}
 			zwp_virtual_keyboard_v1_modifiers(tk, 0, 0, 0, 0);
@@ -477,6 +486,8 @@ static void handle_line(char *line) {
 }
 
 int main(void) {
+	const char *fail_keymap = getenv("AI_MIRROR_INPUT_FAIL_KEYMAP");
+	fail_next_type_keymap = fail_keymap && strcmp(fail_keymap, "1") == 0;
 	if (!getenv("WAYLAND_DISPLAY")) {
 		fprintf(stderr, "ai-mirror-input: WAYLAND_DISPLAY is not set\n");
 		return 1;
@@ -521,9 +532,10 @@ int main(void) {
 		fprintf(stderr, "ai-mirror-input: cannot create keyboard state\n");
 		return 1;
 	}
-	default_map_str = strdup(xkb_keymap_get_as_string(default_map,
-			XKB_KEYMAP_USE_ORIGINAL_FORMAT));
-	send_keymap(kbd, default_map);
+	if (!send_keymap(kbd, default_map, false)) {
+		fprintf(stderr, "ai-mirror-input: cannot send default keymap\n");
+		return 1;
+	}
 	wl_display_roundtrip(display);
 	if (wl_display_get_error(display)) {
 		fprintf(stderr, "ai-mirror-input: compositor rejected the devices\n");

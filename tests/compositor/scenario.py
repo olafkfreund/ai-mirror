@@ -6,6 +6,7 @@ from functools import partial
 from itertools import count
 from pathlib import Path
 import select
+import shlex
 import shutil
 import socket
 import subprocess
@@ -75,6 +76,31 @@ def helper_states():
                             stdout=subprocess.PIPE, text=True, timeout=2)
     assert result.returncode in (0, 1), result
     return result.stdout.split()
+
+
+def check_keymaps():
+    wrapper = Path(shutil.which("ai-mirror")).read_text()
+    # Test the same helper that the packaged MCP server uses.
+    prefix = "export AI_MIRROR_HELPER="
+    helper, = next(shlex.split(line.removeprefix(prefix)) for line in wrapper.splitlines()
+                   if line.startswith(prefix))
+    env = dict(os.environ, AI_MIRROR_EXTENT_W="800", AI_MIRROR_EXTENT_H="600")
+    env.pop("AI_MIRROR_INPUT_FAIL_KEYMAP", None)
+    line = "T é\n"
+    checked = subprocess.run(
+        ["valgrind", "--leak-check=full", "--errors-for-leak-kinds=definite",
+         "--error-exitcode=9", helper],
+        input=line * 50, encoding="utf-8", capture_output=True, env=env, timeout=60,
+    )
+    assert checked.returncode == 0, checked
+    assert checked.stdout.splitlines() == ["READY"] + ["OK"] * 50, checked
+    failed = subprocess.run(
+        [helper], input=line * 2, encoding="utf-8", capture_output=True,
+        env=dict(env, AI_MIRROR_INPUT_FAIL_KEYMAP="1"), timeout=10,
+    )
+    assert failed.returncode == 0, failed
+    assert failed.stdout.splitlines() == ["READY", "ERR keymap", "OK"], failed
+    print("Valgrind and one-shot keymap failure checks passed.", flush=True)
 
 
 request_ids = count(1)
@@ -278,4 +304,5 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             request_unattended(tool, events)
         off = wait_for(lambda: owner("off"), "release on SSH disconnect")
         assert off["armed_instance"] == signature, off
+check_keymaps()
 (root / "scenario-passed").touch()

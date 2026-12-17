@@ -361,6 +361,7 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
   - it also falls back to `hyprctl` on a broken pipe, a full socket queue, or a connection closed without a reply;
   - a compositor that doesn't answer raises `TimeoutExpired` without a fallback;
   - `check_display` still runs `hyprctl instances` (answered by the client, not the socket), so a capture or helper start costs one process, while the checks on each input line start none, as O5 requires.
+- Step 5 (Codex): the helper's keymap failure reply is now `ERR keymap` (was `ERR keymap failed`; nothing matches on that text). Startup exits non-zero if the default keymap cannot be sent.
 
 ## Evidence
 
@@ -381,6 +382,9 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
 - 3: `PYTHONPATH=tests python3 -B -m unittest test_ipc_socket test_instance_resolve test_layer_typing test_verified_input` → OK
 - 3: `python3 -B -m unittest discover -s tests` → OK
 - O5: tests/test_ipc_socket.py
+- 5: `nix build .#ai-mirror-input --no-link -L` → built, 0 warnings
+- 5: `env -i … nix run .#compositor-check` in the step 5 worktree → exit=0; guest log "Valgrind and one-shot keymap failure checks passed." (the first run exited 143: the script passed in 49 s and the VM then hung at shutdown until the 300 s global timeout; the rerun passed)
+- O4: tests/compositor/scenario.py (check_keymaps)
 
 ## Review triage
 
