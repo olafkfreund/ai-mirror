@@ -1,7 +1,6 @@
 """Stdio MCP server: compact observations and frame-relative input on the real desktop."""
 import base64
 import copy
-import hashlib
 import json
 import math
 import os
@@ -17,7 +16,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import __version__, api, control, events, host
+from . import __version__, api, control, events, host, image
 from .control import MirrorError
 
 STR = {'type': 'string'}
@@ -284,6 +283,17 @@ def _comparison_grant(generation, state=None):
     return state
 
 
+def _global_box(box, result):
+    bx, by, bw, bh = box
+    ox, oy, rw, rh = result['region']
+    scale = result['scale']
+    x0 = ox + round(bx / scale)
+    y0 = oy + round(by / scale)
+    x1 = min(ox + rw, ox + round((bx + bw) / scale))
+    y1 = min(oy + rh, oy + round((by + bh) / scale))
+    return [x0, y0, max(1, x1 - x0), max(1, y1 - y0)]
+
+
 def compare_capture(args, observation=None):
     global COMPARISON
     observation = observation or _Observation(args.get('generation'))
@@ -298,27 +308,35 @@ def compare_capture(args, observation=None):
     generation = args['generation']
     _comparison_grant(generation)
     control.watch()
-    result, png = control.comparison_capture(args['window'], max_size)
-    digest = hashlib.sha256(png).digest()
-    image = base64.b64encode(png).decode()
+    result, png, img = control.comparison_capture(args['window'], max_size)
+    encoded = base64.b64encode(png).decode()
     keys = ('window', 'stable_id', 'output', 'scale', 'width', 'height', 'visible', 'view_only')
     identity = (observation.policy['revision'], generation, *(result[k] for k in keys), *result['region'])
     previous = COMPARISON
     if previous is None:
-        comparison = {'status': 'baseline', 'reason': 'first capture'}
+        streak = 0
+        comparison = {'status': 'baseline', 'reason': 'first capture', 'changed_box': None, 'unchanged_streak': 0}
     elif previous['identity'] != identity:
-        comparison = {'status': 'baseline', 'reason': 'target, geometry or grant changed'}
+        streak = 0
+        comparison = {'status': 'baseline', 'reason': 'target, geometry or grant changed',
+                      'changed_box': None, 'unchanged_streak': 0}
+    elif previous['image'] == img:
+        streak = previous['unchanged_streak'] + 1
+        comparison = {'status': 'unchanged', 'previous_frame': previous['frame'],
+                      'changed_box': None, 'unchanged_streak': streak}
     else:
-        comparison = {'status': 'unchanged' if previous['digest'] == digest else 'changed',
-                      'previous_frame': previous['frame']}
+        streak = 0
+        box = image.changed_box(previous['image'], img)
+        comparison = {'status': 'changed', 'previous_frame': previous['frame'],
+                      'changed_box': _global_box(box, result), 'unchanged_streak': 0}
     state = _comparison_grant(generation)
     result.update(generation=generation, owner=state['owner'])
     def publish():
         observation.check()
         _comparison_grant(generation, control._load())
 
-    frame, content = _frame_content(result, image, comparison, publish=publish)
-    COMPARISON = {'identity': identity, 'digest': digest, 'frame': frame}
+    frame, content = _frame_content(result, encoded, comparison, publish=publish)
+    COMPARISON = {'identity': identity, 'image': img, 'frame': frame, 'unchanged_streak': streak}
     return content
 
 

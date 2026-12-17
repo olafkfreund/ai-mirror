@@ -25,7 +25,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import guard, host, privacy
+from . import guard, host, image, privacy
 
 
 
@@ -1503,11 +1503,11 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
 def _grim_stdout(stable, scale):
     guard.check('grim stdout capture', 'control._grim_stdout')
     host.check_display()
-    return subprocess.Popen(['grim', '-T', stable, '-s', str(scale), '-'],
+    return subprocess.Popen(['grim', '-T', stable, '-s', str(scale), '-t', 'ppm', '-'],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
-def _read_png(process):
+def _read_ppm(process):
     deadline = time.monotonic() + 5
     limit = 8 * 1024 * 1024
     data = bytearray()
@@ -1536,7 +1536,7 @@ def _read_png(process):
         process.stdout.close()
 
 
-def comparison_capture(window: str, max_size: int = 1280) -> tuple[dict, bytes]:
+def comparison_capture(window: str, max_size: int = 1280) -> tuple[dict, bytes, bytes]:
     if not window or type(window) is not str:
         raise ValueError('compare needs a nonempty window')
     if type(max_size) is not int or not 320 <= max_size <= 1280:
@@ -1545,14 +1545,16 @@ def comparison_capture(window: str, max_size: int = 1280) -> tuple[dict, bytes]:
     before = _window_capture(window)
     _, _, width, height = before['region']
     scale = min(1.0, max_size / max(width, height))
-    png = _read_png(_grim_stdout(before['stable_id'], scale))
+    ppm = _read_ppm(_grim_stdout(before['stable_id'], scale))
     after = _window_capture(window)
     if after != before or _live_pointer_layout() != layout:
         raise MirrorError('unavailable', 'window changed during capture')
-    if len(png) < 33 or png[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR':
-        raise MirrorError('unavailable', 'grim returned an invalid PNG header')
-    image_width, image_height = struct.unpack('>II', png[16:24])
+    try:
+        img = image.read_ppm(ppm)
+    except ValueError as exc:
+        raise MirrorError('unavailable', f'grim returned an invalid PPM: {exc}') from None
+    image_width, image_height = struct.unpack('>II', img[:8])
     if not 0 < image_width <= max_size or not 0 < image_height <= max_size:
-        raise MirrorError('unavailable', 'grim returned invalid PNG dimensions')
+        raise MirrorError('unavailable', 'grim returned invalid PPM dimensions')
     return {**before, '_target': before, '_layout': layout, 'width': image_width,
-            'height': image_height, 'scale': scale}, png
+            'height': image_height, 'scale': scale}, image.to_png(img), img

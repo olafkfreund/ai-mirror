@@ -487,6 +487,7 @@ each step's red and green runs, writes the step's docs, and commits.
 - Step 2 (Codex): `_require_target` takes the pointer's layer snapshot and skips the focus check for pointer lines. The release rescue for held keys keeps its rule (a release of a pressed key or button whose target closed). `tests/test_invariants.py` and `tests/test_verified_input.py` gained fake window and layer rows for the new pointer reads.
 - Step 3 (agy): the recorder reaches `wait.until` as the internal `_recorder` argument, set by `mcp.py` the same way as `_capture_watch`, with no `api.py` edit. agy's harness refused every test command, so its report has no test results; the manager's red and green runs are the evidence.
 - Step 7 (agy): Collection is queried per application, or per frame when a sibling frame is withheld as private, with the `SHOWING` state plus an optional role. Names are matched in Python, and an unmappable role falls back to the walk.
+- Step 8 (agy): `_read_png` became `_read_ppm`. It keeps the 8 MiB cap, which fits the comparison limit of 1280 px (at most about 4.9 MB as PPM). The digest was replaced by an in-memory image comparison, and `tests/test_observation_policy.py` fakes moved from PNG to PPM.
 
 ## Evidence
 
@@ -501,6 +502,9 @@ each step's red and green runs, writes the step's docs, and commits.
 - 7 red: `PYTHONPATH=tests python3 -B -m unittest test_a11y_collection test_a11y_targeting test_a11y_init` on 47c671d with the new tests → FAILED (failures=11, errors=5)
 - 7: same command → OK; `python3 -B -m unittest discover -s tests` → OK
 - O7: tests/test_a11y_collection.py
+- 8 red: `PYTHONPATH=tests python3 -B -m unittest test_compare_box test_capture_comparison` on 8390596 with the new tests → FAILED (failures=1, errors=15)
+- 8: same command → OK; `python3 -B -m unittest discover -s tests` → OK
+- O9: tests/test_compare_box.py
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage
