@@ -368,6 +368,7 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
   - **Behaviour change:** a bar mapped on a newly connected monitor counts as new and refuses window typing while it is up, where its name used to exempt it.
   - **Residual risks:** a surface that closes and returns within the 1 s layer query is briefly trusted. A layer still listed while it fades out makes the close look ambiguous (refused, safe).
   - The `baseline_layers` comment at `plugin/AgentOverlay.qml:108` is outside this plan's files and is left for a follow-up.
+- Step 7 (Codex): the AT-SPI binding has no timeout getter, so the walk restores the documented defaults (800 ms per call, 15 s startup) instead of the previous values. It also touched `tests/test_invariants.py`, `test_observation_policy.py` and `test_reporting_truth.py` for the new row fields.
 
 ## Evidence
 
@@ -395,6 +396,9 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
 - 4: same command after the fix → OK
 - 4: `python3 -B -m unittest discover -s tests` → OK
 - O4: tests/test_helper_ack.py, tests/test_layer_typing.py
+- 7 red: `PYTHONPATH=tests python3 -B -m unittest test_a11y_targeting` on e5548fb → FAILED (failures=1, errors=2)
+- 7: `PYTHONPATH=tests python3 -B -m unittest test_a11y_init test_a11y_targeting test_mcp_stdio` → OK
+- 7: `python3 -B -m unittest discover -s tests` → OK
 
 ## Review triage
 

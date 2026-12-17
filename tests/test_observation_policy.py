@@ -150,11 +150,13 @@ class ObservationDelivery(MCPFixtures):
         watch.assert_not_called()
 
     def test_normal_delivers_every_content_tool_other_than_the_separately_tested_capture(self):
-        with patch.object(api, 'run', return_value={'private': SECRET}):
-            for tool, args in READS.items():
-                if tool != 'screenshot':
-                    with self.subTest(tool=tool):
-                        self.assertEqual(self.result(tool, args), {'private': SECRET})
+        for tool, args in READS.items():
+            if tool != 'screenshot':
+                payload = {'private': SECRET}
+                if tool in ('a11y_tree', 'a11y_find'):
+                    payload.update(nodes=[], generation=0)
+                with self.subTest(tool=tool), patch.object(api, 'run', return_value=payload):
+                    self.assertEqual(self.result(tool, args), payload)
 
     def test_grant_only_refuses_absent_foreign_and_stale_holders(self):
         control.set_observation_policy('grant-only')

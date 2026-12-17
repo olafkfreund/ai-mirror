@@ -421,6 +421,18 @@ def _tool_error(exc):
     return {'content': [text(failure)], 'isError': True}
 
 
+A11Y_NODES = {}
+_a11y_generation = None
+
+
+def _a11y_nodes(generation):
+    global _a11y_generation
+    if generation != _a11y_generation:
+        A11Y_NODES.clear()
+        _a11y_generation = generation
+    return A11Y_NODES
+
+
 def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
     observation = None
     reading = False
@@ -470,10 +482,23 @@ def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
             settings['cancel'] = cancel
         if unattended is not None and name == 'control' and run_args['mode'] == 'agent':
             settings['unattended'] = unattended
+        if name == 'a11y_act' and 'expect' not in run_args:
+            generation = control.read_state()['generation']
+            pair = _a11y_nodes(generation).get(run_args['node'])
+            if pair and generation == run_args['generation']:
+                run_args['expect'] = {'role': pair[0], 'name': pair[1]}
         result = api.run(name, run_args, by='agent', **settings)
         if reading:
             response = _tool_result(result)
             observation.check()
+            if name in ('a11y_tree', 'a11y_find'):
+                nodes = _a11y_nodes(result['generation'])
+                for row in result['nodes']:
+                    if 'name' in row:
+                        nodes.pop(row['id'], None)
+                        nodes[row['id']] = (row['role'], row['name'])
+                        if len(nodes) > 2000:
+                            del nodes[next(iter(nodes))]
             return response
 
         if observation.allowed():

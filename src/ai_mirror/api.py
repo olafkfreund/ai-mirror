@@ -592,11 +592,11 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
     if op == 'a11y_tree':
         from . import a11y
         gen = control.read_state().get('generation')
-        return {**a11y.tree(args.get('app'), args.get('depth', 12), args.get('max_nodes', 400)), 'generation': gen}
+        return {**a11y.tree(args.get('app'), args.get('depth', 12), args.get('max_nodes', 400), cancel=cancel), 'generation': gen}
     if op == 'a11y_find':
         from . import a11y
         gen = control.read_state().get('generation')
-        return {**a11y.find(args.get('name'), args.get('role'), args.get('app'), args.get('limit', 20)), 'generation': gen}
+        return {**a11y.find(args.get('name'), args.get('role'), args.get('app'), args.get('limit', 20), cancel=cancel), 'generation': gen}
     if op == 'browser_read':
         from . import browser
         if by != 'agent':
