@@ -3,6 +3,8 @@
 import re
 from unicodedata import normalize
 
+from .input import KEYS, encode, key_code
+
 # RISKY, BACKS_OUT, _RISKY_WORDS, RISKY_I18N and RISKY_I18N_PLAIN are
 # from Freefall's src/freefall/decide/local.py (MIT, see NOTICE).
 RISKY = re.compile(
@@ -99,3 +101,79 @@ def press_reason(names, dialog_text):
     if risky(dialog_text[:500]) and not (names and backs_out(names[0])):
         return "The dialog mentions a risky action."
     return None
+
+
+_KEY_NAMES = {code: name for name, code in KEYS.items() if name != 'PRINT'}
+_MODS = {side + mod: mod for side in ('LEFT', 'RIGHT') for mod in ('CTRL', 'ALT', 'SHIFT', 'META')}
+_TEXT_ROLES = {'text', 'entry', 'password text'}
+
+
+def _key_reason(name, mods, focus, close):
+    combo = mods | {name}
+    if combo in close or combo in ({'CTRL', 'W'}, {'CTRL', 'Q'}, {'ALT', 'F4'}):
+        return 'This shortcut can close a window or end the session.'
+    if name == 'KPENTER':
+        name = 'ENTER'
+    if (name == 'ENTER' and mods == {'CTRL'}) or (name == 'S' and mods == {'ALT'}):
+        return 'This shortcut can send a message.'
+    role = focus.get('role') if focus else None
+    if name == 'DELETE' and ('SHIFT' in mods or (not mods and role not in _TEXT_ROLES)):
+        return 'This key can delete an item.'
+    if name in ('ENTER', 'SPACE') and mods <= {'SHIFT'}:
+        if role in ('button', 'push button', 'toggle button', 'push button menu'):
+            return press_reason(focus['names'], focus['dialog_text'])
+        if name == 'ENTER' and (not role or role in ('terminal', 'unknown', 'password text')
+                                or focus['multi_line'] or any(risky(n) for n in focus['names'])):
+            return 'Enter may submit or execute input here.'
+    return None
+
+
+def input_reasons(actions, focus, held, close_binds):
+    """Return reasons and physically held key names. close_binds contains index keys strings."""
+    close = set()
+    for bind in close_binds:
+        try:
+            names = [_KEY_NAMES[key_code(part.strip())] for part in bind.split('+')]
+        except ValueError:
+            continue  # This bind contains a key the input encoder cannot name.
+        close.add(frozenset(_MODS.get(n, n) for n in names))
+
+    down = {_KEY_NAMES[key_code(n)] for n in held}
+    reasons = []
+    moved = False
+
+    def add(reason):
+        if reason and reason not in reasons and len(reasons) < 3:
+            reasons.append(reason)
+
+    lines, owners = encode(actions, with_owners=True)
+    previous = None
+    for line, owner in zip(lines, owners):
+        if previous is not None and previous != owner and actions[previous]['type'] in ('key', 'key_down'):
+            focus, moved = None, True
+        previous = owner
+        kind = actions[owner]['type']
+        if kind == 'type' and focus and focus['role'] == 'password text':
+            add('Typing into a password field.')
+        if line.startswith('T ') and moved:
+            add('Focus may have changed. Send typing in a separate batch to check the field.')
+        elif line.startswith('B '):
+            focus, moved = None, True
+        elif line.startswith(('P ', 'K ')):
+            parts = line.split()
+            tap = parts[0] == 'P'
+            names = [_KEY_NAMES[int(code)] for code in (parts[1:] if tap else parts[1:2])]
+            if not tap and parts[2] == '0':
+                down.discard(names[0])
+                continue
+            for name in names:
+                mods = frozenset(_MODS[n] for n in down if n in _MODS)
+                add(_key_reason(name, mods, focus, close))
+                down.add(name)
+                if kind == 'type' and name == 'ENTER':
+                    add('Typed text contains a line break.')
+                if name not in _MODS:
+                    focus, moved = None, True
+            if tap:
+                down.difference_update(names)
+    return reasons, down

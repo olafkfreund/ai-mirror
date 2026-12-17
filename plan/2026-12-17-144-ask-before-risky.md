@@ -409,6 +409,8 @@ safe: an ask it cannot show lapses and denies.
 - 2 red: the same test before the fix → AssertionError: 100000 not less than 1000
 - 4: `python3 -B -m unittest discover -s tests -p test_risk_words.py` → OK; `python3 -B -m unittest discover -s tests` → OK
 - 4 red: `python3 -B -m unittest discover -s tests -p test_risk_words.py` without src/ai_mirror/risk.py → ImportError: Failed to import test module: test_risk_words
+- 5: `python3 -B -m unittest discover -s tests -p test_risk_input.py` → OK; full suite → OK (in a clean copy of 6e5cc56 plus step 5)
+- 5 red: `python3 -B -m unittest discover -s tests -p test_risk_input.py` against 6e5cc56's risk.py → FAILED (errors=46), AttributeError: module 'ai_mirror.risk' has no attribute 'input_reasons'
 
 ## Review triage
 
