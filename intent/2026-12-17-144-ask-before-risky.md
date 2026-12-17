@@ -95,3 +95,7 @@ and at 0.36 a report was deleted (freefall `src/freefall/safety/gate.py:1987-199
 **Team plan (proposal).** Codex: the name matcher and the Return and key-combo rules (small, tricky logic).
 agy: the password-field skip and the screenshot black-out, and the docs (independent of the rest). Manager: the
 dialog request, the audit lines and the MCP wiring. A provider other than the implementer reviews each diff.
+
+## Decisions
+
+Owner, 2026-12-17: every open question above is settled as its "Proposed" answer. One change: risk and back-out words cover freefall's ten languages plus Norwegian and Polish, which we write ourselves (the companion speaks en, nb and pl).
