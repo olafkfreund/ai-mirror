@@ -2,17 +2,17 @@
 status: draft
 issue: 149
 spec: spec/2026-12-17-149-targeting-wait-privacy.md
-coders:
-  1: codex    # independent: new module and its tests only; the owner's team (Codex, agy, Fable lead)
-  2: claude   # Fable session A (model fable, high): heavy, the gate; Fable leads
-  3: claude   # Fable session B, in parallel with 2 in its own worktree: heavy (concurrency), independent of 2
+coders:     # the owner asked for agy and Codex only, for speed (2026-12-17)
+  1: codex    # independent: new module and its tests only
+  2: codex    # independent: heavy, tricky gate logic (default route for small tricky logic)
+  3: agy      # independent: events and wait only, its own worktree, parallel with 2
   4: agy      # independent once 2 is integrated; owns its run_batch hunk and the QML
   5: codex    # independent once 1, 2 and 7 are integrated; owns marks
   6: codex    # same Codex session as 5, after 5 is integrated: wait predicates
   7: agy      # independent: a11y.py and measured.md only
-  8: codex    # independent once 1 is integrated: comparison capture and compare
-  10: claude  # Fable: heavy, privacy (PR B)
-  11: claude  # Fable, same session as 10: heavy, the gate, watchdog and dialog (PR B)
+  8: agy      # independent once 1 is integrated: comparison capture and compare
+  10: codex   # heavy, privacy (PR B)
+  11: codex   # same Codex session as 10: heavy, the gate, watchdog and dialog (PR B)
 tiers:
   1: "standard — new stdlib module with round-trip tests"
   2: "heavy — changes which pointer lines the ownership gate admits"
@@ -27,9 +27,9 @@ tiers:
   11: "heavy — new owner state in the gate, watchdog and dialog"
 reviewers:
   - codex        # plan review (agent-team default)
-  - codex-diff   # PR A diff review of steps 2-4 and 7 (Fable and agy)
-  - agy-diff     # PR A diff review of steps 1, 5, 6 and 8 (Codex)
-  - codex-diff-b # PR B diff review of steps 10-11 (Fable)
+  - codex-diff   # PR A diff review of steps 3, 4, 7 and 8 (agy)
+  - agy-diff     # PR A diff review of steps 1, 2, 5 and 6 (Codex)
+  - agy-diff-b   # PR B diff review of steps 10-11 (Codex)
 files:
   - plan/2026-12-17-149-targeting-wait-privacy.md
   - src/ai_mirror/image.py
@@ -63,7 +63,8 @@ This plan implements the approved spec (reopened for codex r1) in two PRs.
   - Both are rebased onto master once #147 merges.
 
 **Roles:**
-- Fable leads the heavy steps. Codex and agy take the independent ones.
+- Codex and agy implement every step. The owner dropped Fable for speed at
+  plan approval.
 - Opus manages: integrates, runs every check, writes `docs/usage.md` and
   commits.
 - **Workers:**
@@ -71,8 +72,6 @@ This plan implements the approved spec (reopened for codex r1) in two PRs.
   - do not edit `docs/usage.md`. Each reports the user-facing change, and
     the manager writes the docs at integration, so no two steps share that
     file;
-  - Fable runs untiered (`model: fable, effort: high`), because the tiered
-    heavy route refuses Fable as `off_ladder` (#146).
 
 ## Done when
 
@@ -451,8 +450,7 @@ heavy step gets a red run first, on the pre-step tree.
 | 9 | 4 integrated | the QML comment |
 | 10–11 | PR A merged | as listed |
 
-Steps 1, 2, 3 and 7 run in parallel, each in its own worktree; 2 and 3 are
-separate Fable sessions. The manager integrates with `git apply -3`, reruns
+Steps 1, 2, 3 and 7 run in parallel, each in its own worktree. The manager integrates with `git apply -3`, reruns
 each step's red and green runs, writes the step's docs, and commits.
 
 ## Post-merge
