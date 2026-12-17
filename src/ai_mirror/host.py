@@ -17,6 +17,9 @@ SIG = 'HYPRLAND_INSTANCE_SIGNATURE'
 LOST = ("Couldn't connect", 'HYPRLAND_INSTANCE_SIGNATURE not set')
 on_switch = None  # (old, new) callback; control sets it, host cannot import control
 PROBE_TIMEOUT = 2
+IPC_LIMIT = 256 * 1024
+# The socket gave no answer: ask hyprctl, which can report a lost instance for resolve().
+IPC_UNAVAILABLE = (FileNotFoundError, ConnectionError, BlockingIOError)
 
 
 def _live_instances(timeout, env=None):
@@ -84,6 +87,33 @@ def resolve(timeout=5, *, strict=False) -> tuple[str | None, str] | None:
     return old, new
 
 
+def _ipc(signature, request, timeout) -> str:
+    """One request on Hyprland's socket. Each query returns a fresh reply."""
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', signature or ''):
+        raise FileNotFoundError('no valid Hyprland instance signature')
+    runtime = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    with socket.socket(socket.AF_UNIX) as connection:
+        def wait():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f'Hyprland query {request} timed out')
+            connection.settimeout(remaining)
+        wait()
+        connection.connect(f'{runtime}/hypr/{signature}/.socket.sock')
+        connection.sendall(request.encode())
+        while len(data) <= IPC_LIMIT:
+            wait()
+            chunk = connection.recv(min(8192, IPC_LIMIT + 1 - len(data)))
+            if not chunk:
+                if not data:
+                    raise ConnectionResetError('Hyprland closed the connection without a reply')
+                return data.decode()
+            data.extend(chunk)
+    raise ValueError('Hyprland reply is too large')
+
+
 def ctl(*args, timeout=10, env=None, before_retry=None):
     # Callers with their own deadline pass what is left of it: a caller waiting
     # 0.1s for something must not be held for ten by one slow query.
@@ -91,6 +121,14 @@ def ctl(*args, timeout=10, env=None, before_retry=None):
         # Queries are left alone on purpose: reading where the windows are
         # disturbs nothing, and guarding it would mock every harmless call.
         guard.check('host.ctl dispatch', 'host.ctl')
+    elif len(args) == 2 and args[1] == '-j':
+        # No process per query: run_batch asks several before every input line (#146).
+        try:
+            return _ipc((os.environ if env is None else env).get(SIG), f'j/{args[0]}', timeout)
+        except TimeoutError:
+            raise subprocess.TimeoutExpired(['hyprctl', *args], timeout) from None
+        except (*IPC_UNAVAILABLE, ValueError):
+            pass
     run = lambda: subprocess.run(['hyprctl', *args], capture_output=True, text=True, timeout=timeout, env=env)
     result = run()
     # A connect failure means a dispatch never ran, so the retry cannot repeat it.
@@ -189,36 +227,17 @@ def _monitor_rects(monitors):
 
 
 def _pointer_monitors(signature):
-    # This fixed read is on the input hot path. Each query returns a fresh reply.
-    runtime = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
-    deadline = time.monotonic() + 1
-    data = bytearray()
-    limit = 256 * 1024
-    with socket.socket(socket.AF_UNIX) as connection:
-        connection.settimeout(1)
-        connection.connect(f'{runtime}/hypr/{signature}/.socket.sock')
-        connection.sendall(b'j/monitors')
-        while len(data) <= limit:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError('Hyprland monitor query timed out')
-            connection.settimeout(remaining)
-            chunk = connection.recv(min(8192, limit + 1 - len(data)))
-            if not chunk:
-                return _monitor_rects(json.loads(data))
-            data.extend(chunk)
-    raise ValueError('Hyprland monitor reply is too large')
+    return _monitor_rects(json.loads(_ipc(signature, 'j/monitors', 1)))
 
 
 def pointer_layout():
     """The fields that affect pointer mapping, independent of monitor focus."""
     signature = os.environ.get(SIG)
     rows = None
-    if signature and re.fullmatch(r'[A-Za-z0-9_-]+', signature):
-        try:
-            rows = _pointer_monitors(signature)
-        except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError):
-            pass  # ctl can resolve a replacement instance.
+    try:
+        rows = _pointer_monitors(signature)
+    except IPC_UNAVAILABLE:
+        pass  # ctl can resolve a replacement instance.
     if rows is None:
         rows = monitors()
         signature = os.environ.get(SIG)

@@ -357,6 +357,10 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
   - Residual risk: an event the reader has not yet read when the check runs is missed.
 - Step 2 (Fable): a selected instance missing from `hyprctl instances`, or one reporting no socket, also refuses with `wrong_display`. An empty instance list keeps the existing "Hyprland is not running" error (still a refusal). Four existing test files stub `check_display` next to the seams they already stub.
 - Step 6 (Codex): OCR returns `stale_frame` when the target's capture metadata changes mid-read. When integrating on top of step 2, the manager kept `host.check_display()` before the window-target `grim` in `ocr._recognise`, and stubbed it in Codex's new OCR test.
+- Step 3 (Fable):
+  - it also falls back to `hyprctl` on a broken pipe, a full socket queue, or a connection closed without a reply;
+  - a compositor that doesn't answer raises `TimeoutExpired` without a fallback;
+  - `check_display` still runs `hyprctl instances` (answered by the client, not the socket), so a capture or helper start costs one process, while the checks on each input line start none, as O5 requires.
 
 ## Evidence
 
@@ -372,6 +376,11 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
 - 6: `PYTHONPATH=tests python3 -B -m unittest test_window_capture test_ocr_languages test_rdp test_privacy_hardening test_display_check` → OK
 - 6: `python3 -B -m unittest discover -s tests` → OK
 - O3: tests/test_window_capture.py
+- O2: `env -i … nix run .#compositor-check` on ddc3c26 (steps 1, 2, 6) → exit=0, VM script finished in 42.26 s
+- 3 red: `PYTHONPATH=tests python3 -B -m unittest test_ipc_socket` on ddc3c26 → FAILED (failures=9)
+- 3: `PYTHONPATH=tests python3 -B -m unittest test_ipc_socket test_instance_resolve test_layer_typing test_verified_input` → OK
+- 3: `python3 -B -m unittest discover -s tests` → OK
+- O5: tests/test_ipc_socket.py
 
 ## Review triage
 
