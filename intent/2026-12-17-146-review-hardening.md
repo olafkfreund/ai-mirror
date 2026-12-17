@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 146
 author: olafkfreund
 ---
@@ -55,5 +55,7 @@ On 2026-12-17, Fable, Codex and agy each reviewed the code independently. None f
 
 ## Open questions
 
-1. **`launch`:** #54 already intended `launch` to report its window, but the review says the MCP path returns before the window exists. The spec confirms which behaviour is current and narrows this item to the gap.
-2. **Socket reads:** reading the socket directly changes how a compositor restart in the middle of a batch is detected. The spec keeps the existing restart and stale-signature handling (#81). Confirm that this item belongs in this PR rather than its own.
+Settled by the owner on 2026-12-17:
+
+1. `launch`: the spec confirms what #54 already delivers, and this PR closes only the gap that remains.
+2. The direct socket reads stay in this PR. Compositor restart and stale-signature handling (#81) stay as they are.
