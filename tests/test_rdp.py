@@ -104,25 +104,16 @@ class Ocr(Base):
         self.assertIn('ocr', mcp.READ_ONLY)
         self.assertIn('ocr', api.OBSERVING)
 
-    def test_window_becomes_its_region(self):
-        row = {'address': '0xabc', 'at': [10, 20], 'size': [300, 200], 'workspace': '4'}
+    def test_hidden_window_is_read_view_only(self):
+        row = {'address': '0xabc', 'stableId': 'abc', 'at': [10, 20], 'size': [300, 200], 'workspace': '9'}
         with patch.object(api.host, 'windows', return_value=[row]), \
+                patch.object(api.host, 'monitors', return_value=[]), \
                 patch.object(api.host, 'visible_workspaces', return_value={'4'}), \
                 patch.object(ocr, 'read', return_value={'lines': []}) as read:
             out = api.run('ocr', {'window': '0xabc', 'find': 'x'})
-        read.assert_called_once_with([10, 20, 300, 200], 'x', 50, None, capture_watch=None)
+        read.assert_called_once_with([10, 20, 300, 200], 'x', 50, None, capture_watch=None, stable='abc')
         self.assertIn('generation', out)
-
-    def test_hidden_window_is_not_read(self):
-        # Its rectangle would show another window's text (#92 review).
-        row = {'address': '0xabc', 'at': [10, 20], 'size': [300, 200], 'workspace': '9'}
-        with patch.object(api.host, 'windows', return_value=[row]), \
-                patch.object(api.host, 'visible_workspaces', return_value={'4'}), \
-                patch.object(ocr, 'read') as read:
-            with self.assertRaises(api.MirrorError) as ctx:
-                api.run('ocr', {'window': '0xabc'})
-        self.assertEqual(ctx.exception.code, 'invalid')
-        read.assert_not_called()
+        self.assertTrue(out['view_only'])
 
     def test_needs_exactly_one_of_window_or_region(self):
         for args in ({}, {'window': '0xabc', 'region': [0, 0, 1, 1]}, {'region': [0, 0, 0, 1]}, {'region': 'x'}):

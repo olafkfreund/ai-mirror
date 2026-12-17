@@ -356,6 +356,7 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
   - **O1 narrowing:** events are recorded only while the agent holds control, so an ungranted MCP capture is covered like the CLI (windows present at the recheck). Documented in `docs/usage.md`.
   - Residual risk: an event the reader has not yet read when the check runs is missed.
 - Step 2 (Fable): a selected instance missing from `hyprctl instances`, or one reporting no socket, also refuses with `wrong_display`. An empty instance list keeps the existing "Hyprland is not running" error (still a refusal). Four existing test files stub `check_display` next to the seams they already stub.
+- Step 6 (Codex): OCR returns `stale_frame` when the target's capture metadata changes mid-read. When integrating on top of step 2, the manager kept `host.check_display()` before the window-target `grim` in `ocr._recognise`, and stubbed it in Codex's new OCR test.
 
 ## Evidence
 
@@ -367,6 +368,10 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
 - 2: `PYTHONPATH=tests python3 -B -m unittest test_display_check test_instance_resolve test_doctor_capabilities test_mcp_stdio` → OK
 - 2: `python3 -B -m unittest discover -s tests` → OK
 - O2: tests/test_display_check.py
+- 6 red: `PYTHONPATH=tests python3 -B -m unittest test_window_capture test_rdp` on c07f3f4 with the new tests → FAILED (failures=2, errors=2)
+- 6: `PYTHONPATH=tests python3 -B -m unittest test_window_capture test_ocr_languages test_rdp test_privacy_hardening test_display_check` → OK
+- 6: `python3 -B -m unittest discover -s tests` → OK
+- O3: tests/test_window_capture.py
 
 ## Review triage
 

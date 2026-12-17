@@ -614,20 +614,20 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
             raise ValueError('give exactly one of window or region')
         gen = control.read_state().get('generation')  # before the capture, as a11y_find does
         if window is not None:
-            row = next((w for w in host.windows() if w['address'] == window), None)
-            if not row:
-                raise MirrorError('no_such_window', f'no window {window}; call windows')
-            # A hidden window's rectangle shows whatever is on screen there instead (#92 review).
-            if str(row.get('workspace')) not in host.visible_workspaces():
-                raise MirrorError('invalid', f'window {window} is not on a visible workspace, so its '
-                                             'text cannot be read; focus it first')
-            region = [*row['at'], *row['size']]
+            prepared = control._window_capture(window)
+            region = prepared['region']
         elif (not isinstance(region, list) or len(region) != 4 or any(type(v) is not int for v in region)
               or region[2] <= 0 or region[3] <= 0):
             raise ValueError('region must be [x, y, width, height] in layout pixels, width and height positive')
-        return {**ocr.read(region, args.get('find'), args.get('limit', 50), args.get('language'),
-                           capture_watch=args.get('_capture_watch')),
-                'generation': gen}
+        options = {'stable': prepared['stable_id']} if window is not None else {}
+        result = ocr.read(region, args.get('find'), args.get('limit', 50), args.get('language'),
+                          capture_watch=args.get('_capture_watch'), **options)
+        if window is not None:
+            after = control._window_capture(window)
+            if after != prepared:
+                raise MirrorError('stale_frame', 'window changed during OCR')
+            result.update(view_only=after['view_only'], note=after['note'])
+        return {**result, 'generation': gen}
     if op == 'wait':
         # Read-only, and outside the ownership gate for the same reason as
         # index: observing is not acting. A caller whose control was revoked

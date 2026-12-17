@@ -100,11 +100,12 @@ def match(lines: list[dict], query: str) -> list[dict]:
             if score >= THRESHOLD]
 
 
-def _recognise(region: list[int], engine: list[str], language: str | None) -> str:
+def _recognise(region: list[int], engine: list[str], language: str | None, stable: str | None = None) -> str:
     x, y, width, height = region
+    target = ['-T', stable] if stable is not None else ['-g', f'{x},{y} {width}x{height}']
     host.check_display()
     try:
-        grim = subprocess.run(['grim', '-g', f'{x},{y} {width}x{height}', '-s', str(SCALE), '-t', 'ppm', '-'],
+        grim = subprocess.run(['grim', *target, '-s', str(SCALE), '-t', 'ppm', '-'],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               timeout=30)
         if grim.returncode:
@@ -121,7 +122,7 @@ def _recognise(region: list[int], engine: list[str], language: str | None) -> st
 
 
 def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None,
-         capture_watch=None) -> dict:
+         capture_watch=None, stable: str | None = None) -> dict:
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError('limit must be 1–200')
     if language is not None and not _valid_language(language):
@@ -131,6 +132,8 @@ def read(region: list[int], find: str | None = None, limit: int = 50, language: 
 
     # The same refusals a screenshot of this region would get, before and after.
     def check_area():
+        if stable is not None:  # api.run rechecks the specific window around this read.
+            return
         refusal = privacy.refuse(tuple(region), host.windows(), host.visible_workspaces())
         if refusal:
             raise MirrorError('sensitive', refusal)
@@ -138,10 +141,10 @@ def read(region: list[int], find: str | None = None, limit: int = 50, language: 
     if language is not None and language not in _installed_languages(engine):
         raise MirrorError('unavailable', f'OCR language {language!r} is not installed. '
                           'Run ai-mirror doctor to list the installed models.')
-    tsv = _recognise(region, engine, language)
+    tsv = _recognise(region, engine, language, stable)
     check_area()
     if check_opened:
-        check_opened(False)  # grim -g: pixels of the region, also when the caller named a window
+        check_opened(stable is not None)
     lines = parse(tsv, (region[0], region[1]))
     if find:
         lines = match(lines, find)
