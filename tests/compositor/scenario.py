@@ -5,11 +5,13 @@ from contextlib import contextmanager
 from functools import partial
 from itertools import count
 from pathlib import Path
+import re
 import select
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -247,18 +249,28 @@ def exercise_unattended(call, events):
     assert dialog_closed() and approval_opens(events) == 0, "unattended input opened a dialog"
 
 
-def show_form():
+def show_form(decorated=False):
     import gi
     gi.require_version("Gtk", "3.0")
-    from gi.repository import Gtk
+    from gi.repository import Gdk, Gtk
 
     window = Gtk.Window(title="Fixture form")
-    window.set_decorated(False)
+    window.set_decorated(decorated)
+    if decorated:
+        # Hyprland sends the maximized hint even to floating windows. Keep GTK's CSD shadow.
+        def keep_shadow(_widget, event):
+            return bool(event.changed_mask & Gdk.WindowState.MAXIMIZED)
+        window.connect("window-state-event", keep_shadow)
+        window.set_titlebar(Gtk.HeaderBar(title="Fixture form"))
+        window.set_default_size(340, 160)
+        window.set_resizable(False)  # Hyprland floats fixed-size windows.
     fixed = Gtk.Fixed()
     entry = Gtk.Entry(visibility=False, text="fixture-only")
     entry.set_size_request(220, 48)
     css = Gtk.CssProvider()
-    css.load_from_data(b"window, entry { background: white; color: black; }")
+    css.load_from_data(b"decoration { box-shadow: 0 4px 12px 4px rgba(0,0,0,0.5); } "
+                       b"window { background: white; } entry { background: magenta; "
+                       b"border: none; border-radius: 0; box-shadow: none; }")
     Gtk.StyleContext.add_provider_for_screen(window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     fixed.put(entry, 40, 40)
     window.add(fixed)
@@ -266,53 +278,95 @@ def show_form():
     Gtk.main()
 
 
-def check_form(call):
+def check_form_pixels(call, args, options, box):
+    from gi.repository import GdkPixbuf
+
+    def pixels(image):
+        data = image.get_pixels()
+        stride, channels = image.get_rowstride(), image.get_n_channels()
+
+        def rgb(x, y):
+            start = stride * y + channels * x
+            return data[start:start + 3]
+
+        return rgb
+
+    # Locate the actual painted entry independently of AT-SPI and the masking code.
+    raw = root / "form-raw.png"
+    subprocess.run(["grim", *options, str(raw)], check=True, timeout=5)
+    baseline = GdkPixbuf.Pixbuf.new_from_file(str(raw))
+    before = pixels(baseline)
+    magenta = [(x, y) for y in range(baseline.get_height()) for x in range(baseline.get_width())
+               if before(x, y) == b"\xff\x00\xff"]
+    assert magenta, f"missing GTK entry in raw capture {args}"
+    xs, ys = zip(*magenta)
+    left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
+    assert (right - left + 1, bottom - top + 1) == (220, 48), (left, top, right, bottom)
+    assert 0 < left and right + 1 < baseline.get_width() and 0 < top and bottom + 1 < baseline.get_height()
+
+    shot = call("screenshot", **args, image=False)
+    image = GdkPixbuf.Pixbuf.new_from_file(shot["path"])
+    assert (image.get_width(), image.get_height()) == (baseline.get_width(), baseline.get_height())
+    after = pixels(image)
+    lit = sum(after(x, y) != bytes(3) for y in range(top, bottom + 1) for x in range(left, right + 1))
+    detail = (f"{args}: entry at {(left, top)}, AT-SPI {box}, image {image.get_width()}x{image.get_height()}, "
+              f"password_fields={shot['password_fields']}")
+    assert not lit, f"{detail}: {lit} non-black entry pixels"
+    for x, y in [(left - 1, top + 24), (right + 1, top + 24), (left + 110, top - 1), (left + 110, bottom + 1)]:
+        assert min(after(x, y)) > 180, f"{detail}: expected light pixel at {(x, y)}"
+    assert shot["password_fields"] == "hidden", shot
+    print(f"{detail}: entry black, four edges light")
+
+
+def check_form(call, decorated=False):
     import gi
     gi.require_version("GdkPixbuf", "2.0")
     from ai_mirror import a11y
-    from gi.repository import GdkPixbuf
 
-    a11y.ensure_enabled()
+    wire = tempfile.TemporaryFile(mode="w+")
+    form = subprocess.Popen(["fixture-form", "show-decorated-form" if decorated else "show-form"],
+                            env={**os.environ, "WAYLAND_DEBUG": "client"}, stderr=wire)
     try:
-        form = subprocess.Popen(["fixture-form", "show-form"])
-        try:
-            window = wait_for(lambda: next((w for w in call("windows")["windows"]
-                                            if w["title"] == "Fixture form"), None), "mapped GTK form")
-            rows = wait_for(lambda: call("a11y_find", role="password text")["nodes"], "GTK entry")
-            row, = rows
-            acc, atspi = a11y.resolve(row["id"])
-            ext = acc.get_component_iface().get_extents(atspi.CoordType.WINDOW)
-            box = (ext.x, ext.y, ext.width, ext.height) if ext else None
-            assert box == (40, 40, 220, 48), f"AT-SPI WINDOW extents {box}, expected GTK box (40, 40, 220, 48)"
-            wx, wy = window["at"]
-            shot = call("screenshot", region=[wx, wy, 280, 100], image=False)
-            image = GdkPixbuf.Pixbuf.new_from_file(shot["path"])
-            assert (image.get_width(), image.get_height()) == (280, 100)
-            data = image.get_pixels()
-            stride, channels = image.get_rowstride(), image.get_n_channels()
-
-            def rgb(x, y):
-                start = stride * y + channels * x
-                return data[start:start + 3]
-
-            assert min(rgb(24, 64)) > 180, "expected light area beside GTK entry"
-            lit = sum(rgb(x, y) != bytes(3) for y in range(40, 88) for x in range(40, 260))
-            assert not lit, f"expected password entry pixels are black ({lit} non-black pixels)"
-            assert shot["password_fields"] == "hidden", shot
-            print(f"GTK entry {box} black, adjacent area light, password_fields=hidden")
-        finally:
-            form.terminate()
-            form.wait(timeout=5)
+        window = wait_for(lambda: next((w for w in call("windows")["windows"]
+                                        if w["title"] == "Fixture form"), None), "mapped GTK form")
+        rows = wait_for(lambda: call("a11y_find", role="password text")["nodes"], "GTK entry")
+        row, = rows
+        acc, atspi = a11y.resolve(row["id"])
+        ext = acc.get_component_iface().get_extents(atspi.CoordType.WINDOW)
+        box = (ext.x, ext.y, ext.width, ext.height) if ext else None
+        if decorated:
+            assert window["floating"] and window["fullscreen"] == 0, window
+        else:
+            assert box == (40, 40, 220, 48), box
+        wx, wy = window["at"]
+        width, height = window["size"] if decorated else (280, 100)
+        check_form_pixels(call, {"region": [wx, wy, width, height]},
+                          ["-g", f"{wx},{wy} {width}x{height}"], box)
+        if decorated:
+            check_form_pixels(call, {"window": window["address"]}, ["-T", window["stableId"]], box)
+            # A positive final xdg geometry origin proves GTK kept the shadow after mapping.
+            wire.seek(0)
+            geometries = re.findall(r"set_window_geometry\((\d+), (\d+), (\d+), (\d+)\)", wire.read())
+            assert geometries and all(int(n) > 0 for n in geometries[-1][:2]), geometries
+            print("GTK shadow retained, xdg window geometry", geometries[-1])
     finally:
-        a11y.release_bus()
+        form.terminate()
+        form.wait(timeout=5)
+        wire.close()
 
 
-if sys.argv[1:] == ["show-form"]:
-    show_form()
+if sys.argv[1:] in (["show-form"], ["show-decorated-form"]):
+    show_form(sys.argv[1] == "show-decorated-form")
     sys.exit(0)
 if sys.argv[1:] == ["check-form"]:
-    with connect("ordinary") as tool:
-        check_form(tool)
+    from ai_mirror import a11y
+    a11y.ensure_enabled()
+    try:
+        with connect("ordinary") as tool:
+            check_form(tool)
+            check_form(tool, decorated=True)
+    finally:
+        a11y.release_bus()
     sys.exit(0)
 if sys.argv[1:] == ["stale"]:
     with connect("ordinary") as tool:

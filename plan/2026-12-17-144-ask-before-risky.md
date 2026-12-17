@@ -403,6 +403,7 @@ safe: an ask it cannot show lapses and denies.
 - 3 red: the same command in a copy of 1b6f2bd (6acf933^) with step 3's guest case → exit 1; AssertionError: expected password entry pixels are black (10560 non-black pixels)
 - 2: `python3 -B -m unittest discover -s tests -p test_capture_password.py -k off_area_frame -k password_appearing_during` → OK (after the F3/F4 fixes); full suite OK
 - 2 red: the same two tests against f84561b's code → FAILED (failures=7): ([], 'not_checked') != ([(120, 80, 80, 20)], 'hidden'); 'none' != 'not_checked'
+- 3: `env -u DISPLAY … nix run .#compositor-check` (after the Claude diff review F1 cases) → exit 0; decorated floating GTK3 window with its shadow kept (xdg geometry 38, 34, 340, 207): entry black on the region capture and the window= capture, light one pixel outside all four edges, password_fields=hidden; mask offset (0, 0)
 
 ## Review triage
 
