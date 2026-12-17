@@ -481,6 +481,8 @@ def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
         settings = {'can_observe': observation.allowed} if name in ACTION_READBACK | {'status', 'browser_read'} else {}
         if name == 'ocr':
             run_args['_capture_watch'] = watch_capture
+        if name == 'wait':
+            run_args['_recorder'] = events.RECORDER
         if cancel:
             settings['cancel'] = cancel
         if unattended is not None and name == 'control' and run_args['mode'] == 'agent':

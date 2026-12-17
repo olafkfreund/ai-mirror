@@ -28,6 +28,8 @@ import time
 DEFAULT_TIMEOUT = 3.0
 MAX_TIMEOUT = 30.0
 INTERVAL = 0.05
+EVENT_WAIT = 0.5
+CAUGHT_UP_CAP = 0.25
 
 
 def _ask(request: str, budget: float):
@@ -117,6 +119,7 @@ PREDICATES = {
     'layout': _layout,
     'owner': _owner,
 }
+EVENT_PREDICATES = frozenset(PREDICATES) - {'owner'}
 
 
 def _focus(budget: float):
@@ -233,8 +236,17 @@ def _timeout(value, default: float = DEFAULT_TIMEOUT) -> float:
     return min(seconds, MAX_TIMEOUT)
 
 
-def until(args: dict | None = None, *, cancel=None) -> dict:
-    """Poll one predicate until it holds, or the deadline passes."""
+def _events_eligible(recorder, left: float) -> bool:
+    if recorder is None:
+        return False
+    from . import control, events
+    return (events.RUNNING
+            and events.held(control._load())
+            and events.caught_up(min(CAUGHT_UP_CAP, left)))
+
+
+def until(args: dict | None = None, *, cancel=None, recorder=None) -> dict:
+    """Wait on one predicate until it holds, or the deadline passes."""
     args = args or {}
     named = [k for k in PREDICATES if args.get(k) not in (None, '')]
     if len(named) != 1:
@@ -249,21 +261,25 @@ def until(args: dict | None = None, *, cancel=None) -> dict:
     absent = bool(args.get('absent'))
     timeout = _timeout(args.get('timeout'))
 
-    result = poll(lambda budget: check(value, budget) is not absent, timeout, cancel=cancel)
+    rec = recorder if recorder is not None else args.get('_recorder')
+    result = poll(lambda budget: check(value, budget) is not absent, timeout,
+                  cancel=cancel, recorder=rec if name in EVENT_PREDICATES else None)
     # `predicate` sits after `polls`, where it always has.
     return {'result': result.pop('result'), 'polls': result.pop('polls'),
             'predicate': name, **result}
 
 
-def poll(check, timeout: float, *, cancel=None) -> dict:
+def poll(check, timeout: float, *, cancel=None, recorder=None) -> dict:
     """Call `check(budget)` until it is true, or the deadline passes."""
     started, polls = time.monotonic(), 0
+    via = 'poll'
 
     def elapsed_ms() -> int:
         return round((time.monotonic() - started) * 1000)
 
     pause = cancel.wait if cancel else time.sleep
     while not (cancel and cancel.is_set()):
+        snap = recorder.snapshot() if recorder is not None else None
         polls += 1
         try:
             # Each probe gets only what is left of the caller's budget.
@@ -275,13 +291,32 @@ def poll(check, timeout: float, *, cancel=None) -> dict:
             # there": a caller that conflates them acts on absent evidence.
             return {'result': 'unavailable', 'polls': polls,
                     'reason': f'{type(exc).__name__}: {exc}'.strip()[:200],
-                    'waited_ms': elapsed_ms()}
+                    'waited_ms': elapsed_ms(), 'via': via}
         if held:
             return {'result': 'confirmed', 'polls': polls,
-                    'waited_ms': elapsed_ms()}
+                    'waited_ms': elapsed_ms(), 'via': via}
+        if cancel and cancel.is_set():
+            break
         left = timeout - (time.monotonic() - started)
         if left <= 0:
             return {'result': 'not_confirmed', 'polls': polls,
-                    'waited_ms': elapsed_ms()}
-        pause(min(INTERVAL, left))
-    return {'result': 'cancelled', 'polls': polls, 'waited_ms': elapsed_ms()}
+                    'waited_ms': elapsed_ms(), 'via': via}
+        if _events_eligible(recorder, left):
+            if cancel and cancel.is_set():
+                break
+            left = timeout - (time.monotonic() - started)
+            if left <= 0:
+                return {'result': 'not_confirmed', 'polls': polls,
+                        'waited_ms': elapsed_ms(), 'via': via}
+            via = 'events'
+            recorder.wait_for(snap, min(EVENT_WAIT, left))
+        else:
+            if cancel and cancel.is_set():
+                break
+            left = timeout - (time.monotonic() - started)
+            if left <= 0:
+                return {'result': 'not_confirmed', 'polls': polls,
+                        'waited_ms': elapsed_ms(), 'via': via}
+            via = 'poll'
+            pause(min(INTERVAL, left))
+    return {'result': 'cancelled', 'polls': polls, 'waited_ms': elapsed_ms(), 'via': via}
