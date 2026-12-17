@@ -1318,7 +1318,7 @@ def _window_capture(window):
     stable = str(win.get('stableId', '')) if win else ''
     if not win or not re.fullmatch('[0-9a-f]+', stable):
         raise MirrorError('invalid', f'no window {window!r} with a usable stableId')
-    category = privacy.kind(win.get('class', ''), win.get('title', ''))
+    category = privacy.of(win)
     if category:
         raise MirrorError('sensitive', f'window is {category}; not captured')
     (x, y), (width, height) = win['at'], win['size']
@@ -1335,9 +1335,14 @@ def _window_capture(window):
 
 
 def screenshot(dest: Path, output: str | None = None, region=None, max_size=None, window=None,
-               track_layout: bool = False) -> dict:
-    """Capture global layout pixels with grim, or one window; return frame metadata."""
+               track_layout: bool = False, capture_watch=None) -> dict:
+    """Capture global layout pixels with grim, or one window; return frame metadata.
+
+    `capture_watch()` starts watching for windows that open during the capture and
+    returns a check that raises if one was private (mcp.watch_capture).
+    """
     extra, target = {}, []
+    check_opened = capture_watch() if capture_watch else None
     layout = _live_pointer_layout() if track_layout else None
     if window is not None:
         if output is not None or region is not None:
@@ -1360,14 +1365,16 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     else:
         monitor = host.monitor(output)
         x, y, width, height, name = monitor['x'], monitor['y'], monitor['w'], monitor['h'], monitor['name']
-    # Before grim, not after: every agent-visible frame comes through here,
+    # Before grim and again after: every agent-visible frame comes through here,
     # including the one mcp.py base64s. ocr.read captures with its own grim and
-    # makes this same check; change both together. The code is its own, so an agent can tell a
+    # makes these same checks; change both together. The code is its own, so an agent can tell a
     # refusal that will never succeed from a capture that merely failed.
-    refusal = None if window is not None else privacy.refuse(
-        (x, y, width, height), host.windows(), host.visible_workspaces())
-    if refusal:
-        raise MirrorError('sensitive', refusal)
+    def check_area():
+        refusal = privacy.refuse((x, y, width, height), host.windows(), host.visible_workspaces())
+        if refusal:
+            raise MirrorError('sensitive', refusal)
+    if window is None:
+        check_area()
     options = target or ['-g', f'{x},{y} {width}x{height}']
     scale = 1.0
     if max_size is not None:
@@ -1381,14 +1388,19 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
                             stdin=subprocess.DEVNULL)
     if result.returncode:
         raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
+    try:
+        if window is None:
+            check_area()
+        else:
+            after = _window_capture(window)
+        if check_opened:
+            check_opened(window is not None)
+        if track_layout and (window is not None and after != prepared or _live_pointer_layout() != layout):
+            raise MirrorError('stale_frame', 'desktop layout or window changed during capture')
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
     if track_layout:
-        try:
-            if ((window is not None and _window_capture(window) != prepared)
-                    or _live_pointer_layout() != layout):
-                raise MirrorError('stale_frame', 'desktop layout or window changed during capture')
-        except Exception:
-            dest.unlink(missing_ok=True)
-            raise
         extra['_layout'] = layout
         if window is not None:
             extra['_target'] = prepared

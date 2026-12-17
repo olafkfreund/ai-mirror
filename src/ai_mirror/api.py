@@ -539,7 +539,8 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
     if op == 'screenshot':
         dest = Path(args.get('out') or control.root() / 'shot.png').absolute()
         return control.screenshot(dest, args.get('output'), args.get('region'), args.get('max_size'),
-                                  args.get('window'), track_layout=args.get('_track_layout', False))
+                                  args.get('window'), track_layout=args.get('_track_layout', False),
+                                  capture_watch=args.get('_capture_watch'))
     if op == 'shell_state':
         from . import shell
         return shell.state()
@@ -624,7 +625,8 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         elif (not isinstance(region, list) or len(region) != 4 or any(type(v) is not int for v in region)
               or region[2] <= 0 or region[3] <= 0):
             raise ValueError('region must be [x, y, width, height] in layout pixels, width and height positive')
-        return {**ocr.read(region, args.get('find'), args.get('limit', 50), args.get('language')),
+        return {**ocr.read(region, args.get('find'), args.get('limit', 50), args.get('language'),
+                           capture_watch=args.get('_capture_watch')),
                 'generation': gen}
     if op == 'wait':
         # Read-only, and outside the ownership gate for the same reason as

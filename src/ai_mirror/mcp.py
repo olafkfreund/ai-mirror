@@ -187,12 +187,46 @@ class _Observation:
             raise MirrorError('observation_denied', OBSERVATION_DENIED)
 
 
+def watch_capture():
+    """Start before a capture; the returned check raises if a private window opened since (#146).
+
+    Such a window can be gone again by the window list read after the capture. The
+    recorder keeps events only while this server's agent holds control, so without a
+    grant that window list is the only check.
+    """
+    recorder = events.RECORDER
+    cursor, generation, connected = recorder.cursor(), recorder.generation, events.CONNECTED
+
+    def check(window_only):
+        if not events.RUNNING:  # only outside main(), which always starts the reader
+            return
+        got = recorder.since(cursor, events.SIZE)
+        for event in got['events']:
+            if event['event'] == 'openwindow':
+                # redact() marks a private title; with no title field the entry was cut before it.
+                parts = event['data'].split(',', 3)
+                if len(parts) < 4 or parts[3].startswith('<withheld:'):
+                    raise MirrorError('sensitive', 'a private window opened during the capture, '
+                                                   'so it was dropped')
+        if got['dropped'] or generation is not None and recorder.generation != generation:
+            raise MirrorError('sensitive', 'window events were lost during the capture, so a private '
+                                           'window cannot be ruled out; it was dropped. Try again')
+        connected_throughout = (connected and events.CONNECTED
+                                and all(event['event'] != 'gap' for event in got['events']))
+        if not connected_throughout and not window_only:
+            raise MirrorError('sensitive', 'the Hyprland event socket is not connected, so a private window '
+                                           'that opened during the capture cannot be ruled out; it was '
+                                           'dropped. Try again, or capture one window')
+    return check
+
+
 def observe(args, observation=None):
     observation = observation or _Observation()
     observation.check()
     include_image = args.get('image', True)
     capture = {k: v for k, v in args.items() if k in ('output', 'region', 'max_size', 'window')}
     capture['_track_layout'] = True
+    capture['_capture_watch'] = watch_capture
     capture.setdefault('max_size', 1280)
     with tempfile.NamedTemporaryFile(suffix='.png', prefix='.capture-', dir=control.root(), delete=False) as file:
         temporary = Path(file.name)
@@ -430,6 +464,8 @@ def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
         acting = name in ('input', 'window', 'launch')
         before = events.RECORDER.cursor() if acting else 0
         settings = {'can_observe': observation.allowed} if name in ACTION_READBACK | {'status', 'browser_read'} else {}
+        if name == 'ocr':
+            run_args['_capture_watch'] = watch_capture
         if cancel:
             settings['cancel'] = cancel
         if unattended is not None and name == 'control' and run_args['mode'] == 'agent':

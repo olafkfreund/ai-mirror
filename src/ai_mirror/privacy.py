@@ -48,6 +48,13 @@ def kind(cls: str, title: str) -> str | None:
     return None
 
 
+def of(win: dict) -> str | None:
+    """The verdict host.windows() took on the full title, which the row may no longer hold."""
+    if 'private' in win:
+        return win['private']
+    return kind(str(win.get('class') or ''), str(win.get('title') or ''))
+
+
 def covering(rect, windows, visible) -> list[dict]:
     """Windows from `windows` that lie inside `rect` and are on screen.
 
@@ -76,7 +83,7 @@ def covering(rect, windows, visible) -> list[dict]:
 def refuse(rect, windows, visible) -> str | None:
     """Why this rectangle must not be captured, or None."""
     for win in covering(rect, windows, visible):
-        found = kind(str(win.get('class') or ''), str(win.get('title') or ''))
+        found = of(win)
         if found:
             return (f'{found} is visible in that area, so nothing was captured. Capture a '
                     'specific region that excludes it, or ask the user to close it. This '

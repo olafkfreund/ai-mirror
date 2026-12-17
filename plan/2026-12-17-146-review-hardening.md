@@ -348,9 +348,20 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
 
 ## Deviations
 
-None yet.
+- Step 1 (Fable):
+  - the event check is skipped when the reader is not running (`events.RUNNING` false; true in the real server), so direct tool calls in tests and `smoke.py` are not refused;
+  - it also refuses on a reader gap, a cleared grant buffer, or an `openwindow` cut before its title;
+  - the cursor is taken before the first window check, not just before `grim`;
+  - `api.py` passes the hook as the internal `_capture_watch` argument, which agents cannot send;
+  - **O1 narrowing:** events are recorded only while the agent holds control, so an ungranted MCP capture is covered like the CLI (windows present at the recheck). Documented in `docs/usage.md`.
+  - Residual risk: an event the reader has not yet read when the check runs is missed.
 
 ## Evidence
+
+- 1 red: `PYTHONPATH=tests python3 -B -m unittest test_privacy_hardening` on ba6fa0d → FAILED (failures=25, errors=3)
+- 1: `PYTHONPATH=tests python3 -B -m unittest test_privacy_hardening test_events test_window_capture test_browser_read test_terminal_read` → Ran 97 tests OK
+- 1: `python3 -B -m unittest discover -s tests` → Ran 657 tests OK
+- O1: tests/test_privacy_hardening.py
 
 ## Review triage
 

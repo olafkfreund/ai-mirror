@@ -70,4 +70,4 @@ class Languages(unittest.TestCase):
                 patch.object(api.control, 'read_state', return_value={'generation': 3}), \
                 patch.object(ocr, 'read', return_value={'lines': []}) as read:
             self.assertFalse(mcp.call_tool('ocr', arguments)['isError'])
-        read.assert_called_once_with([0, 0, 50, 50], None, 50, 'deu')
+        read.assert_called_once_with([0, 0, 50, 50], None, 50, 'deu', capture_watch=mcp.watch_capture)

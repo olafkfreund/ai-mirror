@@ -200,7 +200,7 @@ def _viewport(enrollment: dict) -> tuple:
     stable = str(row.get('stableId', ''))
     if not isinstance(address, str) or not host.ADDRESS_RE.fullmatch(address) or not re.fullmatch('[0-9a-f]+', stable):
         raise MirrorError('unavailable', UNAVAILABLE)
-    if privacy.kind(row.get('class', ''), row.get('title', '')):
+    if privacy.of(row):
         raise MirrorError('sensitive', 'the browser window is private')
     visible = host.visible_workspaces()
     monitor = next((m for m in host.monitors(timeout=1) if m['id'] == row.get('monitor')), None)

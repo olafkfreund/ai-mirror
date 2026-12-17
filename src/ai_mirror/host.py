@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import guard
+from . import guard, privacy
 
 ADDRESS_RE = re.compile(r'0x[0-9a-f]{1,16}')
 WORKSPACE_RE = re.compile(r'[0-9]{1,3}|special(:[A-Za-z0-9_-]{1,32})?')
@@ -275,6 +275,10 @@ def windows(timeout=10, *, env=None) -> list[dict]:
             continue
         row = {k: (w[k][:240] if isinstance(w[k], str) else w[k]) for k in keys if k in w}
         row['workspace'] = (w.get('workspace') or {}).get('name')
+        # On the full strings: a private-browsing marker sits at the end of a long title.
+        row['private'] = privacy.kind(str(w.get('class') or ''), str(w.get('title') or ''))
+        if row['private']:
+            row['title'] = f'<withheld: {row["private"]}>'
         rows.append(row)
     return rows
 

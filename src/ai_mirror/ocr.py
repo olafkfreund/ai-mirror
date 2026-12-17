@@ -119,20 +119,29 @@ def _recognise(region: list[int], engine: list[str], language: str | None) -> st
     return done.stdout.decode('utf-8', 'replace')
 
 
-def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None) -> dict:
+def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None,
+         capture_watch=None) -> dict:
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError('limit must be 1–200')
     if language is not None and not _valid_language(language):
         raise ValueError('language must be one OCR model such as eng or deu')
     engine = _tesseract()
-    # The same refusal a screenshot of this region would get.
-    refusal = privacy.refuse(tuple(region), host.windows(), host.visible_workspaces())
-    if refusal:
-        raise MirrorError('sensitive', refusal)
+    check_opened = capture_watch() if capture_watch else None
+
+    # The same refusals a screenshot of this region would get, before and after.
+    def check_area():
+        refusal = privacy.refuse(tuple(region), host.windows(), host.visible_workspaces())
+        if refusal:
+            raise MirrorError('sensitive', refusal)
+    check_area()
     if language is not None and language not in _installed_languages(engine):
         raise MirrorError('unavailable', f'OCR language {language!r} is not installed. '
                           'Run ai-mirror doctor to list the installed models.')
-    lines = parse(_recognise(region, engine, language), (region[0], region[1]))
+    tsv = _recognise(region, engine, language)
+    check_area()
+    if check_opened:
+        check_opened(False)  # grim -g: pixels of the region, also when the caller named a window
+    lines = parse(tsv, (region[0], region[1]))
     if find:
         lines = match(lines, find)
     return {'lines': lines[:limit], 'region': region, 'engine': 'tesseract'}

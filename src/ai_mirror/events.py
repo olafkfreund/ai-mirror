@@ -34,9 +34,14 @@ def _addr(a: str) -> str:
 
 def redact(name: str, data: str, classes: dict) -> str:
     """Withhold the title of a private window; titles contain commas, hence maxsplit."""
+    if name == 'screencastv2':
+        parts = data.split(',', 2)  # state, owner (0 monitor, 1 window), name
+        return f'{parts[0]},1,<withheld>' if len(parts) == 3 and parts[1] == '1' else data
     if name == 'windowtitlev2':
         addr, _, title = data.partition(',')
-        found = privacy.kind(classes.get(_addr(addr), ''), title)
+        if _addr(addr) not in classes:
+            return f'{addr},<withheld: unknown window>'
+        found = privacy.kind(classes[_addr(addr)], title)
         return f'{addr},<withheld: {found}>' if found else data
     if name not in TITLED:
         return data
