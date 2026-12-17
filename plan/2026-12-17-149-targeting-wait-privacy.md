@@ -488,6 +488,7 @@ each step's red and green runs, writes the step's docs, and commits.
 - Step 3 (agy): the recorder reaches `wait.until` as the internal `_recorder` argument, set by `mcp.py` the same way as `_capture_watch`, with no `api.py` edit. agy's harness refused every test command, so its report has no test results; the manager's red and green runs are the evidence.
 - Step 7 (agy): Collection is queried per application, or per frame when a sibling frame is withheld as private, with the `SHOWING` state plus an optional role. Names are matched in Python, and an unmappable role falls back to the walk.
 - Step 8 (agy): `_read_png` became `_read_ppm`. It keeps the 8 MiB cap, which fits the comparison limit of 1280 px (at most about 4.9 MB as PPM). The digest was replaced by an in-memory image comparison, and `tests/test_observation_policy.py` fakes moved from PNG to PPM.
+- Step 4 (agy): the `highlight` key lives in `control.read_observation_policy`/`set_observation_policy`, where the other observation keys are validated. The sleep honours `cancel`. The overlay re-reads `target.json` every 250 ms while the agent holds control and no target has been read, like `audio.json`. `tests/test_verified_input.py` expects the extra recheck.
 
 ## Evidence
 
@@ -505,6 +506,9 @@ each step's red and green runs, writes the step's docs, and commits.
 - 8 red: `PYTHONPATH=tests python3 -B -m unittest test_compare_box test_capture_comparison` on 8390596 with the new tests → FAILED (failures=1, errors=15)
 - 8: same command → OK; `python3 -B -m unittest discover -s tests` → OK
 - O9: tests/test_compare_box.py
+- 4 red: `PYTHONPATH=tests python3 -B -m unittest test_highlight test_hit_test` on 9bb63bb with the new tests → FAILED (failures=5, errors=1)
+- 4: same command → OK; `python3 -B -m unittest discover -s tests` → OK; `nix build .#plugin --no-link` → exit 0
+- O3: tests/test_highlight.py
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage

@@ -21,12 +21,33 @@ Item {
   readonly property bool currentAudio: agent && audio !== null
                                       && audio.generation === controlState.generation
   readonly property bool audioRecording: currentAudio && audio.phase === "approved"
+  property var target: null
+  property bool targetFresh: false
+  readonly property bool hasTarget: agent && target !== null && targetFresh
+                                    && target.generation === controlState.generation
+                                    && Array.isArray(target.box) && target.box.length === 4
   property string wantedMode: ""
   property string appliedMode: ""
   property string runningMode: ""
   function readState(next) {
     controlState = next
     wantedMode = next && next.owner === "agent" ? "agent" : "desktop"
+  }
+  function readTarget(next) {
+    target = next
+    targetHide.stop()
+    if (!next || typeof next.until !== "number") {
+      targetFresh = false
+      return
+    }
+    const remainingMs = Math.ceil((next.until - Date.now() / 1000) * 1000)
+    if (remainingMs > 0) {
+      targetFresh = true
+      targetHide.interval = remainingMs
+      targetHide.restart()
+    } else {
+      targetFresh = false
+    }
   }
   function applyCursor() {
     if (!wantedMode || wantedMode === appliedMode || setcursor.running || retryCursor.running) return
@@ -79,6 +100,31 @@ Item {
   }
 
   FileView {
+    id: targetFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/target.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try { root.readTarget(JSON.parse(String(text() || ""))) } catch (e) { root.readTarget(null) }
+    }
+    onLoadFailed: root.readTarget(null)
+  }
+
+  Timer {
+    id: targetHide
+    repeat: false
+    onTriggered: root.targetFresh = false
+  }
+
+  Timer {
+    interval: 250
+    repeat: true
+    running: root.agent && root.target === null
+    onTriggered: targetFile.reload()
+  }
+
+  FileView {
     id: file
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/state.json"
     watchChanges: true
@@ -125,6 +171,18 @@ Item {
         color: "transparent"
         border.width: root.agent ? 4 : 0
         border.color: root.appearance.urgent
+
+        Rectangle {
+          visible: root.hasTarget
+          x: root.hasTarget ? root.target.box[0] - modelData.x : 0
+          y: root.hasTarget ? root.target.box[1] - modelData.y : 0
+          width: root.hasTarget ? root.target.box[2] : 0
+          height: root.hasTarget ? root.target.box[3] : 0
+          color: "transparent"
+          border.width: 3
+          border.color: root.appearance.urgent
+          radius: root.appearance.radius
+        }
 
         Rectangle {
           anchors { top: parent.top; horizontalCenter: parent.horizontalCenter; topMargin: 4 }

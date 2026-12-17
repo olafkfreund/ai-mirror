@@ -590,8 +590,10 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
     if op == 'observation':
         if by != 'human':
             raise MirrorError('not_owner', 'only the person at the keyboard can manage observation policy')
-        if 'mode' in args:
-            return control.set_observation_policy(args['mode'])
+        if 'mode' in args or 'highlight' in args:
+            if 'highlight' in args and not isinstance(args['highlight'], bool):
+                raise ValueError('highlight must be true or false')
+            return control.set_observation_policy(args.get('mode'), highlight=args.get('highlight'))
         return control.read_observation_policy()
     if op == 'doctor':
         return doctor()

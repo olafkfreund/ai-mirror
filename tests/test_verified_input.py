@@ -174,7 +174,7 @@ class FocusIsVerified(Base):
         helper = FakeHelper()
         first = ('test_sig', LAYOUT)
         changed = ('test_sig', [{**LAYOUT[0], 'x': -1}])
-        with patch.object(host, 'pointer_layout', side_effect=[first, first, first, changed]):
+        with patch.object(host, 'pointer_layout', side_effect=[first, first, first, first, changed]):
             with self.assertRaises(MirrorError) as caught:
                 control.run_batch(['M 1 1', 'B 272 1', 'M 2 2', 'B 272 0'],
                                   self.granted['generation'], helper, owners=[0] * 4)

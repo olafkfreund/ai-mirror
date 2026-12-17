@@ -108,23 +108,37 @@ def read_observation_policy() -> dict:
         stored = {}
     if isinstance(stored, dict):
         mode, revision, resume = (stored.get(key) for key in ('mode', 'revision', 'resume_mode'))
+        has_highlight = 'highlight' in stored
+        highlight = stored.get('highlight')
         if (mode in OBSERVATION_MODES and type(revision) is int and revision > 0
-                and resume in OBSERVATION_ACTIVE_MODES and (mode == 'paused' or mode == resume)):
-            return {'mode': mode, 'revision': revision, 'resume_mode': resume}
+                and resume in OBSERVATION_ACTIVE_MODES and (mode == 'paused' or mode == resume)
+                and (not has_highlight or isinstance(highlight, bool))):
+            policy = {'mode': mode, 'revision': revision, 'resume_mode': resume}
+            if has_highlight:
+                policy['highlight'] = highlight
+            return policy
     return {'mode': 'paused', 'revision': None, 'resume_mode': None}
 
 
-def set_observation_policy(mode: str) -> dict:
-    if mode not in (*OBSERVATION_MODES, 'resume'):
+def set_observation_policy(mode: str | None = None, *, highlight: bool | None = None) -> dict:
+    if mode is not None and mode not in (*OBSERVATION_MODES, 'resume'):
         raise ValueError('observation mode must be normal, grant-only, paused, or resume')
+    if highlight is not None and not isinstance(highlight, bool):
+        raise ValueError('highlight must be true or false')
+    if mode is None and highlight is None:
+        return read_observation_policy()
     with locked('control'):
         previous = read_observation_policy()
         resume = previous['resume_mode']
-        if mode == 'resume':
+        if mode is None:
+            if resume is None:
+                raise MirrorError('invalid', 'observations are paused; choose normal or grant-only to repair the policy')
+            mode = previous['mode']
+        elif mode == 'resume':
             if resume is None:
                 raise MirrorError('invalid', 'the prior observation mode is unreadable; choose normal or grant-only')
             mode = resume
-        if mode == 'paused' and resume is None:
+        elif mode == 'paused' and resume is None:
             raise MirrorError('invalid', 'observations are paused; choose normal or grant-only to repair the policy')
         revision = previous['revision']
         if revision is None:
@@ -132,6 +146,10 @@ def set_observation_policy(mode: str) -> dict:
             revision = time.monotonic_ns()
         policy = {'mode': mode, 'revision': revision + 1,
                   'resume_mode': resume if mode == 'paused' else mode}
+        if highlight is not None:
+            policy['highlight'] = highlight
+        elif 'highlight' in previous:
+            policy['highlight'] = previous['highlight']
         atomic_write_json(root() / 'observation.json', policy)
     return policy
 
@@ -1219,11 +1237,36 @@ def _frame_target(frame, x, y):
             raise MirrorError('wrong_target', 'a layer covers the window frame; capture the output again')
 
 
+HIGHLIGHT_DISTANCE_SQ = 8 * 8
+HIGHLIGHT_BOX = 24
+HIGHLIGHT_TTL = 0.6
+HIGHLIGHT_PAUSE = 0.12
+
+
+def _highlight_enabled() -> bool:
+    return read_observation_policy().get('highlight', True) is not False
+
+
+def _highlight_box(point, hit_window, surface) -> list[int]:
+    if hit_window is not None:
+        at, size = hit_window.get('at'), hit_window.get('size')
+        if (isinstance(at, list) and isinstance(size, list) and len(at) == 2 and len(size) == 2
+                and all(type(v) is int for v in (*at, *size)) and size[0] > 0 and size[1] > 0):
+            return [at[0], at[1], size[0], size[1]]
+    if surface is not None:
+        rect = surface.get('rect')
+        if isinstance(rect, list) and len(rect) == 4 and all(type(v) is int for v in rect) and rect[2] > 0 and rect[3] > 0:
+            return list(rect)
+    x, y = point
+    half = HIGHLIGHT_BOX // 2
+    return [x - half, y - half, HIGHLIGHT_BOX, HIGHLIGHT_BOX]
+
+
 def _recheck_line(line, window, layout, target, buttons, generation, cancel, release, prior_surface):
     if cancel:
         cancel.check()
     pointer = line.startswith(('M ', 'B ', 'S '))
-    surface = hit = None
+    surface = hit = hit_window = point = box = None
     closed = False
     layers = host.layers() if pointer and window and prior_surface is None else None
     if window is not None:
@@ -1242,6 +1285,7 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
     if pointer and (surface is None or target):
         moving = line.startswith('M ')
         x, y = map(int, line[2:].split()) if moving else host.cursor_position()
+        point = (x, y)
         if (moving and not buttons) or (not moving and (line.startswith('S ') or line.endswith(' 1'))):
             _frame_target(target, x, y)
         if surface is None and not closed:
@@ -1253,10 +1297,15 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
             if window is not None and address != window:
                 reason = 'other_window' if address is not None else reason
                 raise MirrorError('wrong_target', f'pointer does not hit {window}: {reason}', {'reason': reason})
+            hit_window = next((w for w in rows if w.get('address') == address), None)
+    elif pointer and line.startswith('M '):
+        point = tuple(map(int, line[2:].split()))
+    if point is not None:
+        box = _highlight_box(point, hit_window, surface)
     if cancel:
         cancel.check()
     require_agent(generation, refresh=True)
-    return surface, hit, closed
+    return surface, hit, closed, point, box
 
 
 def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
@@ -1274,6 +1323,7 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
     buttons = set()
     clicked = False
     last_hit = None
+    last_point = None
     try:
         require_agent(generation)
         if cancel:
@@ -1341,8 +1391,25 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
                 else:
                     raise MirrorError('wrong_target', 'clicked window did not gain focus')
                 clicked = False
-            surface, hit, gone = _recheck_line(line, window, layout, target, buttons,
-                                               generation, cancel, release, surface)
+            prior_surface = surface
+            surface, hit, gone, point, highlight_box = _recheck_line(
+                line, window, layout, target, buttons, generation, cancel, release, prior_surface)
+            if (point is not None and not gone
+                    and (last_point is None
+                         or (point[0] - last_point[0]) ** 2 + (point[1] - last_point[1]) ** 2 > HIGHLIGHT_DISTANCE_SQ)):
+                last_point = point
+                if _highlight_enabled():
+                    atomic_write_json(root() / 'target.json', {
+                        'generation': generation,
+                        'box': highlight_box,
+                        'until': now() + HIGHLIGHT_TTL,
+                    })
+                    if cancel:
+                        cancel.wait(HIGHLIGHT_PAUSE)
+                    else:
+                        time.sleep(HIGHLIGHT_PAUSE)
+                    surface, hit, gone, _, _ = _recheck_line(
+                        line, window, layout, target, buttons, generation, cancel, release, prior_surface)
             closed |= gone
             if hit:
                 last_hit = hit
