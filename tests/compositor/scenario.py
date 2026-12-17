@@ -247,6 +247,73 @@ def exercise_unattended(call, events):
     assert dialog_closed() and approval_opens(events) == 0, "unattended input opened a dialog"
 
 
+def show_form():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    window = Gtk.Window(title="Fixture form")
+    window.set_decorated(False)
+    fixed = Gtk.Fixed()
+    entry = Gtk.Entry(visibility=False, text="fixture-only")
+    entry.set_size_request(220, 48)
+    css = Gtk.CssProvider()
+    css.load_from_data(b"window, entry { background: white; color: black; }")
+    Gtk.StyleContext.add_provider_for_screen(window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    fixed.put(entry, 40, 40)
+    window.add(fixed)
+    window.show_all()
+    Gtk.main()
+
+
+def check_form(call):
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from ai_mirror import a11y
+    from gi.repository import GdkPixbuf
+
+    a11y.ensure_enabled()
+    try:
+        form = subprocess.Popen(["fixture-form", "show-form"])
+        try:
+            window = wait_for(lambda: next((w for w in call("windows")["windows"]
+                                            if w["title"] == "Fixture form"), None), "mapped GTK form")
+            rows = wait_for(lambda: call("a11y_find", role="password text")["nodes"], "GTK entry")
+            row, = rows
+            acc, atspi = a11y.resolve(row["id"])
+            ext = acc.get_component_iface().get_extents(atspi.CoordType.WINDOW)
+            box = (ext.x, ext.y, ext.width, ext.height) if ext else None
+            assert box == (40, 40, 220, 48), f"AT-SPI WINDOW extents {box}, expected GTK box (40, 40, 220, 48)"
+            wx, wy = window["at"]
+            shot = call("screenshot", region=[wx, wy, 280, 100], image=False)
+            image = GdkPixbuf.Pixbuf.new_from_file(shot["path"])
+            assert (image.get_width(), image.get_height()) == (280, 100)
+            data = image.get_pixels()
+            stride, channels = image.get_rowstride(), image.get_n_channels()
+
+            def rgb(x, y):
+                start = stride * y + channels * x
+                return data[start:start + 3]
+
+            assert min(rgb(24, 64)) > 180, "expected light area beside GTK entry"
+            lit = sum(rgb(x, y) != bytes(3) for y in range(40, 88) for x in range(40, 260))
+            assert not lit, f"expected password entry pixels are black ({lit} non-black pixels)"
+            assert shot["password_fields"] == "hidden", shot
+            print(f"GTK entry {box} black, adjacent area light, password_fields=hidden")
+        finally:
+            form.terminate()
+            form.wait(timeout=5)
+    finally:
+        a11y.release_bus()
+
+
+if sys.argv[1:] == ["show-form"]:
+    show_form()
+    sys.exit(0)
+if sys.argv[1:] == ["check-form"]:
+    with connect("ordinary") as tool:
+        check_form(tool)
+    sys.exit(0)
 if sys.argv[1:] == ["stale"]:
     with connect("ordinary") as tool:
         exercise_stale(tool)

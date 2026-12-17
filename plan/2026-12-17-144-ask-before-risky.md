@@ -397,6 +397,8 @@ safe: an ask it cannot show lapses and denies.
 - 1 red: `python3 -B -m unittest discover -s tests -p test_a11y_password.py` on HEAD's a11y.py with the new test → FAILED (failures=4, errors=1)
 - 2: `python3 -B -m unittest discover -s tests -p test_capture_password.py` → OK (9 tests); full `python3 -B -m unittest discover -s tests` → OK
 - 2 red: `python3 -B -m unittest discover -s tests -p test_capture_password.py` on 1b6f2bd with the new test → FAILED (failures=1, errors=7)
+- 3: `env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SYSTEM_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS nix run .#compositor-check` → exit 0; GTK entry (40, 40, 220, 48) black, adjacent area light, password_fields=hidden
+- 3 red: the same command in a copy of 1b6f2bd (6acf933^) with step 3's guest case → exit 1; AssertionError: expected password entry pixels are black (10560 non-black pixels)
 
 ## Review triage
 
