@@ -751,6 +751,17 @@ class A11yEnablement(Base):
         self.assertEqual([prop for prop, _ in self.bus_writes], list(a11y.A11Y_PROPS))
         self.assertEqual(before, {'IsEnabled': False, 'ScreenReaderEnabled': False})
 
+    def test_a_bus_without_screen_reader_enabled_still_enables(self):
+        # at-spi2-core 2.62.1 on the owner's host has no such property (#146).
+        def busctl(verb, prop, *value):
+            if prop == 'ScreenReaderEnabled':
+                return bus_result(1, stderr='No such property')
+            return self.fake_busctl(verb, prop, *value)
+        with patch.object(a11y, '_busctl', busctl):
+            before = a11y.enable_bus()
+        self.assertEqual(self.bus_writes, [('IsEnabled', 'true')])
+        self.assertEqual(before, {'IsEnabled': False, 'ScreenReaderEnabled': None})
+
     def test_busctl_failure_is_reported_not_swallowed(self):
         with patch.object(a11y, '_busctl', lambda *a: bus_result(1, stderr='no bus')):
             with self.assertRaises(control.MirrorError) as err:

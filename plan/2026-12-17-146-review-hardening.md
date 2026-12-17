@@ -379,6 +379,7 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
   - two same-named surfaces vanishing at once (a dock unplugged) make the second close ambiguous, so a third same-named surface is distrusted too;
   - title events carry `private: true|false` (documented in `docs/usage.md` by the manager);
   - a clipboard that changes during a read returns `unavailable` ("try again"), even when the new content is harmless.
+- Manager (O6 live check): at-spi2-core 2.62.1 on the owner's host has no `ScreenReaderEnabled` on `org.a11y.Status`, so `a11y.enable_bus` (master too) failed every read. It now skips that property when it cannot be read; `IsEnabled` alone exposed GTK4 and Chromium trees here (measured). Apps started before the bus was enabled still expose nothing until restarted. Test: `test_a_bus_without_screen_reader_enabled_still_enables` in `tests/test_invariants.py`.
 
 ## Evidence
 
@@ -414,6 +415,9 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
 - 8: `python3 -B -m unittest discover -s tests` → OK
 - O7: tests/test_agent_fixes.py
 - O6 live (not passed): with the owner's grant (generation 9), `ai-mirror a11y-find --name "Press me" --app chromium` (built package) → `unavailable: could not set ScreenReaderEnabled: ... No such property "ScreenReaderEnabled"`. The running at-spi-bus-launcher (started 2026-12-15) exposes only `IsEnabled` on `org.a11y.Status`, and origin/master sets the same property, so this is the host's bus, not this diff. Control was turned off and the test apps closed.
+- O6 red: `PYTHONPATH=tests python3 -B -m unittest test_invariants.A11yEnablement` before the ScreenReaderEnabled fallback → FAILED (errors=1)
+- O6: same command after → OK; `python3 -B -m unittest discover -s tests` → OK
+- O6 live (passed, grant generation 14, built package): `a11y-find --name "Press me" --app Chromium` → bounds [1395,208,180,81], global; `input --window` click at the centre → page title became `o6-clicked`. `a11y-find --name "New Tab" --role button --app gnome-text-editor` → [154,41,34,34]; click at the centre → page tabs 0 → 2. Control off, test apps closed, IsEnabled restored to false.
 - full checks on 9a51b82: `nix flake check` → exit 0; `nix build .#ai-mirror .#ai-mirror-input .#plugin` → exit 0; `nix run .#compositor-check` (clean env) → exit 0
 - review fixes red: the fixed tests on 1b6b924 → FAILED (failures=12, errors=11)
 - review fixes: `PYTHONPATH=tests python3 -B -m unittest test_privacy_hardening test_events test_layer_typing test_agent_fixes test_helper_ack` → OK; `python3 -B -m unittest discover -s tests` → OK
@@ -436,4 +440,4 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
 - codex-diff r1 F4 [blocker] The clipboard probe and read are separate processes, so a password copied in between is read => fixed (types probed again after the read; hint gives sensitive, any change gives unavailable)
 - codex-diff r1 F5 [blocker] The clipboard read can block forever on a stalled owner => fixed (both pipes drained against a 10 s deadline; child killed and reaped)
 - agy-diff r1: 1 finding
-- agy-diff r1 F1 [blocker] The step 7 pre-merge live click check (O6) is missing from Evidence => deferred: #146 (open: live check blocked, see Evidence O6; the PR stays draft until it passes)
+- agy-diff r1 F1 [blocker] The step 7 pre-merge live click check (O6) is missing from Evidence => fixed (Evidence O6 live: Chromium and gnome-text-editor clicks on a11y bounds)

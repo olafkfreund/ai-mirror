@@ -83,6 +83,8 @@ def enable_bus() -> dict[str, bool | None]:
     before = {}
     for prop in A11Y_PROPS:
         before[prop] = bus_property(prop)
+        if before[prop] is None and prop == 'ScreenReaderEnabled':
+            continue  # at-spi2-core 2.62.1 has none; IsEnabled alone exposes GTK4 and Chromium (#146, measured)
         set_bus_property(prop, True)
     return before
 
