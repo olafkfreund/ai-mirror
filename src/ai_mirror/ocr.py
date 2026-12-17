@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 
-from . import host, privacy
+from . import host, mask, privacy
 from .control import MirrorError
 
 SCALE = 2  # grim -s 2: tesseract reads small UI text better upscaled
@@ -100,7 +100,10 @@ def match(lines: list[dict], query: str) -> list[dict]:
             if score >= THRESHOLD]
 
 
-def _recognise(region: list[int], engine: list[str], language: str | None) -> str:
+def _recognise(region: list[int], engine: list[str], language: str | None, *,
+               windows: list[dict] | None = None, visible: set[str] | None = None) -> tuple[str, str]:
+    rect = tuple(region)
+    boxes, pw_status = mask.password_boxes(rect, windows=windows, visible=visible)
     x, y, width, height = region
     try:
         grim = subprocess.run(['grim', '-g', f'{x},{y} {width}x{height}', '-s', str(SCALE), '-t', 'ppm', '-'],
@@ -108,15 +111,24 @@ def _recognise(region: list[int], engine: list[str], language: str | None) -> st
                               timeout=30)
         if grim.returncode:
             raise MirrorError('unavailable', 'grim failed to capture the region')
+        image = grim.stdout
+        if boxes:
+            boxes_after, status_after = mask.password_boxes(rect)
+            all_boxes = [*boxes, *boxes_after]
+            pw_status = mask.combine_status(pw_status, status_after, all_boxes)
+            try:
+                image = mask.paint_ppm(image, all_boxes, rect)
+            except ValueError as exc:
+                raise MirrorError('unavailable', f'grim returned an invalid PPM frame: {exc}') from None
         options = ['-l', language] if language is not None else []
         done = subprocess.run([engine[0], 'stdin', '-', *engine[1:], *options, '--psm', '11', 'tsv'],
-                              input=grim.stdout,
+                              input=image,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
     except subprocess.TimeoutExpired:
         raise MirrorError('unavailable', 'ocr timed out; read a smaller region or one window') from None
     if done.returncode:
         raise MirrorError('unavailable', 'tesseract failed to read the capture')
-    return done.stdout.decode('utf-8', 'replace')
+    return done.stdout.decode('utf-8', 'replace'), pw_status
 
 
 def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None) -> dict:
@@ -126,13 +138,15 @@ def read(region: list[int], find: str | None = None, limit: int = 50, language: 
         raise ValueError('language must be one OCR model such as eng or deu')
     engine = _tesseract()
     # The same refusal a screenshot of this region would get.
-    refusal = privacy.refuse(tuple(region), host.windows(), host.visible_workspaces())
+    wins, visible = host.windows(), host.visible_workspaces()
+    refusal = privacy.refuse(tuple(region), wins, visible)
     if refusal:
         raise MirrorError('sensitive', refusal)
     if language is not None and language not in _installed_languages(engine):
         raise MirrorError('unavailable', f'OCR language {language!r} is not installed. '
                           'Run ai-mirror doctor to list the installed models.')
-    lines = parse(_recognise(region, engine, language), (region[0], region[1]))
+    tsv, pw_status = _recognise(region, engine, language, windows=wins, visible=visible)
+    lines = parse(tsv, (region[0], region[1]))
     if find:
         lines = match(lines, find)
-    return {'lines': lines[:limit], 'region': region, 'engine': 'tesseract'}
+    return {'lines': lines[:limit], 'region': region, 'engine': 'tesseract', 'password_fields': pw_status}

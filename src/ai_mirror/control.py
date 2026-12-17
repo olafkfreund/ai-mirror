@@ -1364,10 +1364,12 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     # including the one mcp.py base64s. ocr.read captures with its own grim and
     # makes this same check; change both together. The code is its own, so an agent can tell a
     # refusal that will never succeed from a capture that merely failed.
-    refusal = None if window is not None else privacy.refuse(
-        (x, y, width, height), host.windows(), host.visible_workspaces())
-    if refusal:
-        raise MirrorError('sensitive', refusal)
+    wins = visible = None
+    if window is None:
+        wins, visible = host.windows(), host.visible_workspaces()
+        refusal = privacy.refuse((x, y, width, height), wins, visible)
+        if refusal:
+            raise MirrorError('sensitive', refusal)
     options = target or ['-g', f'{x},{y} {width}x{height}']
     scale = 1.0
     if max_size is not None:
@@ -1377,10 +1379,28 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         options += ['-s', str(scale)]
     dest.parent.mkdir(parents=True, exist_ok=True)
     state = read_state()
-    result = subprocess.run(['grim', *options, str(dest)], capture_output=True, text=True, timeout=30,
-                            stdin=subprocess.DEVNULL)
-    if result.returncode:
-        raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
+    from . import mask
+    rect = (x, y, width, height)
+    boxes, pw_status = mask.password_boxes(rect, windows=wins, visible=visible, window=window)
+    if boxes:
+        result = subprocess.run(['grim', *options, '-t', 'ppm', '-'], capture_output=True, timeout=30,
+                                stdin=subprocess.DEVNULL)
+        if result.returncode:
+            detail = (result.stderr or b'').decode('utf-8', 'replace').strip()[:300]
+            raise MirrorError('unavailable', f'grim failed: {detail}')
+        boxes_after, status_after = mask.password_boxes(rect, window=window)
+        all_boxes = [*boxes, *boxes_after]
+        pw_status = mask.combine_status(pw_status, status_after, all_boxes)
+        try:
+            png_bytes = mask.ppm_to_png(mask.paint_ppm(result.stdout, all_boxes, rect))
+        except ValueError as exc:
+            raise MirrorError('unavailable', f'grim returned an invalid PPM frame: {exc}') from None
+        dest.write_bytes(png_bytes)
+    else:
+        result = subprocess.run(['grim', *options, str(dest)], capture_output=True, text=True, timeout=30,
+                                stdin=subprocess.DEVNULL)
+        if result.returncode:
+            raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
     if track_layout:
         try:
             if ((window is not None and _window_capture(window) != prepared)
@@ -1396,12 +1416,13 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         image_width, image_height = struct.unpack('>II', png.read(24)[16:24])
     return {'path': str(dest), 'generation': state.get('generation', 0), 'owner': state.get('owner', 'off'),
             'width': image_width, 'height': image_height, 'region': [x, y, width, height],
-            'output': name, 'scale': scale, **extra}
+            'output': name, 'scale': scale, 'password_fields': pw_status, **extra}
 
 
-def _grim_stdout(stable, scale):
+def _grim_stdout(stable, scale, fmt='png'):
     guard.check('grim stdout capture', 'control._grim_stdout')
-    return subprocess.Popen(['grim', '-T', stable, '-s', str(scale), '-'],
+    extra = ['-t', fmt] if fmt != 'png' else []
+    return subprocess.Popen(['grim', '-T', stable, '-s', str(scale), *extra, '-'],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
@@ -1441,16 +1462,30 @@ def comparison_capture(window: str, max_size: int = 1280) -> tuple[dict, bytes]:
         raise ValueError('comparison max_size must be 320–1280')
     layout = _live_pointer_layout()
     before = _window_capture(window)
-    _, _, width, height = before['region']
+    rect = tuple(before['region'])
+    _, _, width, height = rect
     scale = min(1.0, max_size / max(width, height))
-    png = _read_png(_grim_stdout(before['stable_id'], scale))
+    from . import mask
+    boxes, pw_status = mask.password_boxes(rect, window=window)
+    if boxes:
+        ppm = _read_png(_grim_stdout(before['stable_id'], scale, 'ppm'))
+    else:
+        png = _read_png(_grim_stdout(before['stable_id'], scale))
     after = _window_capture(window)
     if after != before or _live_pointer_layout() != layout:
         raise MirrorError('unavailable', 'window changed during capture')
+    if boxes:
+        boxes_after, status_after = mask.password_boxes(rect, window=window)
+        all_boxes = [*boxes, *boxes_after]
+        pw_status = mask.combine_status(pw_status, status_after, all_boxes)
+        try:
+            png = mask.ppm_to_png(mask.paint_ppm(ppm, all_boxes, rect))
+        except ValueError as exc:
+            raise MirrorError('unavailable', f'grim returned an invalid PPM frame: {exc}') from None
     if len(png) < 33 or png[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR':
         raise MirrorError('unavailable', 'grim returned an invalid PNG header')
     image_width, image_height = struct.unpack('>II', png[16:24])
     if not 0 < image_width <= max_size or not 0 < image_height <= max_size:
         raise MirrorError('unavailable', 'grim returned invalid PNG dimensions')
     return {**before, '_target': before, '_layout': layout, 'width': image_width,
-            'height': image_height, 'scale': scale}, png
+            'height': image_height, 'scale': scale, 'password_fields': pw_status}, png
