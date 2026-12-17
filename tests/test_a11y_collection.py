@@ -245,6 +245,41 @@ class CollectionParityAndFallback(Base):
         with patch.object(a11y, '_atspi', return_value=spi):
             return a11y.find(**kwargs), spi
 
+    def test_replaced_frame_at_vetted_index(self):
+        old = FakeNode('Document', 'frame')
+        private = FakeNode('Revolut - Payments', 'frame', FakeNode('Pay', 'button'))
+
+        def replace():
+            app._children[0] = private
+            private._parent, private._index = app, 0
+
+        app = FakeNode('Chromium', 'application', old, collection=True, collection_on_call=replace)
+        res, _ = self._run_find(FakeNode('', 'desktop', app), role='button')
+        self.assertEqual(res['nodes'], [])
+
+    def test_relation_to_withheld_frame(self):
+        secret = FakeNode('private label', 'label')
+        entry = FakeNode('Email', 'entry', relations=[
+            FakeRelation(FakeAtspi.RelationType.LABELLED_BY, [secret])])
+        app = FakeNode('Chromium', 'application', FakeNode('Document', 'frame', entry),
+                       FakeNode('Revolut - Payments', 'frame', secret))
+        with patch.object(secret, 'get_name', wraps=secret.get_name) as read:
+            res, _ = self._run_find(FakeNode('', 'desktop', app), role='entry')
+        read.assert_not_called()
+        self.assertNotIn('labelled_by', res['nodes'][0])
+
+    def test_limit_one_before_slow_second_match(self):
+        late = FakeNode('Late', 'button')
+        frame = FakeNode('Document', 'frame', FakeNode('First', 'button'), late)
+        app = FakeNode('Chromium', 'application', frame, collection=True)
+        cancel = Event()
+        with patch.object(late, 'get_parent', side_effect=cancel.set):
+            res, spi = self._run_find(FakeNode('', 'desktop', app), role='button', limit=1,
+                                      cancel=cancel)
+        self.assertEqual([row['name'] for row in res['nodes']], ['First'])
+        self.assertFalse(cancel.is_set())
+        self.assertEqual(spi.timeouts[-1], (800, 15000))
+
     def test_app_collection_matches_walk_parity(self):
         walk_desktop = FakeNode('', 'desktop', _make_app(app_collection=False))
         col_app = _make_app(app_collection=True)
@@ -383,7 +418,10 @@ class NodeMetadata(Base):
                 FakeRelation(FakeAtspi.RelationType.LABELLED_BY, [labels[2], labels[3], labels[4]]),
             ],
         )
-        row = a11y._node(acc, '0.0.0', FakeAtspi)
+        frame = FakeNode('Document', 'frame', acc, empty_label, *labels)
+        desktop = FakeNode('', 'desktop', FakeNode('Chromium', 'application', frame))
+        with patch.object(a11y, '_atspi', return_value=FakeAtspi(desktop)), patch.object(host, 'windows', return_value=[]):
+            row = a11y.find(role='entry')['nodes'][0]
         self.assertEqual(row['labelled_by'], ['Label 0', 'Label 1', 'Label 2'])
         self.assertEqual(row['caret'], 2)
         self.assertEqual(row['text'], 'hello')

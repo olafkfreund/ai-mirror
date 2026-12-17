@@ -166,9 +166,13 @@ def _finite(x):
     return type(x) in (int, float) and math.isfinite(x)
 
 
+_admitted_frames = ContextVar('a11y_admitted_frames', default=None)
+
+
 def _labelled_by(acc, Atspi) -> list[str]:
     rel_type = getattr(getattr(Atspi, 'RelationType', None), 'LABELLED_BY', None)
-    if rel_type is None:
+    admitted = _admitted_frames.get()
+    if rel_type is None or not admitted:
         return []
     rels = _call(acc.get_relation_set)
     if not isinstance(rels, (list, tuple)):
@@ -182,7 +186,12 @@ def _labelled_by(acc, Atspi) -> list[str]:
             continue
         for i in range(n):
             target = _call(lambda i=i: rel.get_target(i))
-            if target is None:
+            ancestor = target
+            for _ in range(65):
+                if ancestor is None or ancestor in admitted:
+                    break
+                ancestor = _call(lambda: ancestor.get_parent())
+            if ancestor not in admitted:
                 continue
             name = (_call(target.get_name, '') or '')[:120]
             if name:
@@ -329,6 +338,18 @@ def _path_from(acc, stop, max_steps: int, Atspi):
     return parts, chain
 
 
+def _app_matches(raw, remaining, root, depth, Atspi, vetted):
+    for m in raw[:remaining]:
+        _check_budget()
+        path = _path_from(m, root, depth, Atspi)
+        if path is None:
+            continue
+        parts, chain = path
+        if len(parts) >= 2 and chain[0] == vetted.get(parts[0]) and all(
+                _showing(n, Atspi) for n in chain[1:]):
+            yield parts, m
+
+
 def _first_showing_child(acc, Atspi):
     for i in range(_call(acc.get_child_count, 0)):
         child = _call(lambda i=i: acc.get_child_at_index(i))
@@ -374,6 +395,8 @@ def _walk(app: str | None, depth: int, enable: bool = True, deadline=None, cance
     # rather than one per walk.
     if enable:
         ensure_enabled()
+    admitted = set()
+    frame_token = _admitted_frames.set(admitted)
     token = _walk_budget.set((deadline, cancel))
     try:
         Atspi.set_timeout(1000, -1)
@@ -381,18 +404,20 @@ def _walk(app: str | None, depth: int, enable: bool = True, deadline=None, cance
         windows = _call(lambda: host.windows(timeout=deadline - time.monotonic()), [])
         desktop = Atspi.get_desktop(0)
         yield from _walk_desktop(desktop, Atspi, windows, app, depth,
-                                 role=role, use_collection=use_collection)
+                                 role=role, use_collection=use_collection, admitted=admitted)
     finally:
+        _admitted_frames.reset(frame_token)
         _walk_budget.reset(token)
         # libatspi exposes only a setter. These are its documented defaults.
         Atspi.set_timeout(800, 15000)
 
 
-def _walk_desktop(desktop, Atspi, windows, app, depth, *,
+def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
                   role: str | None = None, use_collection: bool = False):
     budget = [0]
     rule = _build_match_rule(Atspi, role) if use_collection else None
     for index in range(_call(desktop.get_child_count, 0)):
+        admitted.clear()
         root = _call(lambda: desktop.get_child_at_index(index))
         if root is None:
             continue
@@ -418,6 +443,7 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *,
                     title = _call(acc.get_name, '') or ''
                     withheld = privacy.kind(root_name, title)
                     if not withheld:
+                        admitted.add(acc)
                         pid = _call(root.get_process_id)
                         matches = [w for w in windows if pid and w.get('pid') == pid and
                                    not w.get('private') and w.get('title') == title]
@@ -453,6 +479,7 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *,
             withheld = privacy.kind(root_name, title)
             origin = None
             if not withheld:
+                admitted.add(frame)
                 if not pid_fetched:
                     pid = _call(root.get_process_id)
                     pid_fetched = True
@@ -466,20 +493,9 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *,
             remaining = VISIT_CAP - budget[0]
             raw = _query_collection(root, rule, Atspi, remaining) if remaining > 0 else None
             if raw is not None:
-                frame_map = {fi: orig for fi, _, _, orig in frames}
-                app_matches = {fi: [] for fi in frame_map}
-                for m in raw[:remaining]:
-                    _check_budget()
-                    res = _path_from(m, root, depth, Atspi)
-                    if res is None:
-                        continue
-                    parts, chain = res
-                    if len(parts) < 2 or parts[0] not in frame_map:
-                        continue
-                    if not all(_showing(n, Atspi) for n in chain[1:]):
-                        continue
-                    nid = f'{index}.' + '.'.join(str(p) for p in parts)
-                    app_matches[parts[0]].append((nid, m, len(parts), frame_map[parts[0]]))
+                vetted = {fi: frame for fi, frame, _, _ in frames}
+                app_matches = _app_matches(raw, remaining, root, depth, Atspi, vetted)
+                candidate = None
 
         for fi, frame, withheld, origin in frames:
             _check_budget()
@@ -492,13 +508,21 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *,
                 continue
             if app_matches is not None:
                 yielded = False
-                for nid, m, lvl, orig in app_matches[fi]:
-                    _check_budget()
+                while True:
+                    if candidate is None:
+                        candidate = next(app_matches, None)
+                    if candidate is None or candidate[0][0] > fi:
+                        break
+                    parts, m = candidate
+                    candidate = None
+                    if parts[0] != fi:
+                        continue
                     budget[0] += 1
                     if budget[0] > VISIT_CAP:
                         return
                     yielded = True
-                    yield nid, m, lvl, Atspi, None, orig
+                    nid = f'{index}.' + '.'.join(str(p) for p in parts)
+                    yield nid, m, len(parts), Atspi, None, origin
                 if not yielded:
                     first = _first_showing_child(frame, Atspi)
                     if first is not None:
