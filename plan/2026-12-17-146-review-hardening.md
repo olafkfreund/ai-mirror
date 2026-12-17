@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 146
 spec: spec/2026-12-17-146-review-hardening.md
 coders:
