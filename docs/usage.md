@@ -336,6 +336,11 @@ batch and polled after it, and the result gains `confirm: {result, polls, predic
 While this MCP server holds control and its event reader is connected, window, workspace,
 monitor, layout and layer predicates wake on Hyprland events instead of polling every 50 ms;
 `wait` results say which with `via: events|poll`. `owner` always polls.
+`wait` also takes `element: {role?, name?, app?}` (role or name required; polled every 250 ms
+through accessibility), `text: {query, region|window}` (OCR every 500 ms) and
+`settled: {region|window, quiet_ms 200–3000}` (confirmed when nothing changed for `quiet_ms`).
+They follow the same observation and privacy rules as `a11y_find`, `ocr` and `screenshot`; a
+`sensitive` refusal is raised at once rather than reported as `not_confirmed`.
 It checks that the state *changed*, not just that it holds now:
 
 - `confirmed` — it did not hold before and does now. That is not proof your input caused it.
@@ -373,7 +378,7 @@ ai-mirror input --generation N --confirm '{"layer":"NAMESPACE"}' '[…]'   # see
 ai-mirror window --generation N focus|close|float|center|fullscreen|workspace|resize 0x55d1… [--mode maximized] [--workspace 3] [--w 800 --h 600] [--enabled|--no-enabled] [--timeout S]
 ai-mirror launch --generation N [--timeout S] -- uwsm-app -- firefox https://example.com
 ai-mirror clipboard read | ai-mirror clipboard write --generation N "text"
-ai-mirror wait --layer NAMESPACE | --owner agent|off|pending [--absent] [--timeout S]
+ai-mirror wait --layer NAMESPACE | --owner agent|off|pending | --element JSON | --text JSON | --settled JSON [--absent] [--timeout S]
 ai-mirror a11y-tree [--app firefox] [--depth 12] [--max-nodes 400]
 ai-mirror a11y-find --name Save [--role "push button"]
 ai-mirror ocr --window 0x55d1… --language eng --find Notepad

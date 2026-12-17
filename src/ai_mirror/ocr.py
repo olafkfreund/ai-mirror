@@ -11,9 +11,10 @@ import re
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 
 from . import host, privacy
-from .control import MirrorError
+from .control import MirrorError, capture_budget
 
 SCALE = 2  # grim -s 2: tesseract reads small UI text better upscaled
 THRESHOLD = 0.75
@@ -100,20 +101,28 @@ def match(lines: list[dict], query: str) -> list[dict]:
             if score >= THRESHOLD]
 
 
-def _recognise(region: list[int], engine: list[str], language: str | None, stable: str | None = None) -> str:
+def capture(region, stable=None, *, scale=SCALE, deadline=None):
     x, y, width, height = region
     target = ['-T', stable] if stable is not None else ['-g', f'{x},{y} {width}x{height}']
-    host.check_display()
+    if deadline is None:
+        host.check_display()
+    else:
+        host.check_display(timeout=capture_budget(deadline, host.PROBE_TIMEOUT))
+    grim = subprocess.run(['grim', *target, '-s', str(scale), '-t', 'ppm', '-'],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          timeout=capture_budget(deadline, 30))
+    if grim.returncode:
+        raise MirrorError('unavailable', 'grim failed to capture the region')
+    return grim.stdout
+
+
+def _recognise(region, engine, language, stable=None, *, deadline=None):
     try:
-        grim = subprocess.run(['grim', *target, '-s', str(SCALE), '-t', 'ppm', '-'],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              timeout=30)
-        if grim.returncode:
-            raise MirrorError('unavailable', 'grim failed to capture the region')
+        ppm = capture(region, stable, deadline=deadline)
         options = ['-l', language] if language is not None else []
         done = subprocess.run([engine[0], 'stdin', '-', *engine[1:], *options, '--psm', '11', 'tsv'],
-                              input=grim.stdout,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+                              input=ppm,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=capture_budget(deadline, 30))
     except subprocess.TimeoutExpired:
         raise MirrorError('unavailable', 'ocr timed out; read a smaller region or one window') from None
     if done.returncode:
@@ -121,30 +130,40 @@ def _recognise(region: list[int], engine: list[str], language: str | None, stabl
     return done.stdout.decode('utf-8', 'replace')
 
 
-def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None,
-         capture_watch=None, stable: str | None = None) -> dict:
-    if type(limit) is not int or not 1 <= limit <= 200:
-        raise ValueError('limit must be 1–200')
-    if language is not None and not _valid_language(language):
-        raise ValueError('language must be one OCR model such as eng or deu')
-    engine = _tesseract()
+@contextmanager
+def capture_guard(region, stable, capture_watch, deadline):
     check_opened = capture_watch() if capture_watch else None
 
     # The same refusals a screenshot of this region would get, before and after.
     def check_area():
         if stable is not None:  # api.run rechecks the specific window around this read.
             return
-        refusal = privacy.refuse(tuple(region), host.windows(), host.visible_workspaces())
+        def budget():
+            return {'timeout': capture_budget(deadline)} if deadline is not None else {}
+
+        refusal = privacy.refuse(tuple(region), host.windows(**budget()), host.visible_workspaces(**budget()))
         if refusal:
             raise MirrorError('sensitive', refusal)
     check_area()
-    if language is not None and language not in _installed_languages(engine):
-        raise MirrorError('unavailable', f'OCR language {language!r} is not installed. '
-                          'Run ai-mirror doctor to list the installed models.')
-    tsv = _recognise(region, engine, language, stable)
+    yield
     check_area()
     if check_opened:
         check_opened(stable is not None)
+
+
+def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None,
+         capture_watch=None, stable: str | None = None, *, deadline=None) -> dict:
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise ValueError('limit must be 1–200')
+    if language is not None and not _valid_language(language):
+        raise ValueError('language must be one OCR model such as eng or deu')
+    engine = _tesseract()
+    with capture_guard(region, stable, capture_watch, deadline):
+        if language is not None and language not in _installed_languages(engine):
+            raise MirrorError('unavailable', f'OCR language {language!r} is not installed. '
+                              'Run ai-mirror doctor to list the installed models.')
+        budget = {'deadline': deadline} if deadline is not None else {}
+        tsv = _recognise(region, engine, language, stable, **budget)
     lines = parse(tsv, (region[0], region[1]))
     if find:
         lines = match(lines, find)

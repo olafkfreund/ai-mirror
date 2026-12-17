@@ -822,9 +822,18 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
     return _read_back(node_id, action, text, role, states_before, Atspi, timeout, observe)
 
 
+def _poll_readback(probe, timeout):
+    from . import wait
+
+    try:
+        return wait.poll(probe, timeout)
+    except MirrorError as exc:
+        # The write already landed, so a refused readback is a delivery warning.
+        return {'result': 'unavailable', 'reason': f'MirrorError: {exc}'[:200]}
+
+
 def _read_back(node_id, action, text, role, states_before, Atspi, timeout, observe) -> dict:
     """Look again after the write. Reads only: a probe must never call _write."""
-    from . import wait
     if not observe():
         return {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
     after = got = states_after = None
@@ -849,7 +858,7 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
             return states_after is not None and 'focused' in states_after
         return True
 
-    result = wait.poll(probe, timeout)
+    result = _poll_readback(probe, timeout)
     if not observe():
         return {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
     if result['result'] == 'unavailable':
@@ -880,7 +889,6 @@ def _num(x):
 
 def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, observe) -> dict:
     """#70: write through the Value interface, then read the number back."""
-    from . import wait
     iface = acc.get_value_iface()
     if iface is None:
         raise MirrorError('unsupported', 'element does not expose AT-SPI Value')
@@ -919,7 +927,7 @@ def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, 
             states_after = _states(node, node_id, Atspi)
         return _finite(seen) and abs(seen - value) <= tol
 
-    result = wait.poll(probe, timeout)
+    result = _poll_readback(probe, timeout)
     if not observe():
         return {'ok': True, 'node': node_id, 'action': 'set_value', 'delivered': True}
     if result['result'] == 'unavailable':
@@ -935,7 +943,6 @@ def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, 
 
 def _select(node_id, Atspi, timeout, write, observe) -> dict:
     """#70: select the item through its container's Selection interface."""
-    from . import wait
     parts = node_id.split('.')
     for k in range(1, min(SELECTION_DEPTH, len(parts) - 1) + 1):
         container, _ = resolve('.'.join(parts[:-k]))
@@ -977,7 +984,7 @@ def _select(node_id, Atspi, timeout, write, observe) -> dict:
         live = _call(box.get_selection_iface)
         return 'selected' in states_after or bool(live and _call(lambda: live.is_child_selected(index)))
 
-    result = wait.poll(probe, timeout)
+    result = _poll_readback(probe, timeout)
     if not observe():
         return {'ok': True, 'node': node_id, 'action': 'select', 'delivered': True}
     if result['result'] == 'unavailable':

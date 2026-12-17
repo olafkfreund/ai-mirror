@@ -22,6 +22,8 @@ from .control import MirrorError
 STR = {'type': 'string'}
 INT = {'type': 'integer'}
 KEYS = {'type': 'array', 'items': STR}
+WAIT_TARGET = {'window': STR, 'region': {'type': 'array', 'items': INT, 'minItems': 4, 'maxItems': 4}}
+WAIT_ONE_TARGET = [{'required': ['window']}, {'required': ['region']}]
 ACTION = {'type': 'object', 'properties': {
     'type': {'type': 'string', 'enum': ['move', 'click', 'drag', 'scroll', 'type', 'key',
                                         'key_down', 'key_up', 'mouse_down', 'mouse_up', 'pause']},
@@ -70,6 +72,13 @@ TOOLS = [
     tool('wait', 'Confirm a prerequisite holds before acting on it: after pressing the key that opens a panel, wait for it rather than typing blind. Exactly one predicate. absent=true waits for it to STOP holding, which is how you close one panel before opening the next. result=not_confirmed means it did not hold before the deadline -- NOT that the action failed; it may still land, and retrying can toggle shut a panel that had just opened. result=unavailable means the state could not be read at all.',
          {'layer': STR, 'window_class': STR, 'window_title': STR, 'workspace': STR,
           'monitor': STR, 'layout': STR, 'owner': {'type': 'string', 'enum': ['agent', 'off', 'pending']},
+          'element': {'type': 'object', 'properties': dict.fromkeys(('role', 'name', 'app'), STR),
+                      'anyOf': [{'required': ['role']}, {'required': ['name']}], 'additionalProperties': False},
+          'text': {'type': 'object', 'properties': {**WAIT_TARGET, 'query': STR},
+                   'required': ['query'], 'oneOf': WAIT_ONE_TARGET, 'additionalProperties': False},
+          'settled': {'type': 'object', 'properties': {**WAIT_TARGET,
+                      'quiet_ms': {'type': 'integer', 'minimum': 200, 'maximum': 3000}},
+                      'required': ['quiet_ms'], 'oneOf': WAIT_ONE_TARGET, 'additionalProperties': False},
           'absent': {'type': 'boolean'},
           'timeout': {'type': 'number', 'minimum': 0.1, 'maximum': 30}}),
     tool('index', 'What this host looks like: keybindings with their labels, shell plugins and the key that opens each, monitors and workspaces, which apps expose accessibility and which are keyboard-only, and the gotchas that bite. Read-only, no control needed. section replaces the default sections (list them to keep them): apps = declared apps/services, measured = what each a11y_act did per app; find=<query> searches the omarchy-* commands instead.',
@@ -188,7 +197,7 @@ class _Observation:
             raise MirrorError('observation_denied', OBSERVATION_DENIED)
 
 
-def watch_capture():
+def watch_capture(*, deadline=None):
     """Start before a capture; the returned check raises if a private window opened since (#146).
 
     Such a window can be gone again by the window list read after the capture. The
@@ -201,7 +210,8 @@ def watch_capture():
     def check(window_only):
         if not events.RUNNING:  # only outside main(), which always starts the reader
             return
-        caught_up = events.caught_up()  # before since(): a window can be gone while its event is unread
+        caught_up = events.caught_up() if deadline is None else events.caught_up(
+            control.capture_budget(deadline, 0.25))  # before since(): a window can be gone while its event is unread
         got = recorder.since(cursor, events.SIZE)
         for event in got['events']:
             # A window without a verdict had no title field to judge, so it may be private.
@@ -428,6 +438,8 @@ def validate(name, args):
               else type(value) in (int, float) and math.isfinite(value) if kind == 'number'
               else isinstance(value, TYPES[kind]))
         if not ok:
+            if name == 'wait' and key in ('element', 'text', 'settled'):
+                raise MirrorError('invalid', f'{key} must be an object')
             raise ValueError(f'Invalid type for {key}')
         if ('enum' in prop and value not in prop['enum'] or
                 'minimum' in prop and value < prop['minimum'] or
@@ -527,6 +539,9 @@ def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
             run_args['_capture_watch'] = watch_capture
         if name == 'wait':
             run_args['_recorder'] = events.RECORDER
+            if {'element', 'text', 'settled'} & args.keys():
+                run_args['_capture_watch'] = watch_capture
+                settings['can_observe'] = observation.allowed
         if cancel:
             settings['cancel'] = cancel
         if unattended is not None and name == 'control' and run_args['mode'] == 'agent':

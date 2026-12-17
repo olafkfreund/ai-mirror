@@ -1472,8 +1472,20 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
 
 # -- capture -----------------------------------------------------------------
 
-def _window_capture(window):
-    wins = host.windows()
+def capture_budget(deadline, default=10):
+    if deadline is None:
+        return default
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError('capture deadline expired')
+    return min(default, remaining)
+
+
+def _window_capture(window, *, deadline=None):
+    def budget():
+        return {'timeout': capture_budget(deadline)} if deadline is not None else {}
+
+    wins = host.windows(**budget())
     win = next((w for w in wins if w.get('address') == window), None)
     stable = str(win.get('stableId', '')) if win else ''
     if not win or not re.fullmatch('[0-9a-f]+', stable):
@@ -1482,8 +1494,8 @@ def _window_capture(window):
     if category:
         raise MirrorError('sensitive', f'window is {category}; not captured')
     (x, y), (width, height) = win['at'], win['size']
-    name = next((m['name'] for m in host.monitors() if m.get('id') == win.get('monitor')), None)
-    visible = host.visible_workspaces()
+    name = next((m['name'] for m in host.monitors(**budget()) if m.get('id') == win.get('monitor')), None)
+    visible = host.visible_workspaces(**budget())
     on_screen = str(win.get('workspace')) in visible
     covered = bool(privacy.covering((x, y, width, height),
                                     [w for w in wins if w['address'] != window], visible))

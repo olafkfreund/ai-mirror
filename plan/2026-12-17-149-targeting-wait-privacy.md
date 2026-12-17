@@ -492,6 +492,7 @@ each step's red and green runs, writes the step's docs, and commits.
 - Step 5 (Codex): the hit-test window of each marked click is checked again on every recheck (`run_batch(mark_targets=…)`, passed to `_recheck_line`). `marks` together with `compare=true` gives `invalid`. When integrating on top of step 4, the manager merged the two `_recheck_line` call sites and passed `mark_address` to both the first check and the post-highlight check.
 - Manager: `ai-mirror observation --highlight on|off` in `cli.py`, with a test in `tests/test_highlight.py`. Step 4 added the policy key to `api.run`, but the CLI had no way to set it, so the owner could not turn the highlight off.
 - Manager: `docs/usage.md` for steps 2–5, 7 and 8 (Where a click lands, marks, `via`, compare fields, a11y fields, the highlight switch).
+- Step 6 (Codex): it also touched `control.py`, `host.py` and `ocr.py`, to pass the remaining deadline through the shared capture path (`check_display(timeout)`, `visible_workspaces(timeout)`), and `a11y.py`. Because `wait.poll` now re-raises `sensitive` and the other gate codes, `a11y_act` readbacks go through `_poll_readback`, which keeps a refused readback after a landed action as a delivery warning. All four files are in `files:`. The CLI takes `--element`, `--text` and `--settled` as JSON; the manager wrote the docs.
 
 ## Evidence
 
@@ -518,6 +519,9 @@ each step's red and green runs, writes the step's docs, and commits.
 - 5: same command plus `test_highlight test_hit_test` → OK; `python3 -B -m unittest discover -s tests` → OK
 - O4: tests/test_marks.py
 - 4: `PYTHONPATH=tests python3 -B -m unittest test_highlight` (with the CLI flag test) → OK
+- 6 red: `PYTHONPATH=tests python3 -B -m unittest test_wait_predicates test_wait_events` on 6820d7a with the new tests → FAILED (failures=2, errors=14)
+- 6: same command → OK; `python3 -B -m unittest discover -s tests` → OK
+- O6: tests/test_wait_predicates.py
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage

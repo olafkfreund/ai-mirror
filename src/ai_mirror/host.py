@@ -165,7 +165,7 @@ def _socket_path(name, runtime):
     return path.resolve()
 
 
-def check_display() -> None:
+def check_display(timeout=PROBE_TIMEOUT) -> None:
     """Refuse a Wayland client on a display other than the selected instance's (#146).
 
     Called right before each child that connects to Wayland: windows and consent
@@ -175,7 +175,7 @@ def check_display() -> None:
     if 'WAYLAND_SOCKET' in os.environ:
         raise MirrorError('wrong_display', 'an inherited WAYLAND_SOCKET prevents verifying the Wayland display')
     display = os.environ.get('WAYLAND_DISPLAY') or 'wayland-0'
-    selected = _live_instances(PROBE_TIMEOUT).get(os.environ.get(SIG), {}).get('wl_socket')
+    selected = _live_instances(timeout).get(os.environ.get(SIG), {}).get('wl_socket')
     runtime = os.environ.get('XDG_RUNTIME_DIR')
     if not selected or _socket_path(display, runtime) != _socket_path(selected, runtime):
         raise MirrorError('wrong_display', f"WAYLAND_DISPLAY {display} is not the selected instance's "
@@ -247,14 +247,14 @@ def pointer_layout():
     return signature, sorted(outputs, key=lambda m: m['name'])
 
 
-def visible_workspaces() -> set[str]:
+def visible_workspaces(timeout=10) -> set[str]:
     """Workspace names currently on a screen, including special ones.
 
     monitors() deliberately returns only geometry, and changing that would
     change a contract other callers rely on, so this asks separately.
     """
     names = set()
-    for m in json.loads(ctl('monitors', '-j')):
+    for m in json.loads(ctl('monitors', '-j', timeout=timeout)):
         for key in ('activeWorkspace', 'specialWorkspace'):
             name = (m.get(key) or {}).get('name')
             if name:
