@@ -138,9 +138,17 @@ def password_boxes(rect: tuple[int, int, int, int], *,
     frame_state: tuple[str, dict | None] = ('none', None)
 
     skip_children = set()
+    out_of_time = []
+
+    def stop():
+        if time.monotonic() >= deadline:
+            out_of_time.append(True)
+            return True
+        return False
+
     try:
         for node_id, acc, level, Atspi, withheld in a11y._walk(None, MAX_DEPTH, enable=False,
-                                                               skip_children=skip_children):
+                                                               skip_children=skip_children, stop=stop):
             visited += 1
             if visited > MAX_NODES or time.monotonic() >= deadline:
                 incomplete = True
@@ -176,7 +184,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
     except (MirrorError, OSError):
         return boxes, 'not_checked'
 
-    if incomplete or unplaceable:
+    if incomplete or unplaceable or out_of_time:
         return boxes, 'not_checked'
     return boxes, ('hidden' if boxes else 'none')
 

@@ -392,6 +392,7 @@ safe: an ask it cannot show lapses and denies.
 ## Deviations
 - Step 2, after the Claude diff review (F3): the no-box fast path now reads the boxes again after the capture; if a box appeared, the result is `not_checked` (nothing painted). The plan said that path stays untouched; this only makes the reported result more cautious.
 - Step 2, after the Claude diff review (F4): the a11y walk no longer descends into frames outside the capture area, so the node and time budget is spent on windows that can be in the picture.
+- Step 2, after Codex's PR review (P2 on #148): `a11y._walk` takes an optional `stop()` that it checks while it lists a node's children, and `password_boxes` passes its deadline, so one wide frame cannot run past the 150 ms budget. Running out of time gives `not_checked`.
 
 ## Evidence
 
@@ -404,6 +405,8 @@ safe: an ask it cannot show lapses and denies.
 - 2: `python3 -B -m unittest discover -s tests -p test_capture_password.py -k off_area_frame -k password_appearing_during` → OK (after the F3/F4 fixes); full suite OK
 - 2 red: the same two tests against f84561b's code → FAILED (failures=7): ([], 'not_checked') != ([(120, 80, 80, 20)], 'hidden'); 'none' != 'not_checked'
 - 3: `env -u DISPLAY … nix run .#compositor-check` (after the Claude diff review F1 cases) → exit 0; decorated floating GTK3 window with its shadow kept (xdg geometry 38, 34, 340, 207): entry black on the region capture and the window= capture, light one pixel outside all four edges, password_fields=hidden; mask offset (0, 0)
+- 2: `python3 -B -m unittest discover -s tests -p test_capture_password.py -k wide_frame` → OK; full suite OK (after the PR review P2 fix)
+- 2 red: the same test before the fix → AssertionError: 100000 not less than 1000
 
 ## Review triage
 
@@ -469,3 +472,5 @@ safe: an ask it cannot show lapses and denies.
 - claude-diff r1 F4 the walk spends its node and time budget inside frames outside the capture area => fixed (b78b00d)
 - claude-diff r1 F5 none also means the overlapping app exposed no tree => deferred: #144 (step 10, PR 2, says what none means in docs/usage.md)
 - claude-diff r1 F6 a masked multi-monitor capture without max_size holds the whole PPM in memory => rejected: the MCP default max_size of 1280 keeps normal use small; the CLI caller asked for full size
+- codex-pr r1: 1 finding
+- codex-pr r1 F1 the walk lists every child of a wide frame before the 150 ms and node budget is checked => fixed (tests/test_capture_password.py)

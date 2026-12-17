@@ -292,6 +292,25 @@ class CapturePasswordTests(Base):
                                                children=[other, self.frame])])
         self.assertEqual(mask.password_boxes((0, 0, 640, 480)), ([(120, 80, 80, 20)], 'hidden'))
 
+    def test_wide_frame_stops_at_the_time_budget_while_listing_children(self):
+        clock = [0.0]
+        fetched = [0]
+
+        class Wide(PidAccessible):
+            def get_child_count(self):
+                return 100_000
+
+            def get_child_at_index(self, i):
+                fetched[0] += 1
+                clock[0] += 0.001                                 # each AT-SPI call costs 1 ms
+                return PidAccessible('label')
+
+        wide = Wide('frame', 'Sign in', pid=4242)
+        self.atspi = FakeAtspi([PidAccessible('application', 'Firefox', pid=4242, children=[wide])])
+        with patch.object(mask.time, 'monotonic', lambda: clock[0]):
+            self.assertEqual(mask.password_boxes((0, 0, 640, 480)), ([], 'not_checked'))
+        self.assertLess(fetched[0], 1000)                         # stopped near 150 ms, not after 100,000 calls
+
     def test_password_appearing_during_fast_capture_is_not_checked(self):
         _, grim = self._fake_grim_run()
 

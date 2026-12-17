@@ -183,8 +183,10 @@ def _showing(acc, Atspi) -> bool:
     return state_set is None or _call(lambda: state_set.contains(Atspi.StateType.SHOWING), True)
 
 
-def _walk(app: str | None, depth: int, enable: bool = True, *, skip_children: set[str] | None = None):
-    """Walk showing nodes depth-first. Add a yielded id to skip_children to prune it."""
+def _walk(app: str | None, depth: int, enable: bool = True, *, skip_children: set[str] | None = None,
+          stop=None):
+    """Walk showing nodes depth-first. Add a yielded id to skip_children to prune it; `stop()` true ends the walk,
+    checked between nodes and while a node's children are listed (one wide frame can hold thousands)."""
     Atspi = _atspi()
     # enable_bus writes org.a11y.Status over busctl. A caller that promises
     # to only observe -- the index -- must be able to decline that.
@@ -223,6 +225,8 @@ def _walk(app: str | None, depth: int, enable: bool = True, *, skip_children: se
             if level < depth:
                 children = []
                 for i in range(_call(acc.get_child_count, 0)):
+                    if stop and stop():
+                        return
                     child = _call(lambda i=i: acc.get_child_at_index(i))
                     if child is not None and _showing(child, Atspi):
                         children.append((f'{node_id}.{i}', child, level + 1))
