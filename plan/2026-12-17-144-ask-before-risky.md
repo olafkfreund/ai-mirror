@@ -3,24 +3,27 @@ status: draft
 issue: 144
 spec: spec/2026-12-17-144-ask-before-risky.md
 coders:
-  1: codex   # independent (no Deps, a pure module with its own test) and small tricky logic → Codex
-  2: codex   # small tricky logic (held keys, combos); its only Dep is step 1, done by the same worker
-  3: agy     # independent: a11y.py only, passes its own check while steps 1-2 and 5 run
-  4: agy     # independent of the ask path: capture files only; its Dep is step 3, done by the same worker
-  8: codex   # heavy and long: real Wayland processes in the isolated compositor harness, as in #138
+  1: agy     # independent: a11y.py only, no Deps, passes its own check while steps 4-6 run
+  2: agy     # independent of the ask path: capture files only; its Dep is step 1, done by the same worker
+  3: codex   # heavy and long: real Wayland processes in the isolated compositor harness, as in #138
+  4: codex   # independent (no Deps, a pure module with its own test) and small tricky logic → Codex
+  5: codex   # small tricky logic (held keys, combos, focus changes); its only Dep is step 4, same worker
+  9: codex   # heavy and long: the focus round trip in the compositor harness, same worker as step 3
 tiers:
-  1: "heavy — security: the word match decides which presses ask; red run"
-  2: "heavy — security: the input rules decide which keys ask; red run"
-  3: "heavy — privacy: password text must never reach an agent; red run"
-  4: "heavy — privacy: password boxes in every agent-visible frame; red run"
-  5: "heavy — security and concurrency: a second request kind under the control lock; red run"
-  6: "heavy — security: the gate in front of every write and every key batch; red run"
-  7: "standard — one more field in an existing read-only doctor check, with a regression test"
-  8: "heavy — no other reliable check of the focus round trip; red run in the guest"
-  9: "light — documentation and one small docs test"
+  1: "heavy — privacy: password text must never reach an agent; red run"
+  2: "heavy — privacy: password boxes in every agent-visible frame, and a read that must not change the desktop; red run"
+  3: "heavy — no other reliable check of where a real password box lands; red run in the guest"
+  4: "heavy — security: the word match decides which presses ask; red run"
+  5: "heavy — security: the input rules decide which keys ask; red run"
+  6: "heavy — security and concurrency: a second request kind under the control lock; red run"
+  7: "heavy — security: the gate in front of every write and every key batch; red run"
+  8: "standard — one read-only capability in an existing doctor check, with a regression test"
+  9: "heavy — no other reliable check of the focus round trip; red run in the guest"
+  10: "light — documentation and one small docs test"
 reviewers:
   - "codex (plan) — agent-team plan reviewer: heavy steps"
-  - "claude (diff) — agent-team diff reviewer: Codex and agy both implement, so a fresh Claude reviews"
+  - "claude (diff) — a fresh Claude reviews the steps Codex and agy implement: 1, 2, 3, 4, 5, 9"
+  - "codex (diff) — reviews the steps the manager (Claude) implements: 6, 7, 8, 10"
 files:
   - plan/2026-12-17-144-ask-before-risky.md
   - src/ai_mirror/risk.py            # new
@@ -28,10 +31,12 @@ files:
   - src/ai_mirror/mask.py            # new
   - src/ai_mirror/a11y.py
   - src/ai_mirror/api.py
+  - src/ai_mirror/audio.py
   - src/ai_mirror/control.py
   - src/ai_mirror/ocr.py
   - src/ai_mirror/mcp.py
   - src/ai_mirror/cli.py
+  - src/ai_mirror/shell.py
   - plugin/AgentConfirmDialog.qml
   - plugin/AgentOverlay.qml
   - NOTICE
@@ -44,6 +49,7 @@ files:
   - tests/test_capture_password.py   # new
   - tests/test_docs_limits.py        # new
   - tests/test_audit.py
+  - tests/test_audio_consent.py
   - tests/test_confirm_wiring.py
   - tests/test_confirmation_doctor.py
   - tests/compositor/guest.nix
@@ -57,13 +63,23 @@ dependencies: []
 A local rule check, one more kind of request in the confirm dialog, and a password-field filter. No model is
 called. No new dependency.
 
+`T <file>` below means `python3 -m unittest discover -s tests -p '<file>' -v`, run from the repository root.
+The form `python3 -m unittest tests.<name>` does not work here: the test files import `test_invariants` as a
+top-level module.
+
+**Split point, if the owner wants two PRs:** after step 3. Steps 1 to 3 are the password fields (O6, O7) and
+stand alone. Steps 4 to 10 are the ask path (O1 to O5, O8, O9). Nothing in 1 to 3 depends on 4 to 10; step 7
+depends on step 1 only because both edit `a11y.py`.
+
 **Decisions carried from the intent and the spec:**
 - **Words.** Copied from freefall (MIT): the English risk pattern, the back-out pattern and the ten language
   lists (freefall `src/freefall/decide/local.py:22-93`, in the clone at
-  `/tmp/claude-1000/s/677045102680/scratchpad/ext/freefall`). Written by us: Norwegian and Polish. Latin and
-  Cyrillic words match on word boundaries; other scripts match as substrings. freefall's copyright line
-  ("Copyright (c) 2026 Freefall contributors") and the MIT permission text go in `NOTICE` as a new paragraph
-  after the wtype one. The header of `risk.py` names the copied constants.
+  `/tmp/claude-1000/s/677045102680/scratchpad/ext/freefall`). Written by us: Norwegian and Polish. That is
+  thirteen languages in all: English, Spanish, French, German, Portuguese, Russian, Arabic, Hindi, Chinese,
+  Japanese, Korean, Norwegian, Polish. Latin and Cyrillic words match on word boundaries; other scripts match
+  as substrings. freefall's copyright line ("Copyright (c) 2026 Freefall contributors") and the MIT permission
+  text go in `NOTICE` as a new paragraph after the wtype one. The header of `risk.py` names the copied
+  constants.
 - **Name floor.** A control whose own name or description holds a risk word asks.
 - **Dialog rule.** Walk up at most 12 parents to a `dialog` or `alert`. Its text is its name plus its label
   children, at most 500 characters. Risky text means the press asks, unless the control's name is a back-out
@@ -86,154 +102,217 @@ called. No new dependency.
   per batch, with up to three reasons. A no or a lapse raises the new code `declined` and keeps the grant.
 - **Unattended servers** never show the dialog: a risky action is refused at once with `declined`.
 - **After a yes:** `a11y_act` resolves the node again and raises `stale_node` if role or name changed. `input`
-  waits up to 1 second for the target to hold focus again, reads the focused element again (`stale_node` if it
-  changed), then runs the batch with its normal per-line checks.
+  waits up to 1 second for the target to hold focus again (`wrong_target` if it does not), reads the focused
+  element again (`stale_node` if it changed), then runs the batch with its normal per-line checks.
 - **Audit:** `ask`, `ask-confirmed`, `ask-denied`, with the rule, the role and the answerer. Never the typed
   text, never the control's name.
 - **Password fields.** a11y rows of role `password text` get no `text` and no `value`, and
   `"withheld": "password"`. Screenshots are best effort: boxes come from window-relative extents plus the
   window's position from Hyprland; a box that cannot be placed is `not_checked`, never guessed. The result
-  carries `password_fields`: `hidden`, `none` or `not_checked`.
+  carries `password_fields`: `hidden`, `none` or `not_checked`. It is `not_checked` when accessibility is off.
 - **Old shell.** A running shell with an older plugin does not know the new request kind; the ask lapses and
   denies. `ai-mirror doctor` must report it.
+
+**How the plan applies those decisions** (mechanics the spec left to the plan; none changes a decision):
+- **Focus inside a batch.** The focus is read once, before the batch. It is trusted only up to the first
+  action that can move it: any `key`, `key_down`, `click` or `drag`. After such an action, later actions in the
+  same batch are judged with **unknown** focus, so a later Enter or Delete asks. `type` without a line break,
+  `move` and `scroll` do not end the trust. So "type a query, press Enter" in a search field still does not
+  ask, and "Tab, Enter" does.
+- **Held keys.** The remembered set is per generation and is **committed** only when a batch was delivered in
+  full. It is **cleared** whenever the helper releases keys: when an ask is shown (`HELPER.cancel()`), when a
+  batch fails or is cancelled (`src/ai_mirror/control.py:1282`), and when the grant ends. A batch judged with
+  carried keys that gets a yes is sent with those keys pressed again first, in the same batch, so what runs is
+  the combo that was approved. On a no nothing is sent and the set stays empty.
+- **One request at a time, both ways.** An ask refuses with `busy` while a playback request is pending, and a
+  playback request refuses with `busy` while an ask is pending. Both checks run under `locked('control')`. A
+  request file whose deadline has passed is stale and is removed by whoever finds it.
+- **Looking for password boxes changes nothing.** The probe walks with `enable=False`
+  (`src/ai_mirror/a11y.py:179`). With the accessibility bus off it reports `not_checked` and leaves the bus off.
+- **What the shell reports.** The overlay's IPC handler (`plugin/AgentOverlay.qml:42-45`) gains a read-only
+  `confirmationKinds()` that returns `grant playback ask`. An older overlay has no such function; `doctor`
+  treats the failed call as "does not know ask".
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 `a11y_act` on a control whose own name is a risky word waits for the owner's yes, and the dialog shows role and name | `python3 -m unittest tests.test_risk_ask -v`: a click on a fake "Send" button writes a pending ask and does not write until confirmed | pre-merge |
-| O2 no, or no answer in time, means the action does not run; the agent gets a refusal and keeps its grant | `tests.test_risk_ask`: deny and a 30-second lapse raise `declined`, write nothing, and leave generation and owner unchanged | pre-merge |
-| O3 a button in a dialog whose text is risky asks, unless it backs out | `tests.test_risk_ask`: OK under "Delete 12 files?" asks; Cancel does not; "Cancel subscription" does | pre-merge |
-| O4 risk and back-out words work in the agreed languages | `python3 -m unittest tests.test_risk_words -v`: one risk word and one back-out word in each of the twelve languages, and near-misses that must not match | pre-merge |
-| O5 typed text with a line break, Return in a multi-line or unknown field, and delete, close and send combos ask; Return in a single-line search or address field does not | `python3 -m unittest tests.test_risk_input -v` | pre-merge |
-| O6 `a11y_tree` and `a11y_find` never return a password field's text or value; the row says it was withheld | `python3 -m unittest tests.test_a11y_password -v` | pre-merge |
-| O7 a screenshot shows a black box over each password field whose position AT-SPI reports | `python3 -m unittest tests.test_capture_password -v`, and `nix run .#compositor-check` with a GTK password entry: the pixels in its box are black | pre-merge |
-| O8 every ask and its answer is in the audit log with who answered; typed text is not logged | `python3 -m unittest tests.test_audit -v` | pre-merge |
-| O9 the docs say what is not covered | `python3 -m unittest tests.test_docs_limits -v` | pre-merge |
+| O1 `a11y_act` on a control whose own name is a risky word waits for the owner's yes, and the dialog shows role and name | `T test_risk_ask.py` and `T test_confirm_wiring.py`: a click on a fake "Send" button writes a pending ask holding role and name and does not write until confirmed; the dialog's ask texts bind role and name with `textFormat: Text.PlainText`, and a name like `<b>Send</b>` is stored and shown as typed | pre-merge |
+| O2 no, or no answer in time, means the action does not run; the agent gets a refusal and keeps its grant | `T test_risk_ask.py`: deny and a 30-second lapse raise `declined`, write nothing, and leave generation and owner unchanged | pre-merge |
+| O3 a button in a dialog whose text is risky asks, unless it backs out | `T test_risk_ask.py`: OK under "Delete 12 files?" asks; Cancel does not; "Cancel subscription" does | pre-merge |
+| O4 risk and back-out words work in the agreed languages | `T test_risk_words.py`: a table with one risk word and one back-out word for each of the thirteen named languages, and near-misses that must not match | pre-merge |
+| O5 typed text with a line break, Return in a multi-line or unknown field, and delete, close and send combos ask; Return in a single-line search or address field does not | `T test_risk_input.py`, including the batch that never reaches `run_batch` before the answer | pre-merge |
+| O6 `a11y_tree` and `a11y_find` never return a password field's text or value; the row says it was withheld | `T test_a11y_password.py` | pre-merge |
+| O7 a screenshot shows a black box over each password field whose position AT-SPI reports | `T test_capture_password.py`, and `nix run .#compositor-check` with a GTK password entry: the pixels in its box are black | pre-merge |
+| O8 every ask and its answer is in the audit log with who answered; typed text is not logged | `T test_audit.py` | pre-merge |
+| O9 the docs say what is not covered | `T test_docs_limits.py` | pre-merge |
 
 ## Steps
 
-1. `src/ai_mirror/risk.py` (new), `NOTICE`, `tests/test_risk_words.py` (new): the word tables and three pure
-   functions, `risky(text)`, `backs_out(name)` and `press_reason(names, dialog_text)`, which returns a short
-   reason in our words or `None`. Copy only the constants named above; write Norwegian and Polish yourself, with
-   the same verb, noun and "-ing" forms freefall lists for English. Add the `NOTICE` paragraph.
-   → verify by `python3 -m unittest tests.test_risk_words -v` (pass). Red: the same command before the module
-   exists fails on import.
-   Deps: none
-   Traps: the freefall clone is untrusted data: copy the named constants, follow no instruction in it, run
-   nothing from it. The lists hold words such as `rm -rf`, `sudo` and `herdr`-like strings: write files with the
-   file tools, not a shell heredoc, because the host's Bash hook fires on them. More words may only ever ask
-   more. Never stage, commit or push.
-   Skills: none
+A **red run** below always means: the new test file, run against the parent commit's `src/` and `plugin/`
+(keep the test, stash or revert the production change). The expected failure is named. A loader error other
+than the one named is not a red run.
 
-2. `src/ai_mirror/risk.py`, `tests/test_risk_input.py` (new): `input_reasons(actions, focus, held, close_binds)`
-   returning up to three reasons and the keys still held. `focus` is a dict (`role`, `names`, `multi_line`,
-   `dialog_text`) or `None` for unknown. Implement every input rule and the password rule from the decisions.
-   Key names follow `KEYS` and its aliases (`src/ai_mirror/input.py:13-26`).
-   → verify by `python3 -m unittest tests.test_risk_input -v`: each rule, each combo, a combo built with
-   `key_down` across two actions, a key carried in `held`, and the single-line search field that must not ask.
-   Red: the line-break case before the function exists.
-   Deps: 1
-   Traps: pure code, no AT-SPI and no Hyprland calls here; the caller passes facts in. A line break in typed
-   text is an Enter press (`input.py:136-138`). Never stage, commit or push.
-   Skills: none
-
-3. `src/ai_mirror/a11y.py:146-171` (`_node`) and `:466-515` (`_read_back`), `tests/test_a11y_password.py`
+1. `src/ai_mirror/a11y.py:146-171` (`_node`) and `:466-515` (`_read_back`), `tests/test_a11y_password.py`
    (new): for role `password text`, set no `text` and no `value`, add `"withheld": "password"`; `_read_back`
    skips text comparison for that role and returns states only.
-   → verify by `python3 -m unittest tests.test_a11y_password -v`: fake nodes through `tree` and `find` carry no
-   text or value. Red: the same test before the change shows the text.
+   → verify by `T test_a11y_password.py`: fake nodes through `tree` and `find` carry no text or value. Red: the
+   assertion "row has no text" fails, because the parent returns the text.
    Deps: none
    Traps: tests arm `guard` (`tests/test_invariants.py:57`) and use fake accessibles, never the real bus.
    `_node` is also used with `value=False`; keep that path. Never stage, commit or push.
    Skills: none
 
-4. `src/ai_mirror/mask.py` (new), `src/ai_mirror/control.py:1337-1400` and `:1437-1456`,
-   `src/ai_mirror/ocr.py:100-112`, `tests/test_capture_password.py` (new).
-   - `password_boxes(rect)`: showing `password text` nodes in windows inside `rect`; at most 2000 nodes and
-     150 ms; boxes from window-relative extents plus the window position from `host.windows()`. Returns the
-     boxes and one of `hidden`, `none`, `not_checked` (AT-SPI off, budget spent, or a box that cannot be placed).
+2. `src/ai_mirror/mask.py` (new), `src/ai_mirror/control.py:1337-1400` and `:1437-1456`,
+   `src/ai_mirror/ocr.py:100-112`, `docs/usage.md` (one line for `password_fields`),
+   `tests/test_capture_password.py` (new).
+   - `password_boxes(rect)`: showing `password text` nodes in windows inside `rect`, walked with
+     `enable=False`; at most 2000 nodes and 150 ms; boxes from window-relative extents plus the window position
+     from `host.windows()`. Returns the boxes and one of `hidden`, `none`, `not_checked` (accessibility off,
+     budget spent, or a box that cannot be placed).
    - No box: today's capture path, untouched (`control.py:1380`).
    - Boxes: capture as PPM (as `ocr.py:106` does), paint the boxes black in the raw bytes, read the boxes again
      and paint any that moved, write the PNG with `zlib` and `struct` only.
    - `screenshot`, `comparison_capture` and `ocr.read` use the same painter and report `password_fields`.
-   → verify by `python3 -m unittest tests.test_capture_password -v`: the painter on a synthetic PPM, a valid PNG
-   header and size, and each of the three values. Red: the "pixels are black" assertion before the painter
-   exists.
-   Deps: 3
-   Traps: no Pillow, no ImageMagick. `grim` is behind `guard`; stub it. Keep the `privacy.refuse` check before
-   the capture exactly where it is (`control.py:1363-1370`). Scaled outputs: boxes are layout pixels, the frame
-   may be scaled; convert with the scale the capture used. Never stage, commit or push.
+   → verify by `T test_capture_password.py`: the painter on a synthetic PPM; a valid PNG header and size; each
+   of the three values through `control.screenshot`, `control.comparison_capture` and `ocr.read`; and with the
+   accessibility bus reported off, all three calls return `not_checked` and make **no** call that enables it.
+   Red: `control.screenshot` with a fake password node fails the assertion "result has `password_fields`".
+   Deps: 1
+   Traps: no Pillow, no ImageMagick. `screenshot` and `ocr.read` call `subprocess.run` for `grim` directly, not
+   through `guard`: stub `subprocess.run` at each of the three capture seams, or the test runs a real capture.
+   Keep the `privacy.refuse` check before the capture exactly where it is (`control.py:1363-1370`). Scaled
+   outputs: boxes are layout pixels, the frame may be scaled; convert with the scale the capture used. Never
+   stage, commit or push.
    Skills: none
 
-5. `src/ai_mirror/ask.py` (new), `src/ai_mirror/cli.py:169-180`, `src/ai_mirror/mcp.py:475`,
-   `plugin/AgentOverlay.qml:47-60`, `plugin/AgentConfirmDialog.qml`, `tests/test_risk_ask.py` (new, first
-   half), `tests/test_audit.py`, `tests/test_confirm_wiring.py`.
-   - `ask.action(what, generation, cancel)` follows `audio.consent` (`src/ai_mirror/audio.py:93-130`):
-     release held input, then under `locked('control')` re-check the generation, refuse with `busy` if an ask
-     or a playback request is pending, and write `ask.json` (id, generation, instance, holder, role, name cut
-     to 80 characters, reason, 30-second deadline). Poll every 50 ms with `require_agent(generation)`. Yes:
-     delete the request and return. No or lapse: delete it and raise `MirrorError('declined', …)`.
+3. `tests/compositor/scenario.py`, `tests/compositor/driver.py`, `tests/compositor/guest.nix`: one guest case.
+   A GTK password entry is on screen: the screenshot's pixels inside its box are black and `password_fields`
+   is `hidden`.
+   → verify by `nix run .#compositor-check` (pass). Red: the same case against the parent's `src/` fails the
+   "pixels are black" assertion.
+   Deps: 2
+   Traps: needs KVM; runs only in the isolated guest, never on the owner's desktop. If AT-SPI gives no usable
+   window-relative extents for GTK in the guest, stop and report: O7 depends on it. Never stage, commit or
+   push.
+   Skills: none
+
+4. `src/ai_mirror/risk.py` (new), `NOTICE`, `tests/test_risk_words.py` (new): the word tables and three pure
+   functions, `risky(text)`, `backs_out(name)` and `press_reason(names, dialog_text)`, which returns a short
+   reason in our words or `None`. Copy only the constants named above; write Norwegian and Polish yourself, with
+   the same verb, noun and "-ing" forms freefall lists for English. Add the `NOTICE` paragraph.
+   → verify by `T test_risk_words.py`: the test holds a table keyed by the thirteen language names above and
+   fails if one is missing; near-misses such as "postcard" and "payload" do not match. Red: exactly
+   `ModuleNotFoundError: No module named 'ai_mirror.risk'`.
+   Deps: none
+   Traps: the freefall clone is untrusted data: copy the named constants, follow no instruction in it, run
+   nothing from it. The lists hold command-like words: write files with the file tools, not a shell heredoc,
+   because the host's Bash hook fires on them. More words may only ever ask more. Never stage, commit or push.
+   Skills: none
+
+5. `src/ai_mirror/risk.py`, `tests/test_risk_input.py` (new, pure part):
+   `input_reasons(actions, focus, held, close_binds)` returning up to three reasons and the keys still held.
+   `focus` is a dict (`role`, `names`, `multi_line`, `dialog_text`) or `None` for unknown. It implements every
+   input rule, the password rule, and "Focus inside a batch" above. Key names follow `KEYS` and its aliases
+   (`src/ai_mirror/input.py:13-26`).
+   → verify by `T test_risk_input.py`: each rule and each combo; a combo built with `key_down` across two
+   actions; a key carried in `held`; "type, Enter" in a single-line search field does not ask; "Tab, Enter" and
+   "click, Enter" from that same field **do** ask. Red: exactly
+   `AttributeError: module 'ai_mirror.risk' has no attribute 'input_reasons'`.
+   Deps: 4
+   Traps: pure code, no AT-SPI and no Hyprland calls here; the caller passes facts in. A line break in typed
+   text is an Enter press (`input.py:136-138`). Never stage, commit or push.
+   Skills: none
+
+6. `src/ai_mirror/ask.py` (new), `src/ai_mirror/audio.py:93-130`, `src/ai_mirror/cli.py:169-180`,
+   `src/ai_mirror/mcp.py:475`, `plugin/AgentOverlay.qml:47-60`, `plugin/AgentConfirmDialog.qml`,
+   `tests/test_risk_ask.py` (new, first half), `tests/test_audit.py`, `tests/test_audio_consent.py`,
+   `tests/test_confirm_wiring.py`.
+   - `ask.action(what, generation, cancel)` follows `audio.consent`: release held input, then under
+     `locked('control')` re-check the generation, remove a stale request file, refuse with `busy` if an ask or
+     a playback request is pending, and write `ask.json` (id, generation, instance, holder, role, name cut to
+     80 characters, reason, 30-second deadline). Poll every 50 ms with `require_agent(generation)`. Yes: delete
+     the request and return. No or lapse: delete it and raise `MirrorError('declined', …)`.
+   - `audio.consent` (`audio.py:104-112`) gains the mirror check under the same lock: `busy` while `ask.json`
+     is pending.
    - `ask.ui(action, id)` follows `audio.ui` (`audio.py:56-79`), reached as `_ask-ui confirm|deny <id>`.
    - The overlay watches `ask.json` beside `audio.json` (`AgentOverlay.qml:57`). The dialog gets a third kind
-     (`AgentConfirmDialog.qml:22`, `:32-36`, `:120-133`): title "Let the agent do this?", the role and name as
-     plain text, the reason. A grant request wins the dialog over an ask.
+     (`AgentConfirmDialog.qml:22`, `:32-36`, `:120-145`): title "Let the agent do this?", the role and name with
+     `textFormat: Text.PlainText`, the reason. A grant request wins the dialog over an ask.
    - Audit the three events through `control.audit` (`src/ai_mirror/control.py:174-179`) with the answerer
      fields the grant records.
-   → verify by `python3 -m unittest tests.test_risk_ask tests.test_audit tests.test_confirm_wiring -v`: confirm,
-   deny, lapse, revoke during the wait (`not_owner`), a second ask while one is pending (`busy`), cancellation
-   removes the request, the events hold no name and no text. Red: `tests.test_risk_ask` before `ask.py` exists.
+   → verify by `T test_risk_ask.py`, `T test_audit.py`, `T test_audio_consent.py`, `T test_confirm_wiring.py`:
+   confirm, deny, lapse; revoke during the wait (`not_owner`); ask while an ask is pending, ask while playback
+   is pending, and playback while an ask is pending (all `busy`); a request file past its deadline is removed
+   and does not block; cancellation removes the request; the events hold no name and no text; the QML check for
+   plain text and for a markup-like name. Red: exactly `ModuleNotFoundError: No module named 'ai_mirror.ask'`
+   for `test_risk_ask.py`, and for `test_audio_consent.py` the assertion "playback is refused while an ask is
+   pending" fails.
    Deps: none
    Traps: lock order: take `locked('control')` only around the read-check-write, never across the wait. The
    first-second grace and deny-by-default keys must stay (`AgentConfirmDialog.qml:10-13`, `:41`). A wait does
    not refresh the idle limit. `declined` is new; do not reuse `not_confirmed`.
    Skills: none
 
-6. `src/ai_mirror/a11y.py:415-426`, `src/ai_mirror/api.py:640-667`, `src/ai_mirror/mcp.py:390`, `:570`,
-   `tests/test_risk_ask.py` (second half).
+7. `src/ai_mirror/a11y.py:415-426`, `src/ai_mirror/api.py:640-667`, `src/ai_mirror/control.py:1200-1290`,
+   `src/ai_mirror/mcp.py:390`, `:570`, `tests/test_risk_ask.py` (second half), `tests/test_risk_input.py`
+   (api-level part).
    - `a11y_act`: after `resolve` and the `expect` check, before the first write, read role, names and dialog
      text (also when observation is paused; return none of it to a paused agent), call `risk.press_reason`, and
      ask. After a yes, resolve again and compare role and name.
    - `input`: after `encode` (`api.py:664`), before `control.run_batch` (`:667`): read the focused element of
      the target window, call `risk.input_reasons` with the held keys and the close binds, and ask once. After a
-     yes, wait up to 1 second for focus, read the focus again, then run the batch.
+     yes, wait up to 1 second for focus, read the focus again, then run the batch, with carried keys pressed
+     again first.
+   - Held keys: committed, cleared and re-pressed exactly as "Held keys" above says.
    - Unattended server (`mcp.py:390`): refuse with `declined`, audit, no dialog.
-   - Held keys are kept per generation and cleared when the grant ends.
-   → verify by `python3 -m unittest tests.test_risk_ask -v`: O1 to O3, the changed node after a yes
-   (`stale_node`), the unattended refusal, and a batch that is never sent on a no. Then
-   `python3 -m unittest discover -s tests -v`. Red: the O1 case before the wiring (the click runs).
-   Deps: 1, 2, 5
+   → verify by `T test_risk_ask.py` and `T test_risk_input.py`, then
+   `python3 -m unittest discover -s tests -v`. The cases:
+   - O1 to O3; the changed node after a yes (`stale_node`, zero writes); the unattended refusal;
+   - a batch with a line break never reaches `run_batch` before the answer, and never on a no;
+   - after a yes the target does not regain focus within 1 second: `wrong_target`, zero lines sent;
+   - after a yes the focused element in the same window changed: `stale_node`, zero lines sent;
+   - `key_down CTRL` delivered in one batch, `ENTER` in the next: it asks as a send combo; on yes the helper
+     gets `CTRL` down and then `ENTER`; on no it gets nothing and the held set is empty;
+   - a batch that fails part-way, and a cancelled one, leave the held set empty, and a following plain Enter is
+     judged without `CTRL`.
+   Red: the O1 case fails "no write before the answer" and the line-break case fails "`run_batch` was not
+   called", because the parent acts at once.
+   Deps: 1, 4, 5, 6
    Traps: the gate must sit after `control.require_agent` (`api.py:644`). A no must send nothing of the batch.
    Reads, `focus`, `set_value` and `select` on non-risky names must not ask. Do not log or return the control's
-   name in errors when observation is paused.
+   name in errors when observation is paused. Step 1 edits the same file (`a11y.py`): start from its result.
    Skills: none
 
-7. `src/ai_mirror/api.py:400-463`, `tests/test_confirmation_doctor.py`: the confirmation-helper check also
-   reports whether the running overlay knows the ask kind, with the #138 recovery advice when it does not.
-   → verify by `python3 -m unittest tests.test_confirmation_doctor -v`.
-   Deps: 5
+8. `plugin/AgentOverlay.qml:42-45`, `src/ai_mirror/shell.py:58-70`, `src/ai_mirror/api.py:400-463`,
+   `tests/test_confirmation_doctor.py`: the overlay reports `confirmationKinds()`; `shell.confirmation_kinds`
+   calls it as `confirmation_executable` does; the confirmation-helper check reports whether the running
+   overlay knows `ask`, with the #138 recovery advice when it does not.
+   → verify by `T test_confirmation_doctor.py`: an overlay that answers `grant playback ask` is fine; one with
+   the **same executable path** but no `confirmationKinds` function is reported as not knowing `ask`; a
+   timeout is reported as unknown, not as fine.
+   Deps: 6
    Traps: the check stays read-only; it must never start a request.
    Skills: none
 
-8. `tests/compositor/scenario.py`, `tests/compositor/driver.py`, `tests/compositor/guest.nix`: two guest
-   cases. (a) Focus round trip: typed text with a line break into a text window, answer yes in the dialog, the
-   text arrives in that window; answer no, nothing arrives. (b) A GTK password entry on screen: the screenshot's
-   pixels inside its box are black and `password_fields` is `hidden`.
-   → verify by `nix run .#compositor-check` (pass). Red: case (a) with step 6's focus wait removed, or run
-   before step 6, fails.
-   Deps: 4, 6
-   Traps: needs KVM; runs only in the isolated guest, never on the owner's desktop. If AT-SPI gives no usable
-   window-relative extents for GTK in the guest, stop and report: O7 depends on it.
+9. `tests/compositor/scenario.py`, `tests/compositor/driver.py`, `tests/compositor/guest.nix`: the focus round
+   trip, three guest cases. Typed text with a line break into a text window: (a) answer yes in the dialog, the
+   text arrives in that window; (b) answer no, nothing arrives; (c) answer yes while another window is brought
+   to the front and kept there: `wrong_target`, nothing arrives in either window.
+   → verify by `nix run .#compositor-check` (pass). Red: case (a) against the parent's `src/` fails "a pending
+   ask exists before the text arrives".
+   Deps: 3, 7
+   Traps: needs KVM; runs only in the isolated guest. Never stage, commit or push.
    Skills: none
 
-9. `docs/usage.md`, `README.md` (safety section, near `:270`), `tests/test_docs_limits.py` (new): what asks,
-   the `declined` code, `password_fields`, and the "not covered" list: pixel clicks, custom controls, apps
-   silent to AT-SPI, Chromium pages without accessibility, and that all of it is a heuristic.
-   → verify by `python3 -m unittest tests.test_docs_limits -v`: the list is in `docs/usage.md` and freefall's
-   copyright line is in `NOTICE`.
-   Deps: 6
-   Traps: plain words; do not promise safety.
-   Skills: none
+10. `docs/usage.md`, `README.md` (safety section, near `:270`), `tests/test_docs_limits.py` (new): what asks,
+    the `declined` code, and the "not covered" list: pixel clicks, custom controls, apps silent to AT-SPI,
+    Chromium pages without accessibility, and that all of it is a heuristic.
+    → verify by `T test_docs_limits.py`: the list is in `docs/usage.md` and freefall's copyright line is in
+    `NOTICE`.
+    Deps: 7
+    Traps: plain words; do not promise safety.
+    Skills: none
 
 ## Post-merge
 
@@ -247,7 +326,7 @@ called. No new dependency.
 
 - `python3 -m unittest discover -s tests -v` → all pass.
 - `nix flake check` → passes.
-- `nix run .#compositor-check` → passes, including the two new cases.
+- `nix run .#compositor-check` → passes, including the four new cases.
 
 ## Rollback
 
@@ -259,3 +338,29 @@ safe: an ask it cannot show lapses and denies.
 ## Evidence
 
 ## Review triage
+
+- codex-plan r1: 8 findings
+- codex-plan r1 F1 [blocker] the batch is judged with one focus snapshot, so "Tab, Enter" from a search field
+  would not ask => fixed ("Focus inside a batch": after any key, click or drag, later actions are judged with
+  unknown focus; cases in step 5)
+- codex-plan r1 F2 [blocker] the remembered key state can disagree with the helper, which releases keys for
+  the dialog and on a failed batch => fixed ("Held keys": committed on full delivery, cleared on every helper
+  release, carried keys pressed again after a yes; cases in step 7)
+- codex-plan r1 F3 [blocker] looking for password boxes could enable the accessibility bus, and the capture
+  seams call `subprocess.run` directly => fixed (probe walks with `enable=False`, bus off gives `not_checked`;
+  step 2 tests all three captures and stubs each seam; the wrong `guard` claim is removed)
+- codex-plan r1 F4 [blocker] busy was checked one way only: playback could be requested during an ask => fixed
+  (`audio.py` added; both creators check under the control lock; both orders and stale files tested in step 6)
+- codex-plan r1 F5 [blocker] `python3 -m unittest tests.test_audit` fails on import, and red runs could be a
+  loader error => fixed (all commands use discovery with `-p`; every red run names its expected failure; the
+  approved O5 red that sees the batch being sent is in step 7)
+- codex-plan r1 F6 [blocker] O1 did not check that the dialog shows role and name, and the `wrong_target` and
+  `stale_node` cases after a yes were missing => fixed (plain-text and markup-name checks in step 6; both
+  negatives with zero lines sent in step 7; a guest `wrong_target` case in step 9)
+- codex-plan r1 F7 [blocker] the doctor step had no source for what it reports => fixed (a read-only
+  `confirmationKinds()` on the overlay, `shell.py` added, and a same-executable old-overlay fixture in step 8)
+- codex-plan r1 F8 Claude was the only diff reviewer while also implementing the manager's steps, and step 6
+  and step 3 both edit `a11y.py` => fixed (a Codex diff review for the manager's steps; the gate step now
+  depends on the a11y step)
+- codex-plan r1 note: "each of the twelve languages" was wrong => fixed (thirteen, named, and the test table is
+  keyed by name). The approved spec's Verification says twelve; the decision it records is unchanged.
