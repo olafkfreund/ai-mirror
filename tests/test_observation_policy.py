@@ -286,14 +286,14 @@ class ObservationDelivery(MCPFixtures):
     def test_events_seen_during_pause_cannot_be_replayed_after_resume(self):
         state = grant()
         recorder = events.Recorder()
-        with patch.object(events, 'seed', return_value={}):
+        with patch.object(events, 'seed', return_value={}), patch.object(events, 'mapped_under', return_value=None):
             events.feed('workspace>>1', state, recorder)
             control.set_observation_policy('paused')
             events.feed(f'closelayer>>{SECRET}', state, recorder)
             control.set_observation_policy('resume')
             events.feed('workspace>>2', state, recorder)
         self.assertEqual([event['data'] for event in recorder.since(0, 10)['events']], ['1', '2'])
-        self.assertEqual(recorder.closed_layers(state['generation']), {SECRET})
+        self.assertEqual(recorder.closed_layers(state['generation']), [(SECRET, None)])
 
 
 class AudioObservation(MCPFixtures):

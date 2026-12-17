@@ -534,8 +534,8 @@ def set_owner(mode: str, by: str, *, unattended: tuple[Path, str] | None = None)
     return state
 
 
-def _baseline_layers() -> list[str] | None:
-    """Namespaces of the surfaces already on screen when control was granted.
+def _baseline_surfaces() -> list[list[str]] | None:
+    """[address, namespace] of the surfaces already on screen when control was granted.
 
     Hyprland cannot say which surface holds the keyboard (#29), so this is the
     next best fact: anything mapped at the moment the human said yes is part of
@@ -550,7 +550,7 @@ def _baseline_layers() -> list[str] | None:
     for the life of the grant.
     """
     try:
-        return sorted({str(one.get('namespace') or '') for one in host.layers()})
+        return sorted([one['address'], str(one.get('namespace') or '')] for one in host.layers())
     except (RuntimeError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
         return None
 
@@ -607,7 +607,7 @@ def _answer(request_id: str, granted: bool, *, via: str = 'cli', key: int | None
 
 def _finalize(pending: dict, fields: dict, unattended: tuple[Path, str] | None = None) -> dict:
     request = pending['request']
-    baseline = _baseline_layers()
+    baseline = _baseline_surfaces()
     instance = unattended[1] if unattended is not None else os.environ.get(host.SIG)
     if unattended is None and (not instance or not _instance_running(instance)
                                or pending.get('instance') not in (None, instance)):
@@ -632,7 +632,7 @@ def _finalize(pending: dict, fields: dict, unattended: tuple[Path, str] | None =
              'request_by': request.get('by'),
              'held_by': request.get('server')}
     if baseline is not None:
-        grant['baseline_layers'] = baseline
+        grant['baseline_surfaces'] = baseline
     with locked('a11y'):
         try:
             with locked('control'):
@@ -894,6 +894,7 @@ class Helper:
         except (OSError, ValueError) as exc:
             raise RuntimeError(f'helper write failed: {exc}') from None
         if not ready:
+            self.abort()  # its late ack must not answer the next command
             raise RuntimeError('helper ack timeout')
         ack = proc.stdout.readline().strip()
         if not ack:
@@ -976,16 +977,38 @@ def _forget_departed(departed: list, gone) -> list:
     return (kept + sorted(gone))[-DEPARTED_CAP:]
 
 
-def _closed_since_grant(generation) -> set:
+def _closed_since_grant(generation) -> list:
     from . import events  # here, not at the top: events imports control
     return events.RECORDER.closed_layers(generation)
 
 
-def _furniture(mapped: list[dict]) -> tuple[list[str], list[str]] | None:
+def _closed_surfaces(granted: set, records: list) -> set:
+    """The (address, namespace) surfaces of the grant that close events say have gone (#146).
+
+    An event names only the namespace, so each record carries the addresses still
+    mapped under it just after. A surface missing from one accounts for one close.
+    A close nobody accounts for may be a surface already back under its old
+    address, so then the whole namespace counts as closed, as it does when the
+    addresses could not be read. Computed from all records and everything mapped at
+    the grant, so the answer is the same on every later line.
+    """
+    closed = set()
+    for name in {namespace for namespace, _ in records}:
+        ours = {surface for surface in granted if surface[1] == name}
+        snapshots = [addresses for namespace, addresses in records if namespace == name]
+        if None in snapshots:
+            closed |= ours
+            continue
+        missing = {surface for surface in ours if any(surface[0] not in seen for seen in snapshots)}
+        closed |= missing if len(missing) >= len(snapshots) else ours
+    return closed
+
+
+def _furniture(mapped: list[dict]) -> tuple[set[str], list[str]] | None:
     """The shell's own surfaces: those mapped continuously since control was granted.
 
-    Returns `(still, departed)`: the baseline namespaces still mapped, and the
-    ones seen to leave (#39). `None` when the grant has no baseline to compare
+    Returns `(still, departed)`: the addresses of the baseline surfaces still mapped,
+    and the namespaces of the ones seen to leave (#39). `None` when the grant has no baseline to compare
     against. Presence at the instant of the grant is not enough (#39) -- the
     dialog the person clicked to confirm is itself a surface, and so is any
     notification that happened to be up, and treating either as furniture for
@@ -994,26 +1017,29 @@ def _furniture(mapped: list[dict]) -> tuple[list[str], list[str]] | None:
     also come from the MCP server's event record (#97), which can only add to them.
     """
     state = read_state()
-    baseline = state.get('baseline_layers')
-    if baseline is None:
+    if state.get('baseline_surfaces') is None:
         return None  # granted before this check existed; nothing to compare against
+    baseline = {tuple(surface) for surface in state['baseline_surfaces']}
+    gone = {tuple(surface) for surface in state.get('baseline_gone') or []}
     # Every level, not just KEYBOARD_LEVEL and above: omarchy-background sits at
     # 0, and dropping it for being below the threshold this refusal uses would
     # make the wallpaper "new" on the first check and refuse everything after.
-    present = {str(one.get('namespace') or '') for one in mapped}
-    closed = _closed_since_grant(state.get('generation'))
-    still = [name for name in baseline if name in present and name not in closed]
+    present = {(one['address'], str(one.get('namespace') or '')) for one in mapped}
+    closed = _closed_surfaces(baseline | gone, _closed_since_grant(state.get('generation')))
+    still = (baseline & present) - closed
     departed = state.get('baseline_departed') or []
-    if len(still) != len(baseline):
-        gone = set(baseline) - set(still)
-        departed = _forget_departed(departed, gone)
+    if still != baseline:
+        departed = _forget_departed(departed, {namespace for _, namespace in baseline - still})
         with locked('control'):
             # Re-read inside the lock: a grant can end between the read above
             # and here, and writing then would resurrect a dead grant's state.
             fresh = _load()
             if _key(fresh) == _key(state) and holds_grant(fresh):
-                _write({**fresh, 'baseline_layers': still, 'baseline_departed': departed})
-    return still, departed
+                stored = {tuple(surface) for surface in fresh['baseline_surfaces']}
+                gone = {tuple(surface) for surface in fresh.get('baseline_gone') or []} | stored - still
+                _write({**fresh, 'baseline_surfaces': sorted(stored & still), 'baseline_gone': sorted(gone),
+                        'baseline_departed': departed})
+    return {address for address, _ in still}, departed
 
 
 def _refuse_new_surfaces(window: str) -> None:
@@ -1039,7 +1065,7 @@ def _refuse_new_surfaces(window: str) -> None:
         return
     still, departed = furniture
     new = [one for one in mapped
-           if one.get('level', 0) >= KEYBOARD_LEVEL and str(one.get('namespace') or '') not in still]
+           if one.get('level', 0) >= KEYBOARD_LEVEL and one['address'] not in still]
     if new:
         # Two shapes, and the second is the more suspicious: something that was
         # part of the desktop when control was granted, went, and is back (#39).
@@ -1093,7 +1119,7 @@ def _require_layer(layer: dict, layers: list[dict]) -> str | None:
               and (other['level'] > layer['level']
                    or (other['level'] == layer['level']
                        and (furniture is None
-                            or str(other.get('namespace') or '') not in furniture[0])))]
+                            or other['address'] not in furniture[0])))]
     if rivals:
         names = ', '.join(f'{r["namespace"] or "?"} ({r["address"]})' for r in rivals)
         raise MirrorError('wrong_target',

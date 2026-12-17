@@ -2,11 +2,12 @@
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from ai_mirror import api, cli, control, host
+from ai_mirror import api, cli, control, events, host
 from ai_mirror.control import MirrorError
 
 from test_invariants import Base, FakeHelper, grant
@@ -190,6 +191,108 @@ class TypingIntoASurface(Base):
         self.assertEqual(caught.exception.code, 'wrong_target')
         self.assertIn('nixarchy-pkg-menu', str(caught.exception))
         self.assertEqual([line for line in helper.sent if line != 'C'], [])
+
+
+class OneNameOnTwoOutputs(Base):
+    """#146: a bar per output shares one namespace, and one closing is not the other's doing."""
+
+    LEFT, RIGHT = layer('0xb1', 'omarchy-bar', 2, 'DP-1'), layer('0xb2', 'omarchy-bar', 2, 'DP-2')
+    BARS = [LEFT, RIGHT]
+
+    def setUp(self):
+        super().setUp()
+        with patch.object(host, 'layers', return_value=self.BARS):
+            self.generation = grant()['generation']
+        self.recorder = events.Recorder()
+        self.recorder.clear(self.generation)
+        self.enterContext(patch.object(events, 'RECORDER', self.recorder))
+
+    def closed(self, *mapped, failed=False):
+        self.recorder.closed.append(
+            ('omarchy-bar', None if failed else frozenset(one['address'] for one in mapped)))
+
+    def type(self, layers, target=WINDOW):
+        helper = FakeHelper()
+        with patch.object(host, 'layers', return_value=layers), \
+             patch.object(host, 'focused_address', return_value=WINDOW):
+            control.run_batch(['T a', 'T b'], self.generation, helper, window=target)
+        self.assertEqual(typed(helper), ['T a', 'T b'])
+
+    def refused(self, layers, target=WINDOW):
+        with self.assertRaises(MirrorError) as caught:
+            self.type(layers, target)
+        self.assertEqual(caught.exception.code, 'wrong_target')
+        return str(caught.exception)
+
+    def test_an_unplugged_output_seen_by_the_event_reader_does_not_refuse_typing(self):
+        left = json.dumps({'DP-2': {'levels': {'2': [{'address': '0xb2', 'namespace': 'omarchy-bar'}]}}})
+        with patch.object(events, 'held', return_value=True), \
+             patch.object(events.subprocess, 'run', return_value=SimpleNamespace(stdout=left)):
+            events.feed('closelayer>>omarchy-bar', control.read_state(), self.recorder)
+        self.type([self.RIGHT])
+
+    def test_the_other_bar_stays_furniture_on_every_later_line(self):
+        self.closed(self.RIGHT)
+        for _ in range(3):
+            self.type([self.RIGHT])
+        self.assertEqual(control.read_state()['baseline_surfaces'], [['0xb2', 'omarchy-bar']])
+
+    def test_the_order_of_the_layer_query_and_the_event_does_not_matter(self):
+        self.type([self.RIGHT])  # the query saw it gone first
+        self.closed(self.RIGHT)
+        self.type([self.RIGHT])
+
+    def test_the_closed_bar_is_refused_when_it_returns(self):
+        self.closed(self.RIGHT)
+        self.assertIn('went away and came back', self.refused(self.BARS))
+
+    def test_a_new_surface_under_a_furniture_name_is_not_furniture(self):
+        self.assertIn('0xb9', self.refused([*self.BARS, layer('0xb9', 'omarchy-bar', 2)]))
+
+    def test_a_reused_address_under_another_name_is_not_furniture(self):
+        self.refused([self.LEFT, layer('0xb2', 'launcher', 2)])
+
+    def test_a_bar_already_back_under_its_address_is_ambiguous_and_refused(self):
+        self.closed(*self.BARS)
+        self.refused(self.BARS)
+
+    def test_a_failed_snapshot_is_refused(self):
+        self.closed(failed=True)
+        self.refused([self.RIGHT])
+
+    def test_an_earlier_departure_does_not_excuse_a_later_close(self):
+        self.closed(self.RIGHT)
+        self.type([self.RIGHT])
+        self.closed(self.RIGHT)  # RIGHT closed and is back; LEFT was already accounted for
+        self.refused([self.RIGHT])
+
+    def test_two_that_leave_together_do_not_take_the_third_along(self):
+        third = layer('0xb3', 'omarchy-bar', 2, 'DP-3')
+        with patch.object(host, 'layers', return_value=[*self.BARS, third]):
+            self.generation = grant()['generation']
+        self.recorder.clear(self.generation)
+        self.closed(third)
+        self.closed(third)  # both were gone by the first snapshot
+        self.type([third])
+
+    def test_a_stored_baseline_only_shrinks(self):
+        read = control.read_state()
+        with patch.object(control, 'read_state', return_value=read):
+            self.closed(self.RIGHT)
+            with patch.object(host, 'layers', return_value=self.BARS):
+                control._furniture([self.RIGHT])
+                self.recorder.closed.clear()
+                control._furniture([self.LEFT])  # from the same stale read
+        self.assertEqual(control.read_state()['baseline_surfaces'], [])
+
+    def test_a_same_level_rival_is_exempt_by_address(self):
+        menu = layer(PANEL, 'menu', 2)
+        self.type([*self.BARS, menu], target=PANEL)
+        self.closed(self.RIGHT)
+        self.type([self.RIGHT, menu], target=PANEL)
+        message = self.refused([*self.BARS, menu], target=PANEL)
+        self.assertIn('0xb1', message)
+        self.assertNotIn('0xb2', message)
 
 
 class TypingBesideFurniture(Base):

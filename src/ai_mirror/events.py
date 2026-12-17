@@ -67,7 +67,8 @@ class Recorder:
         self.generation = None  # None = not recording
         self.classes: dict = {}
         self.base = 0  # seq when this grant's recording started
-        self.closed: set = set()  # layer namespaces seen closing this grant; not in the ring, so overflow cannot lose one
+        # (namespace, mapped_under) per layer close this grant; not in the ring, so overflow cannot lose one
+        self.closed: list = []
 
     def add(self, name: str, data: str, policy=None) -> None:
         current = control.read_observation_policy()
@@ -88,13 +89,13 @@ class Recorder:
         with self.lock:
             self.ring.clear()
             self.classes = {}
-            self.closed = set()
+            self.closed = []
             self.generation = generation
             self.base = self.seq
 
-    def closed_layers(self, generation) -> set:
+    def closed_layers(self, generation) -> list:
         with self.lock:
-            return set(self.closed) if generation is not None and generation == self.generation else set()
+            return list(self.closed) if generation is not None and generation == self.generation else []
 
     def since(self, cursor: int, limit: int) -> dict:
         with self.lock:
@@ -115,6 +116,18 @@ def seed() -> dict:
         return {_addr(w['address']): w.get('class', '') for w in json.loads(out)}
     except Exception:
         return {}
+
+
+def mapped_under(namespace: str) -> frozenset | None:
+    """Addresses of the layers mapped under this namespace now, or None if that cannot be read."""
+    # hyprctl directly, as in seed().
+    try:
+        out = subprocess.run(['hyprctl', 'layers', '-j'], capture_output=True, text=True, timeout=1).stdout
+        return frozenset(layer['address'] for monitor in json.loads(out).values()
+                         for layers in monitor['levels'].values() for layer in layers
+                         if layer['namespace'] == namespace)
+    except Exception:
+        return None
 
 
 def feed(line: str, state: dict, recorder: 'Recorder | None' = None) -> None:
@@ -138,8 +151,9 @@ def feed(line: str, state: dict, recorder: 'Recorder | None' = None) -> None:
     elif name == 'closewindow':
         rec.classes.pop(_addr(data), None)
     elif name == 'closelayer':
+        mapped = mapped_under(data)  # outside the lock: it can take a second
         with rec.lock:
-            rec.closed.add(data)
+            rec.closed.append((data, mapped))
     rec.add(name, redact(name, data, rec.classes), policy)
 
 

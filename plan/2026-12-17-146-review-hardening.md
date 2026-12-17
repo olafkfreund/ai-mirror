@@ -362,6 +362,12 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
   - a compositor that doesn't answer raises `TimeoutExpired` without a fallback;
   - `check_display` still runs `hyprctl instances` (answered by the client, not the socket), so a capture or helper start costs one process, while the checks on each input line start none, as O5 requires.
 - Step 5 (Codex): the helper's keymap failure reply is now `ERR keymap` (was `ERR keymap failed`; nothing matches on that text). Startup exits non-zero if the default keymap cannot be sent.
+- Step 4 (Fable):
+  - **The closed-layer rule counts closes.** Records last for the whole grant and are rechecked on every line, so judging each record on its own either wrongly closes a surviving bar or excuses a later close-and-return. Each missing baseline surface accounts for one `closelayer`, and any close left unaccounted for closes the whole namespace. For a single record this equals the planned rule. It adds the state key `baseline_gone`.
+  - `tests/test_observation_policy.py` also changed: it reads the closed-layer record.
+  - **Behaviour change:** a bar mapped on a newly connected monitor counts as new and refuses window typing while it is up, where its name used to exempt it.
+  - **Residual risks:** a surface that closes and returns within the 1 s layer query is briefly trusted. A layer still listed while it fades out makes the close look ambiguous (refused, safe).
+  - The `baseline_layers` comment at `plugin/AgentOverlay.qml:108` is outside this plan's files and is left for a follow-up.
 
 ## Evidence
 
@@ -385,6 +391,10 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
 - 5: `nix build .#ai-mirror-input --no-link -L` → built, 0 warnings
 - 5: `env -i … nix run .#compositor-check` in the step 5 worktree → exit=0; guest log "Valgrind and one-shot keymap failure checks passed." (the first run exited 143: the script passed in 49 s and the VM then hung at shutdown until the 300 s global timeout; the rerun passed)
 - O4: tests/compositor/scenario.py (check_keymaps)
+- 4 red: `PYTHONPATH=tests python3 -B -m unittest test_layer_typing test_helper_ack test_reporting_truth test_grant_ownership test_verified_input test_events test_observation_policy` on b055a8d with the new tests → FAILED (failures=4, errors=25)
+- 4: same command after the fix → OK
+- 4: `python3 -B -m unittest discover -s tests` → OK
+- O4: tests/test_helper_ack.py, tests/test_layer_typing.py
 
 ## Review triage
 

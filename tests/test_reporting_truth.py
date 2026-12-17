@@ -160,7 +160,7 @@ class Baseline(Base):
         from ai_mirror import control
         with patch.object(control.host, 'layers', side_effect=RuntimeError('no compositor')):
             generation = grant()['generation']
-        self.assertNotIn('baseline_layers', control.read_state())
+        self.assertNotIn('baseline_surfaces', control.read_state())
         helper = FakeHelper()
         with patch.object(control.host, 'layers', return_value=[{'address': '0x1', 'namespace': 'panel',
                                                                 'level': 3, 'monitor': 'eDP-1'}]), \
@@ -479,6 +479,10 @@ class ContinuousPresence(Base):
         with patch.object(control.host, 'layers', return_value=layers):
             return grant()['generation']
 
+    def _baseline(self):
+        from ai_mirror import control
+        return [namespace for _, namespace in control.read_state()['baseline_surfaces']]
+
     def _check_with(self, namespaces, generation):
         """Run the guard as a window-addressed line would, with these layers mapped."""
         from unittest.mock import patch
@@ -497,17 +501,17 @@ class ContinuousPresence(Base):
     def test_a_surface_that_goes_leaves_the_baseline(self):
         from ai_mirror import control
         generation = self._grant_with(['omarchy-background', 'omarchy-bar', 'omarchy-ai-mirror-confirm'])
-        self.assertIn('omarchy-ai-mirror-confirm', control.read_state()['baseline_layers'])
+        self.assertIn('omarchy-ai-mirror-confirm', self._baseline())
         self.assertIsNone(self._check_with(['omarchy-background', 'omarchy-bar'], generation))
         state = control.read_state()
-        self.assertEqual(state['baseline_layers'], ['omarchy-background', 'omarchy-bar'])
+        self.assertEqual(self._baseline(), ['omarchy-background', 'omarchy-bar'])
         self.assertEqual(state['baseline_departed'], ['omarchy-ai-mirror-confirm'])
 
     def test_a_level_zero_surface_is_not_dropped(self):
         from ai_mirror import control
         generation = self._grant_with(['omarchy-background', 'omarchy-bar'])
         self.assertIsNone(self._check_with(['omarchy-background', 'omarchy-bar'], generation))
-        self.assertEqual(control.read_state()['baseline_layers'],
+        self.assertEqual(self._baseline(),
                          ['omarchy-background', 'omarchy-bar'])
 
     def test_an_unchanged_baseline_is_not_rewritten(self):
@@ -539,7 +543,7 @@ class ContinuousPresence(Base):
         from ai_mirror import events
         rec = events.Recorder()
         rec.clear(generation)
-        rec.closed.update(closed)
+        rec.closed.extend((name, None) for name in closed)
         return rec
 
     def _check_recorded(self, rec, namespaces, generation):
@@ -557,14 +561,14 @@ class ContinuousPresence(Base):
         self.assertIn('went away and came back', str(error))
         state = control.read_state()
         self.assertIn('omarchy-audio', state['baseline_departed'])
-        self.assertNotIn('omarchy-audio', state['baseline_layers'])
+        self.assertNotIn('omarchy-audio', self._baseline())
 
     def test_without_a_recording_the_quick_return_goes_unseen(self):
         from ai_mirror import control, events
         names = ['omarchy-background', 'omarchy-bar', 'omarchy-audio']
         generation = self._grant_with(names)
         self.assertIsNone(self._check_recorded(events.Recorder(), names, generation))
-        self.assertIn('omarchy-audio', control.read_state()['baseline_layers'])
+        self.assertIn('omarchy-audio', self._baseline())
 
     def test_a_recording_of_another_generation_is_ignored(self):
         names = ['omarchy-background', 'omarchy-bar', 'omarchy-audio']
@@ -578,12 +582,12 @@ class ContinuousPresence(Base):
         rec = self._recorder(generation, ['omarchy-audio'])
         self.assertIsNone(self._check_recorded(rec, ['omarchy-background', 'omarchy-bar'], generation))
         state = control.read_state()
-        self.assertEqual(state['baseline_layers'], ['omarchy-background', 'omarchy-bar'])
+        self.assertEqual(self._baseline(), ['omarchy-background', 'omarchy-bar'])
         self.assertEqual(state['baseline_departed'], ['omarchy-audio'])
 
     def test_closed_since_grant_without_a_generation_is_empty(self):
         from ai_mirror import control
-        self.assertEqual(control._closed_since_grant(None), set())
+        self.assertEqual(control._closed_since_grant(None), [])
 
 
 class ValueRows(unittest.TestCase):

@@ -414,7 +414,7 @@ class Lifecycle(Base):
                 raise AssertionError('stop was held by the compositor query')
             return []
 
-        with patch.object(control, '_baseline_layers', baseline):
+        with patch.object(control, '_baseline_surfaces', baseline):
             thread, errors = self.worker(lambda: control.confirm_request(pending['request']['id']))
             self.assertTrue(preflight.wait(3))
             try:
@@ -567,7 +567,7 @@ if log.exists():
 
     def confirm(self, pending, startup_failure=False):
         code = ("from ai_mirror import cli, control; import sys; "
-                "control._baseline_layers=lambda: []; "
+                "control._baseline_surfaces=lambda: []; "
                 "control._a11y_setup=lambda _: {}; ")
         if startup_failure:
             code += "control.sys.executable='/does-not-exist'; "
