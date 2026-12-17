@@ -13,7 +13,7 @@ _FONT = {
 
 
 def _size(img):
-    if len(img) < 6:
+    if len(img) < 8:
         raise ValueError("invalid image")
     w, h = struct.unpack(">II", img[:8])
     if not w or not h or w > 3840 or h > 2160 or len(img) != 8 + w*h*3:
@@ -37,7 +37,7 @@ def read_ppm(data):
         tokens.append(data[start:i])
     if tokens[0] != b"P6" or tokens[3] != b"255": raise ValueError("unsupported PPM")
     w, h = int(tokens[1]), int(tokens[2])
-    if not w or not h or w > 3840 or h > 2160: raise ValueError("invalid image dimensions")
+    if w <= 0 or h <= 0 or w > 3840 or h > 2160: raise ValueError("invalid image dimensions")
     if i >= len(data) or data[i] not in b" \t\r\n": raise ValueError("invalid PPM separator")
     i += 1
     pixels = data[i:]
@@ -68,33 +68,68 @@ def outline(img, rect, width=2):
 
 
 def label(img, x, y, text):
-    w,h=_size(img); out=bytearray(img)
-    for n,ch in enumerate(text):
-        if ch not in _FONT: raise ValueError("label supports e and digits")
-        for row,bits in enumerate(_FONT[ch]):
+    w, h = _size(img)
+    for ch in text:
+        if ch not in _FONT:
+            raise ValueError("label supports e and digits")
+    if not text:
+        return bytes(img)
+    out = bytearray(fill(img, (x, y, len(text) * 12 - 3, 15)))
+    for n, ch in enumerate(text):
+        for row, bits in enumerate(_FONT[ch]):
             for col in range(3):
-                if bits & (1 << (2-col)):
+                if bits & (1 << (2 - col)):
                     for dy in range(3):
                         for dx in range(3):
-                            px,py=x+n*12+col*3+dx,y+row*3+dy
-                            if 0<=px<w and 0<=py<h:
-                                off=8+(py*w+px)*3; out[off:off+3]=b"\xff"*3
+                            px, py = x + n * 12 + col * 3 + dx, y + row * 3 + dy
+                            if 0 <= px < w and 0 <= py < h:
+                                off = 8 + (py * w + px) * 3
+                                out[off:off + 3] = b"\xff" * 3
     return bytes(out)
 
 
-def changed_box(a,b,block=8):
-    wa,ha=_size(a); wb,hb=_size(b)
-    if (wa,ha)!=(wb,hb) or block<=0: raise ValueError("images must match and block be positive")
-    ax, bx = a[8:], b[8:]
-    xs=[]; ys=[]
+def changed_box(a, b, block=8):
+    wa, ha = _size(a)
+    wb, hb = _size(b)
+    if (wa, ha) != (wb, hb) or block <= 0:
+        raise ValueError("images must match and block be positive")
+    if a == b:
+        return None
+    stride = wa * 3
+    step = block * 3
+    nblocks = (wa + block - 1) // block
+    min_bx, max_bx = nblocks, -1
+    min_by, max_by = ha, -1
     for y in range(ha):
-        for x in range(wa):
-            p=(y*wa+x)*3
-            if ax[p:p+3]!=bx[p:p+3]: xs.append(x); ys.append(y)
-    if not xs:return None
-    x0=min(xs)//block*block; y0=min(ys)//block*block
-    x1=min(wa, (max(xs)//block+1)*block); y1=min(ha,(max(ys)//block+1)*block)
-    return x0,y0,x1-x0,y1-y0
+        off = 8 + y * stride
+        if a[off:off + stride] == b[off:off + stride]:
+            continue
+        by = y // block
+        if by < min_by:
+            min_by = by
+        if by > max_by:
+            max_by = by
+        for bx in range(min_bx):
+            boff = off + bx * step
+            end = min(off + stride, boff + step)
+            if a[boff:end] != b[boff:end]:
+                min_bx = bx
+                if bx > max_bx:
+                    max_bx = bx
+                break
+        for bx in range(nblocks - 1, max_bx, -1):
+            boff = off + bx * step
+            end = min(off + stride, boff + step)
+            if a[boff:end] != b[boff:end]:
+                max_bx = bx
+                break
+    if max_by < 0:
+        return None
+    x0 = min_bx * block
+    y0 = min_by * block
+    x1 = min(wa, (max_bx + 1) * block)
+    y1 = min(ha, (max_by + 1) * block)
+    return x0, y0, x1 - x0, y1 - y0
 
 
 def to_png(img):

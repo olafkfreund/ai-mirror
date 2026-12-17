@@ -1,5 +1,6 @@
 """Observation predicates with a fake clock and stubbed desktop readers."""
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -119,3 +120,52 @@ class WaitPredicates(Base):
         self.assertTrue(reply['isError'])
         self.assertEqual(json.loads(reply['content'][0]['text'])['code'], 'observation_denied')
         self.element.assert_called_once()
+
+    def test_deadline_expiry_during_read_returns_not_confirmed(self):
+        def element_timeout(**kw):
+            self.now += 0.2
+            return {'nodes': [], 'truncated': True}
+
+        def text_timeout(*args, **kw):
+            self.now += 0.2
+            raise TimeoutError('ocr timed out')
+
+        def settled_timeout(*args, **kw):
+            self.now += 0.2
+            raise subprocess.TimeoutExpired('grim', 0.1)
+
+        for name, side_effect in (
+            ('element', element_timeout),
+            ('text', text_timeout),
+            ('settled', settled_timeout),
+        ):
+            with self.subTest(name=name):
+                self.now = 0
+                self.readers[name].side_effect = side_effect
+                self.assertEqual(self.run_wait(name, 0.1)['result'], 'not_confirmed')
+
+        # Truncated a11y.find before deadline without cancellation is still unavailable.
+        self.now = 0
+        self.element.side_effect = lambda **kw: {'nodes': [], 'truncated': True}
+        self.assertEqual(self.run_wait('element', 1.0)['result'], 'unavailable')
+
+    def test_cancellation_during_read_exception_returns_cancelled(self):
+        for name, exc in (
+            ('element', None),
+            ('text', TimeoutError('cancelled')),
+            ('settled', subprocess.TimeoutExpired('grim', 0.1)),
+        ):
+            with self.subTest(name=name):
+                cancel = mcp.Cancellation()
+                try:
+                    def read(*args, **kw):
+                        cancel.set()
+                        if exc is not None:
+                            raise exc
+                        return {'nodes': [], 'truncated': True}
+
+                    self.readers[name].side_effect = read
+                    self.assertEqual(self.run_wait(name, cancel=cancel)['result'], 'cancelled')
+                    self.assertEqual(self.readers[name].call_count, 1)
+                finally:
+                    cancel.close()

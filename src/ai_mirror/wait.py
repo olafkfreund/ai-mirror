@@ -288,6 +288,8 @@ def _read_probe(name, value, cancel, can_observe, capture_watch):
         if name == 'element':
             found = a11y.find(**value, limit=1, cancel=cancel, deadline=deadline)
             if not found['nodes'] and found.get('truncated'):
+                if (cancel and cancel.is_set()) or time.monotonic() >= deadline:
+                    return False
                 raise MirrorError('unavailable', 'accessibility search was incomplete')
             return bool(found['nodes'])
 
@@ -369,6 +371,11 @@ def poll(check, timeout: float, *, cancel=None, recorder=None, interval=INTERVAL
             if isinstance(exc, MirrorError) and exc.code in {
                     'sensitive', 'not_owner', 'stale_generation', 'cancelled'}:
                 raise
+            if cancel and cancel.is_set():
+                break
+            if strict and timeout - (time.monotonic() - started) <= 0:
+                return {'result': 'not_confirmed', 'polls': polls,
+                        'waited_ms': elapsed_ms(), 'via': via}
             # "could not look" must not be reported as "looked and it was not
             # there": a caller that conflates them acts on absent evidence.
             return {'result': 'unavailable', 'polls': polls,

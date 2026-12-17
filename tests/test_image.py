@@ -1,5 +1,6 @@
 import struct
 import sys
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -33,6 +34,70 @@ class ImageTests(unittest.TestCase):
 
     def test_dimension_limit(self):
         with self.assertRaises(ValueError): image.to_png(make(3841,1))
+
+    def test_label_white_on_black_box(self):
+        img = make(30, 20, b"\xff" * (30 * 20 * 3))
+        out = image.label(img, 2, 2, "e1")
+
+        def px(x, y):
+            off = 8 + (y * 30 + x) * 3
+            return out[off:off + 3]
+
+        # 'e' top-left (1 bit) is white; hollow middle (0 bit) and inter-glyph gap are black.
+        self.assertEqual(px(2, 2), b"\xff\xff\xff")
+        self.assertEqual(px(6, 6), b"\x00\x00\x00")
+        self.assertEqual(px(11, 3), b"\x00\x00\x00")
+        # Outside the label box remains white.
+        self.assertEqual(px(0, 0), b"\xff\xff\xff")
+        with self.assertRaises(ValueError):
+            image.label(img, 0, 0, "a")
+
+    def test_outline(self):
+        img = make(20, 20, b"\xff" * (20 * 20 * 3))
+        out = image.outline(img, (2, 3, 10, 8), width=2)
+
+        def px(x, y):
+            off = 8 + (y * 20 + x) * 3
+            return out[off:off + 3]
+
+        self.assertEqual(px(2, 3), b"\x00\x00\x00")
+        self.assertEqual(px(11, 10), b"\x00\x00\x00")
+        self.assertEqual(px(5, 6), b"\xff\xff\xff")
+        self.assertEqual(px(1, 3), b"\xff\xff\xff")
+        clipped = image.outline(img, (-1, -1, 6, 6), width=2)
+        self.assertEqual(clipped[8:11], b"\x00\x00\x00")
+
+    def test_changed_box_1280x1280(self):
+        a = make(1280, 1280)
+        b = bytearray(a)
+        b[8 + (17 * 1280 + 9) * 3] = 1
+        b[8 + (1270 * 1280 + 1275) * 3] = 2
+        self.assertEqual(image.changed_box(a, bytes(b)), (8, 16, 1272, 1256))
+        self.assertIsNone(image.changed_box(a, a))
+
+    def test_changed_box_1920x1080_identical_fast(self):
+        a = make(1920, 1080)
+        b = bytes(a)
+        t0 = time.perf_counter()
+        res = image.changed_box(a, b)
+        elapsed = time.perf_counter() - t0
+        self.assertIsNone(res)
+        self.assertLess(elapsed, 0.05)
+
+    def test_size_short_input_raises_value_error(self):
+        for n in range(8):
+            with self.subTest(n=n), self.assertRaises(ValueError):
+                image._size(b"\0" * n)
+
+    def test_read_ppm_rejects_zero_and_negative_dimensions(self):
+        for data in (
+            b"P6\n0 2\n255\n",
+            b"P6\n2 0\n255\n",
+            b"P6\n-2 2\n255\n",
+            b"P6\n-2 -1\n255\nabc123",
+        ):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                image.read_ppm(data)
 
 
 if __name__ == "__main__": unittest.main()
