@@ -151,7 +151,7 @@ Item {
   }
   Timer { id: retryCursor; interval: 3000; onTriggered: root.applyCursor() }
 
-  // Always mapped, so a grant records it as furniture (baseline_layers) and
+  // Always mapped, so a grant records it as furniture (baseline_surfaces) and
   // _refuse_new_surfaces never calls it new; Top, the bar's level, so it is
   // no rival _require_layer did not already have (#78). Only the border follows the state.
   Variants {

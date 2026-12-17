@@ -509,6 +509,8 @@ each step's red and green runs, writes the step's docs, and commits.
 - 4 red: `PYTHONPATH=tests python3 -B -m unittest test_highlight test_hit_test` on 9bb63bb with the new tests → FAILED (failures=5, errors=1)
 - 4: same command → OK; `python3 -B -m unittest discover -s tests` → OK; `nix build .#plugin --no-link` → exit 0
 - O3: tests/test_highlight.py
+- 9: `grep -rn baseline_layers plugin/` → no output (exit 1)
+- O10: `grep -rn baseline_layers plugin/` → no output
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage
