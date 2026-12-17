@@ -393,6 +393,9 @@ safe: an ask it cannot show lapses and denies.
 
 ## Evidence
 
+- 1: `python3 -B -m unittest discover -s tests -p test_a11y_password.py` → OK (6 tests); full `python3 -B -m unittest discover -s tests` → OK
+- 1 red: `python3 -B -m unittest discover -s tests -p test_a11y_password.py` on HEAD's a11y.py with the new test → FAILED (failures=4, errors=1)
+
 ## Review triage
 
 - codex-plan r1: 8 findings
