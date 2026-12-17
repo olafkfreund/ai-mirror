@@ -486,6 +486,7 @@ each step's red and green runs, writes the step's docs, and commits.
 
 - Step 2 (Codex): `_require_target` takes the pointer's layer snapshot and skips the focus check for pointer lines. The release rescue for held keys keeps its rule (a release of a pressed key or button whose target closed). `tests/test_invariants.py` and `tests/test_verified_input.py` gained fake window and layer rows for the new pointer reads.
 - Step 3 (agy): the recorder reaches `wait.until` as the internal `_recorder` argument, set by `mcp.py` the same way as `_capture_watch`, with no `api.py` edit. agy's harness refused every test command, so its report has no test results; the manager's red and green runs are the evidence.
+- Step 7 (agy): Collection is queried per application, or per frame when a sibling frame is withheld as private, with the `SHOWING` state plus an optional role. Names are matched in Python, and an unmappable role falls back to the walk.
 
 ## Evidence
 
@@ -497,6 +498,9 @@ each step's red and green runs, writes the step's docs, and commits.
 - 3 red: `PYTHONPATH=tests python3 -B -m unittest test_wait_events test_events test_privacy_hardening` on 3c5cbf4 with the new tests → FAILED (errors=18)
 - 3: same command → OK; `python3 -B -m unittest discover -s tests` → OK
 - O2: tests/test_wait_events.py
+- 7 red: `PYTHONPATH=tests python3 -B -m unittest test_a11y_collection test_a11y_targeting test_a11y_init` on 47c671d with the new tests → FAILED (failures=11, errors=5)
+- 7: same command → OK; `python3 -B -m unittest discover -s tests` → OK
+- O7: tests/test_a11y_collection.py
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage
