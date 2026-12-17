@@ -98,6 +98,16 @@ def _layout(value: str, budget: float) -> bool:
     return bool(boards) and all(k['active_keymap'] == value for k in boards)
 
 
+OWNERS = frozenset({'agent', 'off', 'pending'})
+
+
+def _owner(value: str, budget: float) -> bool:
+    if value not in OWNERS:
+        raise ValueError('owner must be agent, off or pending')
+    from . import control
+    return control.read_state().get('owner', 'off') == value
+
+
 PREDICATES = {
     'layer': _layers,
     'window_class': _window_class,
@@ -105,6 +115,7 @@ PREDICATES = {
     'workspace': _workspace,
     'monitor': _monitor,
     'layout': _layout,
+    'owner': _owner,
 }
 
 
@@ -149,6 +160,8 @@ def confirmation(spec, *, cancel=None) -> tuple:
     name, value = named[0], spec[named[0]]
     if name in PREDICATES and (isinstance(value, bool) or not isinstance(value, (str, int))):
         raise ValueError(f'{name} must be a string')  # int only for workspace ids
+    if name == 'owner' and value not in OWNERS:
+        raise ValueError('owner must be agent, off or pending')
     timeout = _timeout(spec.get('timeout'))
 
     if name in PREDICATES:
@@ -231,6 +244,8 @@ def until(args: dict | None = None, *, cancel=None) -> dict:
 
     name = named[0]
     check, value = PREDICATES[name], args[name]
+    if name == 'owner' and value not in OWNERS:
+        raise ValueError('owner must be agent, off or pending')
     absent = bool(args.get('absent'))
     timeout = _timeout(args.get('timeout'))
 

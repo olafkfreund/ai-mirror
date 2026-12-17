@@ -89,14 +89,18 @@ def encode(actions, with_owners: bool = False):
         raise ValueError('Provide 1–16 actions per input call')
     lines: list[str] = []
     owners: list[int] = []
+    counted = 0
+    pause_ms = 0
     for index, action in enumerate(actions):
         if not isinstance(action, dict):
             raise ValueError('Each action must be an object')
+        before = len(lines)
         kind = action.get('type')
         mods = _keys(action, 'modifiers', 0, 4)
         lines += [f'K {m} 1' for m in mods]
         if kind in ('move', 'click', 'drag'):
-            lines.append('M %d %d' % point(action))
+            sx, sy = point(action)
+            lines.append('M %d %d' % (sx, sy))
             if kind == 'click':
                 count = action.get('count', 1)
                 if type(count) is not int or count not in (1, 2, 3):
@@ -107,7 +111,10 @@ def encode(actions, with_owners: bool = False):
                 button = _button(action)
                 path = action.get('path')
                 if path is None:
-                    path = [list(point(action, 'to_x', 'to_y'))]
+                    tx, ty = point(action, 'to_x', 'to_y')
+                    steps = 10
+                    path = [[round(sx + (tx - sx) * i / steps), round(sy + (ty - sy) * i / steps)]
+                            for i in range(1, steps + 1)]
                 if not isinstance(path, list) or not 1 <= len(path) <= 32:
                     raise ValueError('drag needs to_x/to_y or a path of 1–32 [x, y] points')
                 lines.append(f'B {button} 1')
@@ -144,10 +151,19 @@ def encode(actions, with_owners: bool = False):
             lines.append('P ' + ' '.join(map(str, codes)))
         elif kind in ('key_down', 'key_up'):
             lines += [f'K {c} {1 if kind == "key_down" else 0}' for c in _keys(action, 'keys', 1, 5)]
+        elif kind == 'pause':
+            ms = action.get('ms')
+            if type(ms) is not int or not 0 <= ms <= 2000:
+                raise ValueError('pause ms must be an integer 0–2000')
+            pause_ms += ms
+            if pause_ms > 5000:
+                raise ValueError('total pause per batch must be at most 5000 ms')
+            lines.append(f'W {ms}')
         else:
             raise ValueError(f'Unknown action type: {kind}')
         lines += [f'K {m} 0' for m in reversed(mods)]
+        counted += (1 + 2 * len(mods)) if kind == 'type' else (len(lines) - before)
         owners += [index] * (len(lines) - len(owners))
-    if len(lines) > MAX_LINES:
+    if counted > MAX_LINES:
         raise ValueError('Input batch too large; split into smaller calls')
     return (lines, owners) if with_owners else lines

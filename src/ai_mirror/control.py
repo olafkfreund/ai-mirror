@@ -842,6 +842,7 @@ class Helper:
         self.origin = (0, 0)
         self.generation: int | None = None
         self.box = None
+        self.aborted = False
 
     @property
     def running(self) -> bool:
@@ -871,6 +872,7 @@ class Helper:
             proc.wait()
             raise MirrorError('unavailable', f'input helper not ready: {line[:80]!r}')
         self.proc = proc
+        self.aborted = False
 
     def bind(self, generation: int) -> None:
         if self.proc is None or self.generation == generation:
@@ -911,6 +913,7 @@ class Helper:
     def abort(self) -> None:
         """Signal-safe: close stdin; the helper releases held input on EOF and exits."""
         # The unbuffered pipe can be closed by a signal during a write.
+        self.aborted = True
         proc = self.proc
         if proc is not None and proc.stdin and not proc.stdin.closed:
             try:
@@ -1261,6 +1264,28 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
         ox, oy = box[:2] if box else helper.origin
         for line in lines:
             require_agent(generation)
+            if line.startswith('W '):
+                ms = int(line[2:])
+                if ms < 0 or ms > 2000:
+                    raise MirrorError('invalid', 'pause ms must be 0–2000')
+                deadline = time.monotonic() + ms / 1000.0
+                while True:
+                    if cancel:
+                        cancel.check()
+                    if getattr(helper, 'aborted', False) or not helper.running:
+                        code = 'stale_generation' if _load().get('generation') != generation else 'unavailable'
+                        raise MirrorError(code, 'helper aborted during pause')
+                    require_agent(generation)
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    slice_s = min(0.05, left)
+                    if cancel:
+                        cancel.wait(slice_s)
+                    else:
+                        time.sleep(slice_s)
+                delivered += 1
+                continue
             if window is not None:
                 owner = owners[delivered] if owners and delivered < len(owners) else None
                 if owner != action:
@@ -1407,7 +1432,7 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     if max_size is not None:
         if type(max_size) is not int or not 320 <= max_size <= 3840:
             raise ValueError('max_size must be 320–3840')
-        scale = min(1.0, max_size / max(width, height))
+        scale = min(4.0 if region is not None and max(width, height) <= 960 else 1.0, max_size / max(width, height))
         options += ['-s', str(scale)]
     dest.parent.mkdir(parents=True, exist_ok=True)
     state = read_state()

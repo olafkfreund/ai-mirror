@@ -51,7 +51,7 @@ def _window(args: dict, *, cancel=None, can_observe=None) -> dict:
         raise ValueError('enabled must be true or false')
     timeout = wait._timeout(args.get('timeout'), default=1.5)
     dispatcher = host.window_dispatch(action, address, args.get('workspace'),
-                                      args.get('w'), args.get('h'), args.get('mode'))
+                                      args.get('w'), args.get('h'), args.get('mode'), enabled)
 
     def row_of(budget=10):
         return next((r for r in host.windows(budget) if r['address'] == address), None)
@@ -209,7 +209,7 @@ def _spawn(argv: list[str], generation: int) -> subprocess.Popen:
         raise MirrorError('unavailable', f'could not start launcher: {exc}') from exc
 
 
-def _launch(args: dict, by: str, generation: int, *, cancel=None) -> dict:
+def _launch(args: dict, by: str, generation: int, *, cancel=None, can_observe=None) -> dict:
     """Activate an installed app for MCP or start a CLI process and verify its window."""
     from . import wait
 
@@ -224,6 +224,10 @@ def _launch(args: dict, by: str, generation: int, *, cancel=None) -> dict:
             raise ValueError('MCP launch now uses desktop_id instead of argv')
         desktop_id = args.get('desktop_id')
         path = _desktop_file(desktop_id)
+        if cancel:
+            cancel.check()
+        observe = _readback_allowed(can_observe)
+        before = {r['address'] for r in host.windows(remaining() if timeout else 0.1)} if observe else None
         if cancel:
             cancel.check()
         launcher = _spawn([os.environ.get('AI_MIRROR_GIO', 'gio'), 'launch', str(path)], generation)
@@ -244,9 +248,27 @@ def _launch(args: dict, by: str, generation: int, *, cancel=None) -> dict:
         except (OSError, subprocess.SubprocessError):
             code = None
         # A failed acknowledgement from a D-Bus app can follow activation.
-        return {'ok': True, 'verified': False, 'desktop_id': desktop_id,
-                'activation': 'sent' if code == 0 else 'uncertain',
-                'note': 'Window ownership is unverified. Call windows; do not launch again.'}
+        out = {'ok': True, 'verified': False, 'desktop_id': desktop_id,
+               'activation': 'sent' if code == 0 else 'uncertain',
+               'note': 'Window ownership is unverified. Call windows; do not launch again.'}
+        if not observe or not _readback_allowed(can_observe):
+            return out
+        new = []
+
+        def check(budget):
+            if not _readback_allowed(can_observe):
+                return True
+            rows = host.windows(max(min(budget, remaining()), 0.1) if timeout else budget)
+            new[:] = [r for r in rows if r['address'] not in before]
+            return bool(new)
+
+        result = wait.poll(check, remaining(), cancel=cancel)
+        if not _readback_allowed(can_observe):
+            return out
+        seen = [{'address': r['address'], 'class': r.get('class'), 'title': r.get('title')} for r in new]
+        out['waited_ms'] = result['waited_ms']
+        out['candidates'] = seen
+        return out
 
     argv = args.get('argv')
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and '\0' not in a for a in argv):
@@ -286,6 +308,60 @@ def _launch(args: dict, by: str, generation: int, *, cancel=None) -> dict:
         reason = f"Windows could not be read: {result['reason']}"
     out['note'] = f'{reason}. Call windows; do not launch again.'
     return out
+
+
+def _empty_clipboard(stderr: str) -> bool:
+    lower = stderr.strip().lower()
+    return 'no selection' in lower or 'nothing is copied' in lower
+
+
+def _clipboard_read() -> dict:
+    try:
+        probe = subprocess.run(['wl-paste', '--list-types'], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise MirrorError('unavailable', f'wl-paste failed: {exc}') from exc
+    if probe.returncode != 0:
+        if _empty_clipboard(probe.stderr):
+            return {'text': '', 'type': 'none'}
+        raise MirrorError('unavailable', f'wl-paste failed: {probe.stderr.strip()[:200]}')
+    types = [line.strip() for line in probe.stdout.splitlines() if line.strip()]
+    if 'x-kde-passwordManagerHint' in types:
+        raise MirrorError('sensitive', 'clipboard is marked sensitive by a password manager')
+    text_types = [t for t in types if t.startswith('text/')]
+    if not text_types:
+        return {'text': '', 'type': 'none'}
+    mime = ('text/plain;charset=utf-8' if 'text/plain;charset=utf-8' in text_types
+            else 'text/plain' if 'text/plain' in text_types else text_types[0])
+    limit = 65536
+    try:
+        proc = subprocess.Popen(['wl-paste', '--no-newline', '--type', mime],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as exc:
+        raise MirrorError('unavailable', f'wl-paste failed: {exc}') from exc
+    try:
+        raw = proc.stdout.read(limit + 1)
+        truncated = len(raw) > limit
+        if truncated:
+            proc.kill()
+            proc.wait(timeout=5)
+        else:
+            err = proc.stderr.read(4096).decode('utf-8', 'replace')
+            code = proc.wait(timeout=10)
+            if code != 0:
+                if _empty_clipboard(err):
+                    return {'text': '', 'type': 'none'}
+                raise MirrorError('unavailable', f'wl-paste failed: {err.strip()[:200]}')
+    except subprocess.SubprocessError as exc:
+        raise MirrorError('unavailable', f'wl-paste failed: {exc}') from exc
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
+    return {'text': raw[:limit].decode('utf-8', 'replace'), 'truncated': truncated, 'type': mime}
 
 
 SESSION_VARS = ('HYPRLAND_INSTANCE_SIGNATURE', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR')
@@ -570,9 +646,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         return {**events.RECORDER.since(since, limit), 'generation': gen}
     if op == 'clipboard':
         if args.get('action') == 'read':
-            result = subprocess.run(['wl-paste', '--no-newline'], capture_output=True, timeout=10)
-            data = result.stdout[:65536].decode('utf-8', 'replace') if result.returncode == 0 else ''
-            return {'text': data, 'truncated': len(result.stdout) > 65536}
+            return _clipboard_read()
         if args.get('action') == 'write':
             generation = _generation(args)
             control.require_agent(generation)
@@ -678,7 +752,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         if op == 'window':
             return _window(args, cancel=cancel, can_observe=can_observe)
         if op == 'launch':
-            return _launch(args, by, generation, cancel=cancel)
+            return _launch(args, by, generation, cancel=cancel, can_observe=can_observe)
         if op == 'a11y_act':
             from . import a11y
             return a11y.act(args.get('node'), args.get('action'), args.get('text'), args.get('expect'),

@@ -369,6 +369,11 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
   - **Residual risks:** a surface that closes and returns within the 1 s layer query is briefly trusted. A layer still listed while it fades out makes the close look ambiguous (refused, safe).
   - The `baseline_layers` comment at `plugin/AgentOverlay.qml:108` is outside this plan's files and is left for a follow-up.
 - Step 7 (Codex): the AT-SPI binding has no timeout getter, so the walk restores the documented defaults (800 ms per call, 15 s startup) instead of the previous values. It also touched `tests/test_invariants.py`, `test_observation_policy.py` and `test_reporting_truth.py` for the new row fields.
+- Step 8 (agy):
+  - `Helper` gains an `aborted` flag, so a pause notices the SIGUSR1 abort between 50 ms slices;
+  - the `desktop_id` launch reads windows only when the observation policy allows a readback;
+  - `wait` validates `owner` values up front;
+  - `tests/test_launch_window.py` was updated for the new launch reply.
 
 ## Evidence
 
@@ -399,6 +404,10 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
 - 7 red: `PYTHONPATH=tests python3 -B -m unittest test_a11y_targeting` on e5548fb → FAILED (failures=1, errors=2)
 - 7: `PYTHONPATH=tests python3 -B -m unittest test_a11y_init test_a11y_targeting test_mcp_stdio` → OK
 - 7: `python3 -B -m unittest discover -s tests` → OK
+- 8 red: `PYTHONPATH=tests python3 -B -m unittest test_agent_fixes` on b6cc05e → FAILED (failures=10, errors=13)
+- 8: `PYTHONPATH=tests python3 -B -m unittest test_agent_fixes test_window_verified test_launch_window test_input_confirm test_verified_input` → OK
+- 8: `python3 -B -m unittest discover -s tests` → OK
+- O7: tests/test_agent_fixes.py
 
 ## Review triage
 

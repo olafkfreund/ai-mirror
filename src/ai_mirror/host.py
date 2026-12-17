@@ -350,7 +350,7 @@ def _int(value, name, low, high):
     return value
 
 
-def window_dispatch(action: str, address: str, workspace=None, w=None, h=None, mode=None) -> str:
+def window_dispatch(action: str, address: str, workspace=None, w=None, h=None, mode=None, enabled=None) -> str:
     """Build one Lua dispatcher from validated tokens only; nothing free-form reaches Lua."""
     if not isinstance(address, str) or not ADDRESS_RE.fullmatch(address):
         raise ValueError('address must look like 0x55d1c2a3 (from windows)')
@@ -360,7 +360,8 @@ def window_dispatch(action: str, address: str, workspace=None, w=None, h=None, m
     if action == 'close':
         return f'hl.dsp.window.close({{ {target} }})'
     if action == 'float':
-        return f'hl.dsp.window.float({{ {target}, action = "toggle" }})'
+        verb = 'set' if enabled is True else 'unset' if enabled is False else 'toggle'
+        return f'hl.dsp.window.float({{ {target}, action = "{verb}" }})'
     if action == 'center':
         return f'hl.dsp.window.center({{ {target} }})'
     if action == 'fullscreen':

@@ -155,12 +155,12 @@ account already has other ways to observe the desktop.
 | `audio_listen` (opt-in) | `seconds` (integer 1–5) and the active `generation`. Asks for a separate confirmation and returns an in-memory WAV of the current desktop playback mix. |
 | `status` | owner, generation, observation mode and pending request state. When observation is allowed, includes monitors `{name,x,y,w,h,scale,focused}` |
 | `control` | `mode: agent\|off` — `agent` asks the human; poll `status` until `owner` is `agent` or `off` |
-| `screenshot` | `output` (monitor name or `all`, default focused), `region [x,y,w,h]` global px, `max_size` 320–3840 (default 1280), `image`, `window` (address from `windows`: that window only, even on a hidden workspace; not with `output` or `region`). A window capture adds `window`, `visible`, `view_only` and `note` to the frame. `view_only` is true on a hidden workspace or under another window: `input` with that frame is refused (`invalid`), so switch to it and take a fresh screenshot. Do not work out global coordinates from a view-only frame's `region` and send them with `generation`: on a hidden workspace they point at whatever is on screen there. Layer surfaces (a menu, a notification) over a visible window do not make it view-only, and the image does not show them. Refused (`sensitive`) when that window is itself private, hidden or not; `invalid` for an unknown address. See [private windows during a capture](#private-windows-during-a-capture) |
+| `screenshot` | `output` (monitor name or `all`, default focused), `region [x,y,w,h]` global px (upscales up to 4× when the region's longest side is ≤960 px), `max_size` 320–3840 (default 1280), `image`, `window` (address from `windows`: that window only, even on a hidden workspace; not with `output` or `region`). A window capture adds `window`, `visible`, `view_only` and `note` to the frame. `view_only` is true on a hidden workspace or under another window: `input` with that frame is refused (`invalid`), so switch to it and take a fresh screenshot. Do not work out global coordinates from a view-only frame's `region` and send them with `generation`: on a hidden workspace they point at whatever is on screen there. Layer surfaces (a menu, a notification) over a visible window do not make it view-only, and the image does not show them. Refused (`sensitive`) when that window is itself private, hidden or not; `invalid` for an unknown address. See [private windows during a capture](#private-windows-during-a-capture) |
 | `windows` | address, class, title, `at`, `size`, monitor, workspace, floating, fullscreen, pid |
 | `input` | `frame` (image px) or `generation` (global px), `actions[1..16]`, `screenshot`, `wait_ms`, `confirm` (below) |
 | `window` | `action: focus\|close\|float\|center\|fullscreen\|workspace\|resize`, `address`, `generation`, `mode`, `workspace`, `w`, `h`, `enabled` (float: set, else toggle), `timeout` 0.1–30 (default 1.5). Checked against the compositor: `{changed, verified, before, after}`, or `no_such_window`, `not_confirmed` (may still land: `windows` before retrying), `unavailable`. resize/center need a floating window |
-| `launch` | `desktop_id` (e.g. `org.mozilla.firefox.desktop`), `generation`, optional `timeout` 0–30 s (default 5 s, 0 checks immediately). Activates an installed XDG application. Returns `activation: sent\|uncertain` and `verified: false`. Call `windows` to observe the result before acting. |
-| `clipboard` | `action: read\|write`, `text`, `generation` (required to write) |
+| `launch` | `desktop_id` (e.g. `org.mozilla.firefox.desktop`), `generation`, optional `timeout` 0–30 s (default 5 s, 0 checks immediately). Activates an installed XDG application and polls for new windows. Returns `activation: sent\|uncertain`, `candidates` (windows not present before launch) and `verified: false`. Call `windows` to observe the result before acting. |
+| `clipboard` | `action: read\|write`, `text`, `generation` (required to write). `read` probes offered MIME types first: `x-kde-passwordManagerHint` raises `sensitive`; no `text/*` type returns `{text: "", type: "none"}`; otherwise returns `{text, truncated, type}` preferring `text/plain;charset=utf-8`, then `text/plain`, then the first `text/*` (bounded at 64 KiB); probe or read failure raises `unavailable`. |
 | `a11y_tree` | `app`, `depth`, `max_nodes` |
 | `a11y_find` | `name` (substring), `role` (exact, e.g. `push button`, `entry`, `link`), `app`, `limit` |
 | `ocr` | `window` (address) or `region [x,y,w,h]`, `language` (one installed Tesseract model, default `eng`), `find` (under 4 letters only a whole line or word, else also substring and fuzzy; each match has `score`: 1.3 exact line, 1.2 word, 1.1 substring, below 1 a guess), `limit` 1–200 (default 50). Reads text with Tesseract: `lines` of `{text, box [x,y,w,h], conf}` in global px, which `input` accepts with `generation`. For windows accessibility cannot see, such as an RDP session. Refused over password managers like a screenshot (`sensitive`), though that check cannot see inside an RDP session; `invalid` for a window on a hidden workspace; `unavailable` without the engine or selected model, or on timeout |
@@ -292,6 +292,7 @@ Two requested frames can miss changes between them. To verify a specific effect 
 | `key` | `keys: ["CTRL","SHIFT","T"]` pressed in order, released in reverse |
 | `key_down` / `key_up` | `keys` — hold or release across calls |
 | `mouse_down` / `mouse_up` | `button`, optional `x`, `y` |
+| `pause` | `ms` (integer 0–2000; total pause per batch ≤5000 ms). Sleeps in 50 ms slices without calling the helper, remains interruptible on cancel/revocation, and rechecks ownership/focus before the next action |
 
 Any action accepts `modifiers: ["SHIFT"]`, held around it (shift-click, ctrl-drag, ctrl-scroll).
 Key names are Linux evdev names without `KEY_` (`CAPSLOCK`, `KP5`, `F24`, `PLAYPAUSE`, `SYSRQ`)
@@ -301,7 +302,7 @@ characters `- = [ ] ; ' \` , . /`. Key codes follow a US layout; use `type` for 
 ### Confirming an input
 
 `confirm` holds one `wait` predicate (`layer`, `window_class`, `window_title`, `workspace`,
-`monitor`, `layout`, optionally with `absent`), or `focus_changed: true`, or `title_changed:
+`monitor`, `layout`, `owner` (`agent|off|pending`), optionally with `absent`), or `focus_changed: true`, or `title_changed:
 "<address>"`, plus an optional `timeout` (default 3 s, max 30). The state is read before the
 batch and polled after it, and the result gains `confirm: {result, polls, predicate, waited_ms}`.
 It checks that the state *changed*, not just that it holds now:
@@ -341,6 +342,7 @@ ai-mirror input --generation N --confirm '{"layer":"NAMESPACE"}' '[…]'   # see
 ai-mirror window --generation N focus|close|float|center|fullscreen|workspace|resize 0x55d1… [--mode maximized] [--workspace 3] [--w 800 --h 600] [--enabled|--no-enabled] [--timeout S]
 ai-mirror launch --generation N [--timeout S] -- uwsm-app -- firefox https://example.com
 ai-mirror clipboard read | ai-mirror clipboard write --generation N "text"
+ai-mirror wait --layer NAMESPACE | --owner agent|off|pending [--absent] [--timeout S]
 ai-mirror a11y-tree [--app firefox] [--depth 12] [--max-nodes 400]
 ai-mirror a11y-find --name Save [--role "push button"]
 ai-mirror ocr --window 0x55d1… --language eng --find Notepad

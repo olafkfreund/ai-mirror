@@ -110,7 +110,8 @@ def launch() -> int:
         control.atomic_write_json(config / 'chromium/NativeMessagingHosts' / HOST_MANIFEST,
                                   json.loads(Path(spec).read_text()))
         env = dict(os.environ, XDG_CONFIG_HOME=str(config), CHROME_CONFIG_HOME=str(config))
-        args = [chromium, '--ozone-platform=wayland', '--no-first-run', '--no-default-browser-check',
+        args = [chromium, '--ozone-platform=wayland', '--force-renderer-accessibility',
+                '--no-first-run', '--no-default-browser-check',
                 '--password-store=basic', '--disable-sync', '--disable-extensions-except=' + extension,
                 '--load-extension=' + extension, '--user-data-dir=' + str(profile), '--profile-directory=Default']
         guard.check('browser.launch', 'browser.launch')

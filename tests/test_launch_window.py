@@ -31,6 +31,9 @@ class DesktopLaunch(Base):
         })
         env.start()
         self.addCleanup(env.stop)
+        wins = patch.object(host, 'windows', return_value=[])
+        wins.start()
+        self.addCleanup(wins.stop)
         self.generation = grant()['generation']
 
     def entry(self, base, name=DESKTOP_ID, contents=ENTRY):
@@ -40,14 +43,15 @@ class DesktopLaunch(Base):
         return path
 
     def call(self, **args):
-        return api.run('launch', {'desktop_id': DESKTOP_ID, 'generation': self.generation, **args},
+        return api.run('launch', {'desktop_id': DESKTOP_ID, 'generation': self.generation, 'timeout': 0, **args},
                        by='agent')
 
     def test_mcp_activates_resolved_desktop_entry_without_arguments(self):
         path = self.entry(self.home, contents=ENTRY + 'DBusActivatable=true\n')
         launcher = SimpleNamespace(wait=Mock(return_value=0))
         with patch.object(api, '_spawn', return_value=launcher) as spawn, \
-                patch.object(host, 'windows', return_value=[{'address': '0x1'}]) as windows:
+                patch.object(host, 'windows', side_effect=[[{'address': '0x1'}],
+                                                           [{'address': '0x1'}, {'address': '0x2', 'class': 'app', 'title': 'App'}]]):
             result = mcp.call_tool('launch', {'desktop_id': DESKTOP_ID, 'generation': self.generation})
         self.assertFalse(result['isError'])
         payload = json.loads(result['content'][0]['text'])
@@ -55,8 +59,8 @@ class DesktopLaunch(Base):
         self.assertFalse(payload['verified'])
         self.assertNotIn('window', payload)
         self.assertNotIn('pid', payload)
+        self.assertEqual(payload['candidates'], [{'address': '0x2', 'class': 'app', 'title': 'App'}])
         spawn.assert_called_once_with(['/fixture/bin/gio', 'launch', str(path)], self.generation)
-        windows.assert_not_called()
         self.assertLessEqual(launcher.wait.call_args.kwargs['timeout'], 5)
 
     def test_precedence_and_subdirectory_mapping(self):
