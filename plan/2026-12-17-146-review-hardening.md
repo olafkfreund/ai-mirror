@@ -374,6 +374,7 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
   - the `desktop_id` launch reads windows only when the observation policy allows a readback;
   - `wait` validates `owner` values up front;
   - `tests/test_launch_window.py` was updated for the new launch reply.
+- Manager (integration): `flake.nix` is outside the plan's `files:`. Its `ocr-de` check's fake `hyprctl` now answers `instances -j`, and its OCR command sets a matching `HYPRLAND_INSTANCE_SIGNATURE`/`WAYLAND_DISPLAY`, because OCR runs `check_display()` (step 2) before `grim`. `nix flake check` failed on this fixture until then.
 
 ## Evidence
 
