@@ -493,6 +493,7 @@ each step's red and green runs, writes the step's docs, and commits.
 - Manager: `ai-mirror observation --highlight on|off` in `cli.py`, with a test in `tests/test_highlight.py`. Step 4 added the policy key to `api.run`, but the CLI had no way to set it, so the owner could not turn the highlight off.
 - Manager: `docs/usage.md` for steps 2–5, 7 and 8 (Where a click lands, marks, `via`, compare fields, a11y fields, the highlight switch).
 - Step 6 (Codex): it also touched `control.py`, `host.py` and `ocr.py`, to pass the remaining deadline through the shared capture path (`check_display(timeout)`, `visible_workspaces(timeout)`), and `a11y.py`. Because `wait.poll` now re-raises `sensitive` and the other gate codes, `a11y_act` readbacks go through `_poll_readback`, which keeps a refused readback after a landed action as a delivery warning. All four files are in `files:`. The CLI takes `--element`, `--text` and `--settled` as JSON; the manager wrote the docs.
+- Live checks: the installed Nixarchy shell still runs the old overlay, so O3 used this branch's `ai-mirror-overlay` package for the session. Started from a shell, it needed `QT_QUICK_BACKEND=software` (no EGL). The first O1 attempt aimed at Chromium's address bar and was refused with `wrong_target: covered`, because the `nixi-companion` layer sits over that point. That is a correct refusal; the check then used the page's own field.
 
 ## Evidence
 
@@ -525,6 +526,10 @@ each step's red and green runs, writes the step's docs, and commits.
 - review fixes red: each fix set's tests on the tree before it → image/wait FAILED (failures=8, errors=3); a11y FAILED (failures=3); control FAILED (failures=7, errors=4)
 - review fixes: each set's targeted tests → OK; `python3 -B -m unittest discover -s tests` → OK after each (220f848, 9d08575, and the control fix commit)
 - PR A full checks on b51cfb6: `nix flake check` → exit 0; `nix build .#ai-mirror .#ai-mirror-input .#plugin` → exit 0; `nix run .#compositor-check` (clean env) → exit 0
+- O1: live, 2026-12-17: the Text Editor focused, one MCP `input` batch `[click, type "hi149"]` with `window` = the unfocused Chromium → `ok: true, acked: 4`; the title became `typed:hi149 - Chromium`
+- O3: live, 2026-12-17, this branch's standalone overlay (`QT_QUICK_BACKEND=software`): grim of the window corner every ~33 ms during a mark click; the red outline is on screen at 64-98 ms while the title is still the old one, and the title reads `clicked` by 330 ms (the click landed after the outline)
+- O4: live, 2026-12-17: `screenshot window=<chromium> marks=true` → 18 marks with `frame f1`; `input frame=f1 [click mark=<Press me>]` → `ok: true`, `hit.reason: window`; the title became `clicked - Chromium`
+- O7: src/ai_mirror/measured.md (in-process medians: Chromium 18.1 → 15.1 ms, gnome-text-editor 65.3 → 56.5 ms with an unchanged walk; CLI wall time unchanged)
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage
