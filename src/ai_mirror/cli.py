@@ -68,6 +68,7 @@ def build_parser():
         commands.add_parser(name)
     p = commands.add_parser('observation', help='show or change the local observation policy')
     p.add_argument('mode', nargs='?', choices=[*control.OBSERVATION_MODES, 'resume'])
+    p.add_argument('--highlight', choices=['on', 'off'], help='outline the pointer target before each action')
     p = commands.add_parser('control', help='agent: ask the human for control; arm: enable unattended requests for this session; '
                                             'off: revoke, disarm and release held keys; '
                                             'confirm/deny: answer the waiting request')
@@ -182,6 +183,8 @@ def main(argv=None):
     if op == 'mcp':
         from . import mcp
         return mcp.main()
+    if op == 'observation' and args.get('highlight') is not None:
+        args['highlight'] = args['highlight'] == 'on'
     if op == 'launch' and args['argv'][:1] == ['--']:
         args['argv'] = args['argv'][1:]
     # The index is the one operation whose usual reader is a language model, so

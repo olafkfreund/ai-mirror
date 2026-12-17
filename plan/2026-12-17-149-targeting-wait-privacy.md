@@ -490,6 +490,8 @@ each step's red and green runs, writes the step's docs, and commits.
 - Step 8 (agy): `_read_png` became `_read_ppm`. It keeps the 8 MiB cap, which fits the comparison limit of 1280 px (at most about 4.9 MB as PPM). The digest was replaced by an in-memory image comparison, and `tests/test_observation_policy.py` fakes moved from PNG to PPM.
 - Step 4 (agy): the `highlight` key lives in `control.read_observation_policy`/`set_observation_policy`, where the other observation keys are validated. The sleep honours `cancel`. The overlay re-reads `target.json` every 250 ms while the agent holds control and no target has been read, like `audio.json`. `tests/test_verified_input.py` expects the extra recheck.
 - Step 5 (Codex): the hit-test window of each marked click is checked again on every recheck (`run_batch(mark_targets=…)`, passed to `_recheck_line`). `marks` together with `compare=true` gives `invalid`. When integrating on top of step 4, the manager merged the two `_recheck_line` call sites and passed `mark_address` to both the first check and the post-highlight check.
+- Manager: `ai-mirror observation --highlight on|off` in `cli.py`, with a test in `tests/test_highlight.py`. Step 4 added the policy key to `api.run`, but the CLI had no way to set it, so the owner could not turn the highlight off.
+- Manager: `docs/usage.md` for steps 2–5, 7 and 8 (Where a click lands, marks, `via`, compare fields, a11y fields, the highlight switch).
 
 ## Evidence
 
@@ -515,6 +517,7 @@ each step's red and green runs, writes the step's docs, and commits.
 - 5 red: `PYTHONPATH=tests python3 -B -m unittest test_marks test_image test_window_capture test_observation_policy` on 83848d7 with the new tests → FAILED (failures=4, errors=3)
 - 5: same command plus `test_highlight test_hit_test` → OK; `python3 -B -m unittest discover -s tests` → OK
 - O4: tests/test_marks.py
+- 4: `PYTHONPATH=tests python3 -B -m unittest test_highlight` (with the CLI flag test) → OK
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage

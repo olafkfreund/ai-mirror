@@ -127,5 +127,18 @@ class TargetHighlight(Base):
         self.assertIn('Date.now() / 1000', qml)
 
 
+
+
+class HighlightCli(Base):
+    def test_observation_highlight_flag_sets_the_policy(self):
+        from ai_mirror import cli
+        with patch('builtins.print'):
+            cli.main(['observation', '--highlight', 'off'])
+        self.assertIs(control.read_observation_policy().get('highlight'), False)
+        with patch('builtins.print'):
+            cli.main(['observation', '--highlight', 'on'])
+        self.assertIs(control.read_observation_policy().get('highlight'), True)
+
+
 if __name__ == '__main__':
     unittest.main()
