@@ -1128,27 +1128,23 @@ def _require_layer(layer: dict, layers: list[dict]) -> str | None:
     return focused
 
 
-def _require_target(window: str) -> dict | None:
-    """Refuse unless `window` -- a window's address or a layer surface's -- has the keyboard.
+def _require_target(window: str, *, pointer_layers=None) -> dict | None:
+    """Verify a layer target, or require window focus for keyboard input.
 
-    A mapped layer surface goes through _require_layer. Everything else goes
-    through #24's _require_focus exactly as before, which is already positive:
-    an address that is not a mapped window cannot be the focused one.
-
-    A layer query that fails falls through to _require_focus too, and that is
-    not failing open: if the target really was a surface, focus is "no
-    window", which is not its address, and the keystroke is refused. Returns
-    the layer, when it is one, so the result can name it.
+    Pointer callers supply the layer snapshot used for their window hit-test.
     """
-    try:
-        layers = host.layers()
-    except (RuntimeError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
-        layers = []
+    layers = pointer_layers
+    if layers is None:
+        try:
+            layers = host.layers()
+        except (RuntimeError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
+            layers = []
     for layer in layers:
         if layer['address'] == window:
             focused = _require_layer(layer, layers)
             return dict(layer, focused_window=focused)
-    _require_focus(window)
+    if pointer_layers is None:
+        _require_focus(window)
     return None
 
 
@@ -1223,6 +1219,46 @@ def _frame_target(frame, x, y):
             raise MirrorError('wrong_target', 'a layer covers the window frame; capture the output again')
 
 
+def _recheck_line(line, window, layout, target, buttons, generation, cancel, release, prior_surface):
+    if cancel:
+        cancel.check()
+    pointer = line.startswith(('M ', 'B ', 'S '))
+    surface = hit = None
+    closed = False
+    layers = host.layers() if pointer and window and prior_surface is None else None
+    if window is not None:
+        try:
+            surface = _require_target(window, pointer_layers=layers)
+        except MirrorError as exc:
+            if release and exc.code == 'wrong_target':
+                try:
+                    closed = _target_gone(window)
+                except Exception:
+                    pass  # A failed lookup never permits a release.
+            if not closed:
+                raise
+    if layout is not None and _live_pointer_layout() != layout:
+        raise MirrorError('stale_frame', 'desktop layout changed during the batch')
+    if pointer and (surface is None or target):
+        moving = line.startswith('M ')
+        x, y = map(int, line[2:].split()) if moving else host.cursor_position()
+        if (moving and not buttons) or (not moving and (line.startswith('S ') or line.endswith(' 1'))):
+            _frame_target(target, x, y)
+        if surface is None and not closed:
+            rows = host.windows()
+            address, reason = host.window_at(x, y, rows, layers if layers is not None else host.layers())
+            if any(w['address'] == address and privacy.of(w) for w in rows):
+                raise MirrorError('sensitive', 'pointer hit a private window')
+            hit = {'address': address, 'reason': reason}
+            if window is not None and address != window:
+                reason = 'other_window' if address is not None else reason
+                raise MirrorError('wrong_target', f'pointer does not hit {window}: {reason}', {'reason': reason})
+    if cancel:
+        cancel.check()
+    require_agent(generation, refresh=True)
+    return surface, hit, closed
+
+
 def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
               window: str | None = None, owners: list[int] | None = None,
               frame: dict | None = None, *, cancel=None) -> dict:
@@ -1236,6 +1272,8 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
     delivered = 0
     pressed, action, closed = set(), None, False
     buttons = set()
+    clicked = False
+    last_hit = None
     try:
         require_agent(generation)
         if cancel:
@@ -1282,37 +1320,37 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
                         time.sleep(slice_s)
                 delivered += 1
                 continue
-            if window is not None:
-                owner = owners[delivered] if owners and delivered < len(owners) else None
-                if owner != action:
-                    pressed, action = set(), owner
-                try:
-                    surface = _require_target(window)
-                except MirrorError as exc:
-                    head, _, edge = line.rpartition(' ')
-                    rescued = False
-                    if (exc.code == 'wrong_target' and owners is not None and edge == '0'
-                            and line[:2] in ('K ', 'B ') and head in pressed):
-                        try:
-                            rescued = _target_gone(window)
-                        except Exception:
-                            pass  # a failed lookup never permits delivery
-                    if not rescued:
-                        raise
-                    closed = True
-            if line.startswith(('M ', 'B ', 'S ')):
-                if _live_pointer_layout() != layout:
-                    raise MirrorError('stale_frame', 'desktop layout changed during the batch')
-                if line.startswith('M '):
-                    x, y = map(int, line[2:].split())
-                    if not buttons:
-                        _frame_target(target, x, y)
-                    line = f'M {x - ox} {y - oy}'
-                elif target and (line.startswith('S ') or line.endswith(' 1')):
-                    _frame_target(target, *host.cursor_position())
-            if cancel:
-                cancel.check()
-            require_agent(generation, refresh=True)
+            owner = owners[delivered] if owners and delivered < len(owners) else None
+            if owner != action:
+                pressed, action = set(), owner
+            head, _, edge = line.rpartition(' ')
+            release = owners is not None and edge == '0' and head in pressed
+            if clicked and window and line.startswith(('K ', 'P ', 'T ')):
+                deadline = time.monotonic() + 0.5
+                while (remaining := deadline - time.monotonic()) > 0:
+                    try:
+                        focused = host.focused_address(timeout=remaining)
+                    except subprocess.TimeoutExpired:
+                        focused = None
+                    if focused == window and time.monotonic() <= deadline:
+                        break
+                    if cancel:
+                        cancel.check()
+                    require_agent(generation)
+                    time.sleep(min(0.025, max(0, deadline - time.monotonic())))
+                else:
+                    raise MirrorError('wrong_target', 'clicked window did not gain focus')
+                clicked = False
+            surface, hit, gone = _recheck_line(line, window, layout, target, buttons,
+                                               generation, cancel, release, surface)
+            closed |= gone
+            if hit:
+                last_hit = hit
+            if line.startswith('M '):
+                x, y = map(int, line[2:].split())
+                line = f'M {x - ox} {y - oy}'
+            if line.startswith('B ') and edge == '1' and surface is None:
+                clicked = True
             try:
                 ack = helper.cmd(line)
             except RuntimeError as exc:
@@ -1334,6 +1372,8 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
             raise _partial(exc, delivered, lines, owners) from None
         raise
     result = {'ok': True, 'acked': len(lines), 'generation': generation}
+    if window is None and last_hit:
+        result['hit'] = last_hit
     if window is not None:
         result['window'] = window
         if closed:
@@ -1352,7 +1392,7 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
                 where += (f'; window {surface["focused_window"]} still holds focus, so if that '
                           'surface does not take the keyboard these keys landed in that window')
         else:
-            where = f'{window}, which still had focus'
+            where = window if last_hit else f'{window}, which still had focus'
         result['note'] = (f'delivered to {where}. Application acceptance and task '
                           'completion are NOT verified -- observe before reporting the outcome.')
     return result

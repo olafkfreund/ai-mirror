@@ -89,6 +89,13 @@ class Base(unittest.TestCase):
         self.addCleanup(a11y._restore.clear)
         self.addCleanup(setattr, a11y, '_enabled', False)
 
+    def stub_pointer_scene(self):
+        for name, value in [('windows', []), ('layers', []), ('cursor_position', (1, 1)),
+                            ('monitors', [dict(LAYOUT[0], id=0)]), ('visible_workspaces', {'1'})]:
+            stub = patch.object(host, name, return_value=value)
+            stub.start()
+            self.addCleanup(stub.stop)
+
     def fake_busctl(self, verb, prop, *value):
         if verb == 'get-property':
             return bus_result(stdout=f"b {'true' if self.bus.get(prop) else 'false'}")
@@ -117,6 +124,7 @@ class ControlTests(Base):
             control.set_owner('human', 'human')
 
     def test_ownership_rechecked_between_every_line(self):
+        self.stub_pointer_scene()
         gen = grant()['generation']
         helper = FakeHelper(on_cmd=lambda line: line == 'M 1 1' and control.set_owner('off', 'human'))
         with self.assertRaises(control.MirrorError) as err:
@@ -125,6 +133,7 @@ class ControlTests(Base):
         self.assertEqual(helper.sent, ['M 1 1', 'C'])
 
     def test_bug1_helper_error_mid_batch_releases_held_input(self):
+        self.stub_pointer_scene()
         gen = grant()['generation']
         for failure in ('ERR bad move', RuntimeError('helper exited mid-batch')):
             helper = FakeHelper(acks=['OK', failure])
@@ -133,6 +142,7 @@ class ControlTests(Base):
             self.assertEqual(helper.sent, ['B 272 1', 'M 5 5', 'C'])
 
     def test_moves_are_offset_by_layout_origin(self):
+        self.stub_pointer_scene()
         gen = grant()['generation']
         helper = FakeHelper(origin=(-1920, 0))
         outputs = [{**LAYOUT[0], 'x': -1920}]
@@ -245,6 +255,7 @@ class ConfirmGate(Base):
         self.assertEqual(control.read_state()['owner'], 'off')
 
     def test_using_the_grant_keeps_it_alive(self):
+        self.stub_pointer_scene()
         granted = control.confirm_request(self.ask())
         later = granted['idle_deadline'] - 10
         with patch.object(control, 'monotonic', return_value=later):

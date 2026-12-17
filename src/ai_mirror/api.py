@@ -772,16 +772,21 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
                                              'it with key ["CTRL","V"]; use key for Enter, Tab and shortcuts.')
             lines, owners = encode(actions, with_owners=True)
             pointer_frame = {'frame': args['_frame']} if '_frame' in args else {}
-            if confirm is None or not _readback_allowed(can_observe):
-                return control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
-            _, timeout, before, finish = confirm
-            try:
-                # Capped apart from timeout: a slow read must not hold the keystroke back.
-                b0 = before(1.0)
-            except Exception as exc:  # noqa: BLE001 - still send; finish reports it
-                b0 = exc
+            if confirm and _readback_allowed(can_observe):
+                _, timeout, before, finish = confirm
+                try:
+                    # Capped apart from timeout: a slow read must not hold the keystroke back.
+                    b0 = before(1.0)
+                except Exception as exc:  # noqa: BLE001 - still send; finish reports it
+                    b0 = exc
+            else:
+                confirm = None
             out = control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
-            return {**out, 'confirm': finish(b0)} if _readback_allowed(can_observe) else out
+            if not _readback_allowed(can_observe):
+                out.pop('hit', None)
+            elif confirm:
+                out['confirm'] = finish(b0)
+            return out
         if op == 'window':
             return _window(args, cancel=cancel, can_observe=can_observe)
         if op == 'launch':

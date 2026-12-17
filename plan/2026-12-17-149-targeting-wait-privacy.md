@@ -484,10 +484,15 @@ each step's red and green runs, writes the step's docs, and commits.
 
 - Step 1 (Codex): an image is `bytes` with an 8-byte big-endian width and height header followed by RGB, and each operation returns a new copy. The manager added the `sys.path` line that the other test modules use to `tests/test_image.py`; without it the plan's `PYTHONPATH=tests` command failed to import `ai_mirror`.
 
+- Step 2 (Codex): `_require_target` takes the pointer's layer snapshot and skips the focus check for pointer lines. The release rescue for held keys keeps its rule (a release of a pressed key or button whose target closed). `tests/test_invariants.py` and `tests/test_verified_input.py` gained fake window and layer rows for the new pointer reads.
+
 ## Evidence
 
 - 1 red: `PYTHONPATH=tests python3 -B -m unittest test_image` on c38ad41 → FAILED (errors=1: no module image)
 - 1: `PYTHONPATH=tests python3 -B -m unittest test_image` → OK; `python3 -B -m unittest discover -s tests` → OK
+- 2 red: `PYTHONPATH=tests python3 -B -m unittest test_hit_test test_window_verified test_input_confirm test_verified_input test_layer_typing` on 8dc3820 with the new tests → FAILED (failures=3, errors=18)
+- 2: same command → OK; `python3 -B -m unittest discover -s tests` → OK
+- O1: tests/test_hit_test.py
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage
