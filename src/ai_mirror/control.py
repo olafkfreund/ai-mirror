@@ -834,6 +834,27 @@ def helper_binary() -> str:
     raise MirrorError('unavailable', 'ai-mirror-input helper not found (install the flake package or build src/ai_mirror_input)')
 
 
+# Keys an earlier batch left down, by generation (#144): the next batch is judged with them, so
+# key_down CTRL in one call and ENTER in the next is still Ctrl+Enter. In memory only: the helper
+# that holds them lives and dies with this process.
+_HELD: tuple[int | None, frozenset[str]] = (None, frozenset())
+
+
+def held_keys(generation: int) -> set[str]:
+    return set(_HELD[1]) if _HELD[0] == generation else set()
+
+
+def commit_held(generation: int, keys) -> None:
+    """Remember what a batch left down. Only for a batch that was delivered in full."""
+    global _HELD
+    _HELD = (generation, frozenset(keys))
+
+
+def clear_held() -> None:
+    global _HELD
+    _HELD = (None, frozenset())
+
+
 class Helper:
     """One ai-mirror-input process. Closing its stdin makes it release everything and exit."""
 
@@ -900,6 +921,7 @@ class Helper:
         return ack.decode('utf-8', 'replace')
 
     def cancel(self) -> None:
+        clear_held()  # the helper releases every key here: a question, a failed batch, a cancelled one
         if self.running:
             try:
                 self.cmd('C')
@@ -908,6 +930,7 @@ class Helper:
 
     def abort(self) -> None:
         """Signal-safe: close stdin; the helper releases held input on EOF and exits."""
+        clear_held()
         # The unbuffered pipe can be closed by a signal during a write.
         proc = self.proc
         if proc is not None and proc.stdin and not proc.stdin.closed:

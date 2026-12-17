@@ -71,8 +71,11 @@ def ui(action, request_id, via=None, key=None, mods=None):
     return {'ok': True}
 
 
-def action(what, generation, cancel=None):
-    """Ask the owner; return on yes, raise `declined` on no or no answer. The grant is kept."""
+def action(what, generation, cancel=None, *, unattended=False):
+    """Ask the owner; return on yes, raise `declined` on no or no answer. The grant is kept.
+
+    An unattended server has nobody to ask: it refuses at once and shows no dialog.
+    """
     if type(generation) is not int:
         raise ValueError('generation is required')
     if not isinstance(what, dict) or any(type(what.get(k)) is not str for k in ('rule', 'role', 'name', 'reason')):
@@ -81,6 +84,12 @@ def action(what, generation, cancel=None):
     # Held virtual input must not carry into the human prompt.
     control.require_agent(generation)
     control.HELPER.cancel()
+    if unattended:
+        refused = {'id': secrets.token_hex(12), 'generation': generation, 'by': 'agent',
+                   'rule': what['rule'], 'role': what['role']}
+        _audit('ask-denied', refused, control._answer_fields(refused, 'unattended'))
+        raise MirrorError('declined', 'this needs a yes from the person at the keyboard, and an unattended '
+                                      'session has nobody to ask; it was not done and the grant is kept')
     request_id = secrets.token_hex(12)
     # The lock covers the read-check-write only, never the wait.
     with control.locked('control'):

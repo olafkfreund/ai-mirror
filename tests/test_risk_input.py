@@ -81,3 +81,208 @@ class RiskInput(unittest.TestCase):
         self.assertEqual(len(reasons), 3)
         self.assertNotIn('private', ' '.join(reasons))
         self.assertEqual(held, {'A'})
+
+
+# -- The gate in front of an input batch (step 7): api level ---------------------------------------
+
+import tempfile                                             # noqa: E402
+from unittest.mock import patch                             # noqa: E402
+
+from ai_mirror import a11y, api, ask, control, host, index  # noqa: E402
+from ai_mirror.control import MirrorError                   # noqa: E402
+from test_invariants import Base, FakeHelper, grant         # noqa: E402
+from test_risk_ask import Acc, OTHER, WINDOW, desk          # noqa: E402
+
+CTRL_DOWN, ENTER, CTRL_W, A_DOWN, A_UP = 'K 29 1', 'P 28', 'P 29 17', 'K 30 1', 'K 30 0'
+
+
+class InputGate(Base):
+    """`input`: a risky batch waits for the owner before one line is sent, and a no sends nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.generation = grant()['generation']
+        self.helper, self.batches, self.asked, self.error = FakeHelper(), [], [], None
+        self.focus, self.binds = WINDOW, []
+        real = control.run_batch
+
+        def run_batch(lines, generation, **settings):
+            self.batches.append(list(lines))
+            return real(lines, generation, self.helper, **settings)
+
+        for target, name, replacement in (
+                (control, 'run_batch', run_batch),
+                (host, 'focused_address', lambda: self.focus),
+                (host, 'layers', lambda: []),
+                (host, 'windows', lambda *a, **k: [{'address': WINDOW, 'pid': 100, 'class': 'mail', 'title': 'Mail'}])):
+            self.enterContext(patch.object(target, name, replacement))
+        # create=True: on the parent of this step neither exists, and the cases must fail on behaviour.
+        self.enterContext(patch.object(api, '_close_binds', lambda: self.binds, create=True))
+        self.enterContext(patch.object(api, 'FOCUS_WAIT', 0.1, create=True))
+        self.search = Acc('entry', 'Search', states=('focused',))
+        self.body = Acc('entry', 'Body', states=('multi-line',))
+        self.to, self.to_twin = Acc('entry', 'To'), Acc('entry', 'To')
+        self.secret = Acc('password text', 'Account')
+        self.fields = (self.search, self.body, self.to, self.to_twin, self.secret)
+        desk(self, *self.fields)
+
+    def focus_on(self, field):
+        for other in self.fields:
+            other.states.discard('focused')
+        if field is not None:
+            field.states.add('focused')
+
+    def sent(self):
+        return [line for line in self.helper.sent if line != 'C']
+
+    def send(self, actions, reply=None, window=WINDOW, **settings):
+        """Send one batch. reply None: it must not ask. Otherwise 'confirm', 'deny' or a function."""
+        def answer(_):
+            request = ask._load()
+            self.asked.append({'sent': self.sent(), 'batches': len(self.batches), 'role': request['role'],
+                               'rule': request['rule'], 'reason': request['reason']})
+            if reply is None:
+                ask.ui('deny', request['id'], via='dialog-click')
+            elif callable(reply):
+                reply()
+                ask.ui('confirm', request['id'], via='dialog-click')
+            else:
+                ask.ui(reply, request['id'], via='dialog-click')
+
+        args = {'actions': actions, 'generation': self.generation, **({'window': window} if window else {})}
+        self.error = None
+        with patch.object(ask, '_wait', answer):
+            try:
+                result = api.run('input', args, by='agent', **settings)
+            except MirrorError as exc:
+                self.error, result = exc, None
+        if reply is None:
+            self.assertEqual(self.asked, [], 'this batch must not ask')
+        return result
+
+    def code(self):
+        return getattr(self.error, 'code', None)
+
+    def test_a_line_break_never_reaches_run_batch_before_the_answer_and_never_on_a_no(self):
+        self.send([{'type': 'type', 'text': 'a\nb'}], 'deny')
+        self.assertEqual(self.batches, [], '`run_batch` was not called')
+        self.assertEqual((self.code(), self.sent()), ('declined', []))
+        self.send([{'type': 'type', 'text': 'a\nb'}], 'confirm')
+        self.assertEqual([a['batches'] for a in self.asked], [0, 0])
+        self.assertEqual(self.sent(), ['T a', ENTER, 'T b'])
+        self.assertEqual(control.read_state()['generation'], self.generation)
+
+    def test_a_query_and_enter_in_a_single_line_field_runs_at_once(self):
+        self.send([{'type': 'type', 'text': 'query'}, key('ENTER')])
+        self.assertEqual(self.sent(), ['T query', ENTER])
+        self.assertFalse(ask._path().exists())
+
+    def test_enter_asks_in_a_multi_line_field_and_with_unknown_focus(self):
+        self.focus_on(self.body)
+        self.send([key('ENTER')], 'deny')
+        self.focus_on(None)
+        self.send([key('ENTER')], 'deny')
+        self.assertEqual([(a['role'], a['sent']) for a in self.asked], [('entry', []), ('unknown', [])])
+        self.assertEqual(self.sent(), [])
+
+    def test_typing_into_a_password_field_asks(self):
+        self.focus_on(self.secret)
+        self.send([{'type': 'type', 'text': 'hunter2'}], 'deny')
+        self.assertEqual((len(self.asked), self.code(), self.sent()), (1, 'declined', []))
+        self.assertNotIn('hunter2', ask.__name__ + (control.root() / 'audit.jsonl').read_text())
+
+    def test_a_tab_inside_one_type_action_asks_before_any_line(self):
+        self.send([{'type': 'type', 'text': 'name\tsecret'}], 'confirm')
+        self.assertEqual([a['sent'] for a in self.asked], [[]])
+        self.assertEqual(self.sent(), ['T name', 'P 15', 'T secret'])
+
+    def test_after_a_yes_the_target_must_hold_focus_again_within_the_wait(self):
+        def lose_focus():
+            self.focus = OTHER
+
+        self.send([{'type': 'type', 'text': 'a\nb'}], lose_focus)
+        self.assertEqual((self.code(), self.sent()), ('wrong_target', []))
+
+    def test_after_a_yes_a_changed_focused_element_is_stale(self):
+        self.send([{'type': 'type', 'text': 'a\nb'}], lambda: self.focus_on(self.body))
+        self.assertEqual((self.code(), self.sent()), ('stale_node', []))
+
+    def test_two_fields_that_look_the_same_are_still_two_fields(self):
+        self.focus_on(self.to)
+        self.send([{'type': 'type', 'text': 'a\nb'}], lambda: self.focus_on(self.to_twin))
+        self.assertEqual((self.code(), self.sent()), ('stale_node', []))
+
+    def test_ctrl_held_from_one_batch_makes_the_next_enter_a_send(self):
+        self.send([key('CTRL', kind='key_down')])
+        self.assertEqual(control.held_keys(self.generation), {'LEFTCTRL'})
+        self.send([key('ENTER')], 'confirm')
+        self.assertIn('send', self.asked[0]['reason'])
+        self.assertEqual(self.asked[0]['sent'], [CTRL_DOWN])
+        # The question released Ctrl; after the yes it goes down again first, so the combo is the approved one.
+        self.assertEqual(self.sent(), [CTRL_DOWN, CTRL_DOWN, ENTER])
+        self.assertEqual(control.held_keys(self.generation), {'LEFTCTRL'})
+
+    def test_a_no_to_that_enter_sends_nothing_and_forgets_ctrl(self):
+        self.send([key('CTRL', kind='key_down')])
+        self.send([key('ENTER')], 'deny')
+        self.assertEqual((self.code(), self.sent()), ('declined', [CTRL_DOWN]))
+        self.assertEqual(control.held_keys(self.generation), set())
+        self.asked.clear()
+        self.send([key('ENTER')])                           # Ctrl is up: a plain Enter in the search field
+        self.assertEqual(self.sent(), [CTRL_DOWN, ENTER])
+
+    def test_a_carried_ordinary_key_is_never_pressed_again(self):
+        self.send([key('A', kind='key_down')])
+        self.send([key('CTRL', 'W'), key('A', kind='key_up')], 'confirm')
+        self.assertEqual(self.sent(), [A_DOWN, CTRL_W, A_UP])
+        self.assertEqual(control.held_keys(self.generation), set())
+
+    def test_a_batch_that_fails_or_is_cancelled_leaves_no_held_key(self):
+        cancelled = MirrorError('cancelled', 'request cancelled')
+        for failure in ('ERR bad', cancelled):
+            with self.subTest(failure=failure):
+                self.helper.sent.clear()
+                self.helper.acks = ['OK', failure]
+                self.send([key('CTRL', kind='key_down'), key('SHIFT', kind='key_down')])
+                self.assertIsNotNone(self.error)
+                self.assertEqual(control.held_keys(self.generation), set())
+                self.send([key('ENTER')])                   # judged without Ctrl: it does not ask
+                self.assertEqual(self.sent()[-1], ENTER)
+
+    def test_a_pointer_only_batch_reads_no_focus_and_does_not_ask(self):
+        with patch.object(a11y, 'focused', side_effect=AssertionError('focus was read'), create=True):
+            self.send([{'type': 'move', 'x': 5, 'y': 5}, {'type': 'scroll', 'dy': 1}], window=None)
+        self.assertIsNone(self.error)
+        self.assertEqual(len(self.batches), 1)
+
+    def test_a_close_bind_from_the_index_asks(self):
+        self.binds = ['SUPER + W']
+        self.send([key('SUPER', 'W')], 'deny')
+        self.assertEqual((len(self.asked), self.code(), self.sent()), (1, 'declined', []))
+
+    def test_an_unattended_server_refuses_a_risky_batch_without_a_dialog(self):
+        self.send([{'type': 'type', 'text': 'a\nb'}], unattended=(Path('/policy'), 'signature'))
+        self.assertEqual((self.code(), self.sent(), self.batches), ('declined', [], []))
+        self.assertFalse(ask._path().exists())
+
+    def test_the_gate_sits_after_the_grant_check(self):
+        control.set_owner('off', 'human')
+        self.send([{'type': 'type', 'text': 'a\nb'}])
+        self.assertEqual((self.code(), self.sent()), ('not_owner', []))
+
+
+class CloseBinds(Base):
+    LUA = '''
+o.bind("SUPER + W", "Close window", function() close_it() end)
+o.bind("SUPER + SHIFT + E", "Leave", "hyprctl dispatch exit")
+o.bind("SUPER + ALT + N", "nixarchy packages", "omarchy-shell shell toggle nixarchy.pkg '{}'")
+o.bind("SUPER + " .. key, "Close group " .. group, function() end)
+'''
+
+    def test_binds_that_close_a_window_or_end_the_session_are_found_by_label_or_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'bindings.lua').write_text(self.LUA)
+            with patch.object(index, 'HYPR_DIR', Path(tmp)):
+                self.assertEqual(sorted(api._close_binds()), ['SUPER + SHIFT + E', 'SUPER + W'])
+            with patch.object(index, 'HYPR_DIR', Path(tmp) / 'missing'):
+                self.assertEqual(api._close_binds(), [])

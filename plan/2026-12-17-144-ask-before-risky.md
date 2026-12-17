@@ -400,6 +400,12 @@ safe: an ask it cannot show lapses and denies.
 - Step 6: `render_audit` in `cli.py`, outside `:169-180`, keeps a space after an event name longer than its column (`ask-confirmed`); short names render as before.
 - Step 6: the dialog's Deny and Allow labels set `textFormat: Text.PlainText`.
 - Step 6: `ask.action` works for a CLI grant too, unlike `audio.consent`.
+- Step 7: the unattended refusal sits in `ask.action(..., unattended=True)`, so both gates share one audited path (`ask.py` is not in the step's list).
+- Step 7: `mcp.py` passes `unattended` in its settings block (about line 435), where `api.run` gets it.
+- Step 7: `rule` is `name`, `dialog` or `password` from `a11y_act`, and `input` from `input`; the role is `unknown` and the name empty when the focus cannot be read.
+- Step 7: dialog labels are read at any depth, at most 200 nodes, still cut at 500 characters.
+- Step 7: close binds are picked by label or command word (close, kill, exit, quit, logout, shutdown, reboot, poweroff), erring toward asking.
+- Step 7: re-pressed modifier lines carry the first action's owner index, so partial-delivery counts stay in range.
 
 ## Evidence
 
@@ -420,6 +426,8 @@ safe: an ask it cannot show lapses and denies.
 - 5 red: `python3 -B -m unittest discover -s tests -p test_risk_input.py` against 6e5cc56's risk.py → FAILED (errors=46), AttributeError: module 'ai_mirror.risk' has no attribute 'input_reasons'
 - 6: `python3 -B -m unittest discover -s tests -p test_risk_ask.py` → OK (17 tests); test_audit.py, test_audio_consent.py and test_confirm_wiring.py → OK; full suite → OK (696 tests)
 - 6 red: the four step-6 test files against 37747b9 → test_risk_ask FAILED (errors=1, No module named 'ai_mirror.ask'); test_audio_consent FAILED (failures=2, 'not_owner' != 'busy'); test_audit FAILED (errors=5); test_confirm_wiring FAILED (failures=3)
+- 7: `python3 -B -m unittest discover -s tests -p test_risk_ask.py` → OK; `-p test_risk_input.py` → OK; full suite → OK (724 tests)
+- 7 red: the same two test files against 76b9d11 → test_risk_ask FAILED (failures=10): Lists differ: [] != [[]] (a risky name did not wait); test_risk_input FAILED (failures=10, errors=5): a line break reached run_batch before the answer
 
 ## Review triage
 

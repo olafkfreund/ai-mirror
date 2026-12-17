@@ -432,7 +432,9 @@ def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
         settings = {'can_observe': observation.allowed} if name in ACTION_READBACK | {'status', 'browser_read'} else {}
         if cancel:
             settings['cancel'] = cancel
-        if unattended is not None and name == 'control' and run_args['mode'] == 'agent':
+        # `control agent` arms through the policy; a risky write has nobody to ask and is refused (#144).
+        if unattended is not None and (name in ('input', 'a11y_act')
+                                       or name == 'control' and run_args['mode'] == 'agent'):
             settings['unattended'] = unattended
         result = api.run(name, run_args, by='agent', **settings)
         if reading:

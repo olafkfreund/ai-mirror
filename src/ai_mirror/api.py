@@ -471,6 +471,75 @@ def _generation(args) -> int:
     return generation
 
 
+FOCUS_WAIT = 1.0     # after a yes: how long the target window gets to hold the keyboard again
+CLOSES = re.compile(r'\b(close|kill|killactive|closewindow|forcekillactive|exit|quit|log ?out|logout|'
+                    r'shut ?down|shutdown|reboot|power ?off|poweroff)\b', re.I)
+_CLOSE_BINDS: tuple[tuple, list[str]] | None = None
+
+
+def _close_binds() -> list[str]:
+    """The key combos of every Hyprland bind that closes a window or ends the session (#144).
+
+    From the bind index, by its label or its command: a bind whose command is a
+    Lua function has only its label to go by. Read again only when a config file
+    changed, because the index also asks Hyprland for its bind count.
+    """
+    global _CLOSE_BINDS
+    from . import index
+    try:
+        stamp = tuple(sorted((p.name, p.stat().st_mtime_ns) for p in index.HYPR_DIR.glob('*.lua')))
+        if _CLOSE_BINDS is None or _CLOSE_BINDS[0] != (str(index.HYPR_DIR), stamp):
+            binds = [b['keys'] for b in index.keys()['binds']
+                     if not b.get('computed') and CLOSES.search(f"{b.get('label') or ''} {b.get('command') or ''}")]
+            _CLOSE_BINDS = ((str(index.HYPR_DIR), stamp), binds)
+        return list(_CLOSE_BINDS[1])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []   # no readable config: the built-in close combos still ask
+
+
+def _input_gate(actions, lines, owners, window, generation, cancel, unattended):
+    """Ask before a risky batch (#144). Returns the lines to send, their owners and the keys left down.
+
+    Runs after the grant check and before one line is sent. A no raises
+    `declined`, so nothing of the batch is sent.
+    """
+    from . import a11y, ask, risk
+    from .input import key_code
+    held = control.held_keys(generation)
+    typing = bool(window) and needs_window(actions)
+    focus = a11y.focused(window) if typing else None
+    close = _close_binds()
+    reasons, down = risk.input_reasons(actions, focus, held, close)
+    if not reasons:
+        return lines, owners, down
+    ask.action({'rule': 'input', 'role': focus['role'] if focus else 'unknown',
+                'name': focus['names'][0] if focus else '', 'reason': ' '.join(reasons)},
+               generation, cancel, unattended=unattended is not None)
+    # The question took the keyboard and released every held key. The yes is for this batch, in this
+    # field: the target must hold the keyboard again, and the focused element must be the same one.
+    if typing:
+        deadline = control.monotonic() + FOCUS_WAIT
+        while True:
+            try:
+                control._require_target(window)
+                break
+            except MirrorError:
+                if control.monotonic() >= deadline:
+                    raise
+            if cancel:
+                cancel.check()
+            time.sleep(0.05)
+        again = a11y.focused(window)
+        if (again and again['identity']) != (focus and focus['identity']):
+            raise MirrorError('stale_node', 'the focused element changed while the question was open; '
+                                            'observe again before sending input')
+    # Only carried modifiers go down again, first, so the combo that runs is the one approved. A carried
+    # ordinary key stays released: pressing it again would be an action nobody approved.
+    mods = sorted(k for k in held if k in risk._MODS)
+    again_down = [f'K {key_code(k)} 1' for k in mods]
+    return again_down + lines, owners[:1] * len(again_down) + owners, risk.input_reasons(actions, None, mods, close)[1]
+
+
 def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, can_observe=None,
         unattended: tuple[Path, str] | None = None) -> dict:
     args = args or {}
@@ -662,9 +731,12 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
                                              'typed. Put the text on the clipboard (clipboard write) and paste '
                                              'it with key ["CTRL","V"]; use key for Enter, Tab and shortcuts.')
             lines, owners = encode(actions, with_owners=True)
+            lines, owners, held = _input_gate(actions, lines, owners, window, generation, cancel, unattended)
             pointer_frame = {'frame': args['_frame']} if '_frame' in args else {}
             if confirm is None or not _readback_allowed(can_observe):
-                return control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
+                out = control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
+                control.commit_held(generation, held)
+                return out
             _, timeout, before, finish = confirm
             try:
                 # Capped apart from timeout: a slow read must not hold the keystroke back.
@@ -672,15 +744,18 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
             except Exception as exc:  # noqa: BLE001 - still send; finish reports it
                 b0 = exc
             out = control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
+            control.commit_held(generation, held)
             return {**out, 'confirm': finish(b0)} if _readback_allowed(can_observe) else out
         if op == 'window':
             return _window(args, cancel=cancel, can_observe=can_observe)
         if op == 'launch':
             return _launch(args, by, generation, cancel=cancel)
         if op == 'a11y_act':
-            from . import a11y
+            from . import a11y, ask
             return a11y.act(args.get('node'), args.get('action'), args.get('text'), args.get('expect'),
                          args.get('timeout'), args.get('value'),
                          recheck=lambda: control.require_agent(generation, refresh=True),
-                         can_observe=can_observe)
+                         can_observe=can_observe,
+                         confirm=lambda what: ask.action(what, generation, cancel,
+                                                         unattended=unattended is not None))
     raise ValueError(f'Unknown operation: {op}')
