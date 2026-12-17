@@ -18,6 +18,7 @@ STATES = ('enabled', 'focused', 'focusable', 'editable', 'checked', 'selected',
 # Item -> list -> (maybe) its wrapper. Measured (#70): every list, tab bar and menu was the direct parent; 2 leaves room for a row of cells.
 SELECTION_DEPTH = 2
 QUIET_ROLES = ('filler', 'panel', 'section', 'redundant object', 'unknown')
+PASSWORD_ROLE = 'password text'
 VISIT_CAP = 20000
 A11Y_STATUS = ('org.a11y.Bus', '/org/a11y/bus', 'org.a11y.Status')
 A11Y_PROPS = ('IsEnabled', 'ScreenReaderEnabled')
@@ -143,6 +144,10 @@ def _finite(x):
     return type(x) in (int, float) and math.isfinite(x)
 
 
+def _is_password(role: str | None) -> bool:
+    return (role or '').lower() == PASSWORD_ROLE
+
+
 def _node(acc, node_id: str, Atspi, value: bool = True) -> dict:
     row = {'id': node_id, 'role': _call(acc.get_role_name, ''), 'name': (_call(acc.get_name, '') or '')[:120]}
     state_set = _call(acc.get_state_set)
@@ -157,6 +162,9 @@ def _node(acc, node_id: str, Atspi, value: bool = True) -> dict:
     action = _call(acc.get_action_iface)
     if action is not None:
         row['actions'] = [_call(lambda i=i: action.get_action_name(i), '') for i in range(_call(action.get_n_actions, 0))]
+    if _is_password(row['role']):
+        row['withheld'] = 'password'
+        return row
     text = _call(acc.get_text_iface)
     if text is not None:
         count = _call(text.get_character_count, 0)
@@ -175,8 +183,10 @@ def _showing(acc, Atspi) -> bool:
     return state_set is None or _call(lambda: state_set.contains(Atspi.StateType.SHOWING), True)
 
 
-def _walk(app: str | None, depth: int, enable: bool = True):
-    """Yield (id, accessible, level) depth-first over showing nodes."""
+def _walk(app: str | None, depth: int, enable: bool = True, *, skip_children: set[str] | None = None,
+          stop=None):
+    """Walk showing nodes depth-first. Add a yielded id to skip_children to prune it; `stop()` true ends the walk,
+    checked between nodes and while a node's children are listed (one wide frame can hold thousands)."""
     Atspi = _atspi()
     # enable_bus writes org.a11y.Status over busctl. A caller that promises
     # to only observe -- the index -- must be able to decline that.
@@ -210,11 +220,13 @@ def _walk(app: str | None, depth: int, enable: bool = True):
             if withheld is None and level == 1:
                 withheld = privacy.kind(root_name, _call(acc.get_name, '') or '')
             yield node_id, acc, level, Atspi, withheld
-            if withheld:
+            if withheld or (skip_children and node_id in skip_children):
                 continue  # yielded as a fact, never descended into
             if level < depth:
                 children = []
                 for i in range(_call(acc.get_child_count, 0)):
+                    if stop and stop():
+                        return
                     child = _call(lambda i=i: acc.get_child_at_index(i))
                     if child is not None and _showing(child, Atspi):
                         children.append((f'{node_id}.{i}', child, level + 1))
@@ -469,6 +481,8 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
     if not observe():
         return {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
     after = got = states_after = None
+    password = _is_password(role)
+    compare_text = action == 'set_text' and not password
 
     def probe(budget):
         nonlocal after, got, states_after
@@ -481,10 +495,10 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
                 raise
             node = None
         after = node if node is not None and _call(node.get_role_name, '') == role else None
-        got = _full_text(after) if action == 'set_text' and after is not None else None
+        got = _full_text(after) if compare_text and after is not None else None
         # The states reported are the ones that decided the result, not a later read.
         states_after = None if after is None else _states(after, node_id, Atspi)
-        if action == 'set_text':
+        if compare_text:
             return got is not None and got == text
         if action == 'focus':
             return states_after is not None and 'focused' in states_after
@@ -499,18 +513,20 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
                                          f"({result['reason']}); do not repeat it -- observe first",
                           {'delivered': True})
     if result['result'] == 'not_confirmed':
-        if action == 'set_text':
+        if compare_text:
             details = ({'text': got[:120], 'length': len(got)} if isinstance(got, str) else
                        {'text': None, 'length': None, 'reason': 'node gone or text unreadable'})
         else:
             details = {'states_after': states_after}
         raise MirrorError('not_confirmed', f'{action} was written but could not be read back', details | {'delivered': True})
     out = {'ok': True, 'node': node_id, 'action': action,
-           'verified': True if action in ('set_text', 'focus') else None,
+           'verified': True if compare_text or action == 'focus' else None,
            'states_before': states_before, 'states_after': states_after,
            'waited_ms': result['waited_ms']}
     if out['verified'] is None:
-        out['note'] = 'invoked; the effect is not visible to accessibility -- observe before reporting it'
+        out['note'] = ('password text is not read back; states only'
+                       if password and action == 'set_text'
+                       else 'invoked; the effect is not visible to accessibility -- observe before reporting it')
     return out
 
 

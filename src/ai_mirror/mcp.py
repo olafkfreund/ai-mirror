@@ -218,7 +218,7 @@ def _frame_content(result, image, comparison=None, *, publish):
     global FRAME_NUMBER
     frame = f'f{FRAME_NUMBER + 1}'
     meta = {k: result[k] for k in ('generation', 'owner', 'width', 'height', 'region', 'output')}
-    meta.update({k: result[k] for k in ('window', 'visible', 'view_only', 'note') if k in result})
+    meta.update({k: result[k] for k in ('window', 'visible', 'view_only', 'note', 'password_fields') if k in result})
     meta['frame'] = frame
     if comparison is not None:
         meta['comparison'] = comparison

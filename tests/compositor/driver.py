@@ -120,6 +120,7 @@ try:
     frame_layer = layer("omarchy-ai-mirror-frame")
     if not isolation_only:
         fixture.wait_for_unit("sshd.service", timeout=startup)
+        print(fixture.succeed(f"{guest_env} fixture-form check-form", timeout=startup))
         stale_shell = f"{qml}/stale/{entry}"
         start_qml("stale-shell", stale_shell)
         fixture.wait_until_succeeds(frame_layer, timeout=startup)
