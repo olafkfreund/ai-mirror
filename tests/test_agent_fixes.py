@@ -315,9 +315,16 @@ class ClipboardReadTests(Base):
         return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
 
     def _fake_popen(self, payload: bytes, returncode=0, stderr=b''):
+        def pipe(content):
+            read, write = os.pipe()
+            os.write(write, content)
+            os.close(write)
+            file = os.fdopen(read, 'rb')
+            self.addCleanup(file.close)
+            return file
         proc = SimpleNamespace(
-            stdout=io.BytesIO(payload),
-            stderr=io.BytesIO(stderr),
+            stdout=pipe(payload),
+            stderr=pipe(stderr),
             _code=returncode,
             killed=False,
         )
@@ -397,6 +404,71 @@ class ClipboardReadTests(Base):
         self.assertEqual(result['type'], 'text/plain;charset=utf-8')
         self.assertEqual(len(spawned), 1)
         self.assertIsNotNone(spawned[0].poll())
+
+    def _read(self, probes, popen):
+        with patch.object(subprocess, 'run', side_effect=[self._probe(types) for types in probes]), \
+                patch.object(subprocess, 'Popen', popen):
+            return api.run('clipboard', {'action': 'read'})
+
+    def test_a_clipboard_that_turns_sensitive_during_the_read_is_dropped(self):
+        with self.assertRaises(control.MirrorError) as caught:
+            self._read(['text/plain\n', 'text/plain\nx-kde-passwordManagerHint\n'],
+                       lambda *a, **k: self._fake_popen(b'hunter2'))
+        self.assertEqual(caught.exception.code, 'sensitive')
+        self.assertNotIn('hunter2', str(caught.exception))
+
+    def test_a_clipboard_that_changes_during_the_read_is_dropped(self):
+        for after in ('text/html\ntext/plain\n', 'image/png\n', ''):
+            with self.subTest(after), self.assertRaises(control.MirrorError) as caught:
+                self._read(['text/plain\n', after], lambda *a, **k: self._fake_popen(b'hunter2'))
+            self.assertEqual(caught.exception.code, 'unavailable')
+            self.assertIn('changed during the read', str(caught.exception))
+
+    def _child(self, code):
+        """A Popen that runs `code` in place of wl-paste, with the caller's own pipes."""
+        real, self.children = subprocess.Popen, []
+
+        def popen(cmd, **kw):
+            self.assertEqual((kw['stdin'], kw['stdout'], kw['stderr']),
+                             (subprocess.DEVNULL, subprocess.PIPE, subprocess.PIPE))
+            child = real([sys.executable, '-c', 'import os, time\n' + code], **kw)
+            self.children.append(child)
+            self.addCleanup(lambda: child.poll() is None and (child.kill(), child.wait()))
+            return child
+        return popen
+
+    def _within(self, seconds, call):
+        """Run `call` on a thread, so a read that blocks fails the test instead of hanging it."""
+        done = []
+
+        def run():
+            try:
+                done.append(call())
+            except Exception as exc:
+                done.append(exc)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(seconds)
+        if not done:
+            for child in self.children:
+                child.kill()
+            thread.join(5)
+            self.fail('the clipboard read blocked')
+        return done[0]
+
+    def test_a_stalled_owner_ends_at_the_deadline(self):
+        for stall in ('time.sleep(60)', 'os.write(1, b"part"); time.sleep(60)',
+                      'os.close(1); os.close(2); time.sleep(60)'):
+            with self.subTest(stall), patch.object(api, 'CLIPBOARD_SECONDS', 0.5, create=True):
+                popen = self._child(stall)
+                result = self._within(4, lambda: self._read(['text/plain\n'] * 2, popen))
+                self.assertEqual(getattr(result, 'code', result), 'unavailable')
+                self.assertIsNotNone(self.children[0].returncode)
+
+    def test_a_noisy_stderr_does_not_block_the_read(self):
+        popen = self._child('os.write(2, b"e" * 300000); os.write(1, b"hello")')
+        result = self._within(8, lambda: self._read(['text/plain\n'] * 2, popen))
+        self.assertEqual(result, {'text': 'hello', 'truncated': False, 'type': 'text/plain'})
 
     def test_read_nonzero_exit_handling(self):
         with patch.object(subprocess, 'run', return_value=self._probe('text/plain\n')), \

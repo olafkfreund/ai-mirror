@@ -266,14 +266,40 @@ class OneNameOnTwoOutputs(Base):
         self.closed(self.RIGHT)  # RIGHT closed and is back; LEFT was already accounted for
         self.refused([self.RIGHT])
 
-    def test_two_that_leave_together_do_not_take_the_third_along(self):
+    def three_bars(self):
         third = layer('0xb3', 'omarchy-bar', 2, 'DP-3')
         with patch.object(host, 'layers', return_value=[*self.BARS, third]):
             self.generation = grant()['generation']
         self.recorder.clear(self.generation)
+        return third
+
+    def test_an_ambiguous_close_is_not_explained_by_later_ones(self):
+        third = self.three_bars()
+        self.closed(*self.BARS, third)  # one of the three closed and is back
         self.closed(third)
-        self.closed(third)  # both were gone by the first snapshot
+        self.refused([third])
+
+    def test_two_closes_one_after_the_other_leave_the_third(self):
+        third = self.three_bars()
+        self.closed(self.RIGHT, third)
+        self.type([self.RIGHT, third])
+        self.closed(third)
+        for _ in range(2):
+            self.type([third])
+        original = {tuple(one) for key in ('baseline_surfaces', 'baseline_gone') for one in control.read_state()[key]}
+        self.assertEqual(original, {(address, 'omarchy-bar') for address in ('0xb1', '0xb2', '0xb3')})
+
+    def test_two_that_leave_at_once_make_the_second_close_ambiguous(self):
+        third = self.three_bars()
+        self.closed(third)  # both were already gone
         self.type([third])
+        self.closed(third)
+        self.refused([third])
+
+    def test_a_surface_seen_gone_stays_gone_without_a_close_event(self):
+        self.type([self.RIGHT])
+        self.refused(self.BARS)
+        self.assertEqual(control.read_state()['baseline_gone'], [['0xb1', 'omarchy-bar']])
 
     def test_a_stored_baseline_only_shrinks(self):
         read = control.read_state()

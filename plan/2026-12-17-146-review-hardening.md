@@ -375,6 +375,10 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
   - `wait` validates `owner` values up front;
   - `tests/test_launch_window.py` was updated for the new launch reply.
 - Manager (integration): `flake.nix` is outside the plan's `files:`. Its `ocr-de` check's fake `hyprctl` now answers `instances -j`, and its OCR command sets a matching `HYPRLAND_INSTANCE_SIGNATURE`/`WAYLAND_DISPLAY`, because OCR runs `check_display()` (step 2) before `grim`. `nix flake check` failed on this fixture until then.
+- Review fixes (Fable, codex-diff r1):
+  - two same-named surfaces vanishing at once (a dock unplugged) make the second close ambiguous, so a third same-named surface is distrusted too;
+  - title events carry `private: true|false` (documented in `docs/usage.md` by the manager);
+  - a clipboard that changes during a read returns `unavailable` ("try again"), even when the new content is harmless.
 
 ## Evidence
 
@@ -409,6 +413,8 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
 - 8: `PYTHONPATH=tests python3 -B -m unittest test_agent_fixes test_window_verified test_launch_window test_input_confirm test_verified_input` → OK
 - 8: `python3 -B -m unittest discover -s tests` → OK
 - O7: tests/test_agent_fixes.py
+- review fixes red: the fixed tests on 1b6b924 → FAILED (failures=12, errors=11)
+- review fixes: `PYTHONPATH=tests python3 -B -m unittest test_privacy_hardening test_events test_layer_typing test_agent_fixes test_helper_ack` → OK; `python3 -B -m unittest discover -s tests` → OK
 
 ## Review triage
 
@@ -421,3 +427,11 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
 - codex r1 F6 Worker bases contradict Deps; step 8 should be heavy; the step 7 check was post-merge => fixed (base table, hunk ownership, step 8 heavy, live check moved pre-merge)
 - codex r1 F7 The RSS threshold replaced the approved leak check; failure paths and the initial return value were unhandled => fixed (step 5: valgrind run, failure paths, fail hook)
 - codex r1 F8 Checks stop short for the ack, socket, a11y cache, type accounting and clipboard => fixed (tests added in steps 3, 4, 7 and 8; type counts as one line, as the spec says)
+- codex-diff r1: 5 findings
+- codex-diff r1 F1 [blocker] The capture event check does not prove the reader caught up, so a private window can be missed while the reader lags => fixed (events.caught_up() boundary, ReaderLag tests)
+- codex-diff r1 F2 [blocker] The 300-character cap can drop the <withheld marker from an openwindow, so a private event passes => fixed (privacy verdict stored on the ring entry before the cap)
+- codex-diff r1 F3 [blocker] Later disappearances can explain away an earlier ambiguous layer close => fixed (ordered replay against the immutable grant baseline, sticky disqualification, counterexample test)
+- codex-diff r1 F4 [blocker] The clipboard probe and read are separate processes, so a password copied in between is read => fixed (types probed again after the read; hint gives sensitive, any change gives unavailable)
+- codex-diff r1 F5 [blocker] The clipboard read can block forever on a stalled owner => fixed (both pipes drained against a 10 s deadline; child killed and reaped)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 [blocker] The step 7 pre-merge live click check (O6) is missing from Evidence => fixed (pending: run by the manager with the owner's grant before merge)

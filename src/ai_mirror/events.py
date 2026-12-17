@@ -2,10 +2,14 @@
 kept in memory while this server's agent holds control, and only then."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import select
 import socket
+import struct
 import subprocess
+import termios
 import threading
 import time
 from collections import deque
@@ -19,6 +23,8 @@ TITLED = {'activewindow': (2, 0, 1), 'openwindow': (4, 2, 3)}
 
 RUNNING = False
 CONNECTED = False  # an empty list from a reader that cannot connect would read as "nothing happened"
+SOCKET = None  # the reader's connection, for caught_up()
+BUSY = False  # events were taken off SOCKET and are not all recorded yet
 
 
 def parse(line: str) -> tuple[str, str] | None:
@@ -32,27 +38,34 @@ def _addr(a: str) -> str:
     return a[2:] if a.startswith('0x') else a
 
 
-def redact(name: str, data: str, classes: dict) -> str:
-    """Withhold the title of a private window; titles contain commas, hence maxsplit."""
+def _withhold(name: str, data: str, classes: dict) -> tuple[str, bool | None]:
+    """The data fit to store, and whether a title was withheld from it.
+
+    The verdict is None when there was no title to judge. Titles contain commas, hence maxsplit.
+    """
     if name == 'screencastv2':
         parts = data.split(',', 2)  # state, owner (0 monitor, 1 window), name
-        return f'{parts[0]},1,<withheld>' if len(parts) == 3 and parts[1] == '1' else data
+        return (f'{parts[0]},1,<withheld>', True) if len(parts) == 3 and parts[1] == '1' else (data, None)
     if name == 'windowtitlev2':
         addr, _, title = data.partition(',')
         if _addr(addr) not in classes:
-            return f'{addr},<withheld: unknown window>'
+            return f'{addr},<withheld: unknown window>', True
         found = privacy.kind(classes[_addr(addr)], title)
-        return f'{addr},<withheld: {found}>' if found else data
+        return f'{addr},<withheld: {found}>' if found else data, bool(found)
     if name not in TITLED:
-        return data
+        return data, None
     n, ci, ti = TITLED[name]
     parts = data.split(',', n - 1)
     if len(parts) < n:
-        return data
+        return data, None
     found = privacy.kind(parts[ci], parts[ti])
     if found:
         parts[ti] = f'<withheld: {found}>'
-    return ','.join(parts)
+    return ','.join(parts), bool(found)
+
+
+def redact(name: str, data: str, classes: dict) -> str:
+    return _withhold(name, data, classes)[0]
 
 
 def held(state: dict) -> bool:
@@ -70,14 +83,16 @@ class Recorder:
         # (namespace, mapped_under) per layer close this grant; not in the ring, so overflow cannot lose one
         self.closed: list = []
 
-    def add(self, name: str, data: str, policy=None) -> None:
+    def add(self, name: str, data: str, policy=None, private: bool | None = None) -> None:
         current = control.read_observation_policy()
         if current['mode'] == 'paused' or policy is not None and current != policy:
             return
         with self.lock:
             self.seq += 1
-            self.ring.append({'seq': self.seq, 'ms': int(time.time() * 1000),
-                              'event': name, 'data': data[:CAP]})
+            entry = {'seq': self.seq, 'ms': int(time.time() * 1000), 'event': name, 'data': data[:CAP]}
+            if private is not None:
+                entry['private'] = private  # the cap can cut the withheld marker out of data
+            self.ring.append(entry)
 
     def gap(self, reason: str) -> None:
         self.add('gap', reason)
@@ -154,7 +169,8 @@ def feed(line: str, state: dict, recorder: 'Recorder | None' = None) -> None:
         mapped = mapped_under(data)  # outside the lock: it can take a second
         with rec.lock:
             rec.closed.append((data, mapped))
-    rec.add(name, redact(name, data, rec.classes), policy)
+    safe, private = _withhold(name, data, rec.classes)
+    rec.add(name, safe, policy, private)
 
 
 RECORDER = Recorder()
@@ -167,22 +183,42 @@ def _path() -> str:
 
 def pump(sock, recorder: Recorder) -> None:
     """Feed lines until EOF. The timeout lets a revoked grant clear the ring while idle."""
-    sock.settimeout(1)
+    global BUSY
     buf = b''
     while True:
-        try:
-            chunk = sock.recv(4096)
-        except socket.timeout:
+        if not select.select([sock], [], [], 1)[0]:
             state = control._load()
             if not held(state) and recorder.generation is not None:
                 recorder.clear(None)
             continue
+        BUSY = True  # before recv: caught_up() must never see the bytes in neither place
+        chunk = sock.recv(4096)
         if not chunk:
             return
         buf += chunk
         *lines, buf = buf.split(b'\n')
         for line in lines:
             feed(line.decode('utf-8', 'replace'), control._load(), recorder)
+        BUSY = bool(buf)  # half an event is still an unread one
+
+
+def caught_up(timeout: float = 0.25) -> bool:
+    """Whether the reader has recorded everything Hyprland has sent, waiting up to `timeout` for it.
+
+    Residual: this sees only what has reached our socket. An event Hyprland has not
+    written yet -- its client queue was full, say -- is invisible here.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            unread, = struct.unpack('i', fcntl.ioctl(SOCKET.fileno(), termios.FIONREAD, bytes(4)))
+        except (AttributeError, OSError, ValueError):
+            return False  # not connected, or closed just now
+        if not unread and not BUSY:  # in this order: pump sets BUSY before it takes bytes off
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.005)
 
 
 def _connect():
@@ -196,13 +232,13 @@ def _connect():
 
 
 def _session(recorder: Recorder, connect=_connect) -> None:
-    global CONNECTED
+    global CONNECTED, SOCKET, BUSY
     sock = connect()
-    CONNECTED = True
+    SOCKET, BUSY, CONNECTED = sock, False, True
     try:
         pump(sock, recorder)
     finally:
-        CONNECTED = False
+        SOCKET, BUSY, CONNECTED = None, False, False
         sock.close()
         if recorder.generation is not None:
             recorder.gap('Hyprland event socket lost')

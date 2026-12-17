@@ -3,8 +3,11 @@
 No desktop: hyprctl, grim and tesseract are stubbed.
 """
 import json
+import socket
 import struct
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -179,6 +182,11 @@ class During(Capture):
     WINDOW = (('screenshot', {'window': '0xa'}),)
     CALLS = SCREEN + WINDOW
 
+    def setUp(self):
+        super().setUp()
+        # These feed the recorder directly; ReaderLag below runs the real reader.
+        self.enterContext(patch.object(events, 'caught_up', lambda: True))
+
     def each(self, check, during=None, calls=CALLS):
         for name, args in calls:
             with self.subTest(name, **args):
@@ -205,8 +213,16 @@ class During(Capture):
         self.passes('screenshot', {})
 
     def test_a_class_that_fills_the_stored_entry_refuses(self):
-        # The entry is cut at events.CAP, so the withheld marker is cut off with the title.
-        self.each(self.tool_refused, lambda: self.feed(f'openwindow>>5a,1,{"c" * 400},Private Browsing'))
+        # The entry is cut at events.CAP: the marker goes with the title, or is left as '<w'.
+        for length in (400, 292):
+            opened = f'openwindow>>5a,1,{"c" * length},Private Browsing'
+            self.each(self.tool_refused, lambda: self.feed(opened))
+
+    def test_a_window_whose_title_could_not_be_judged_refuses(self):
+        self.each(self.tool_refused, lambda: self.feed('openwindow>>5a,1,foot'))
+
+    def test_a_long_class_or_a_lookalike_title_alone_does_not_refuse(self):
+        self.each(self.passes, lambda: self.feed(f'openwindow>>5a,1,{"c" * 400},~', 'openwindow>>5b,1,foot,<withheld: x>'))
 
     def test_dropped_events_refuse(self):
         self.each(self.tool_refused, lambda: self.feed(*['workspace>>1'] * (events.SIZE + 1)))
@@ -230,6 +246,66 @@ class During(Capture):
         lost = lambda: self.recorder.gap('lost')
         self.each(self.tool_refused, lost, self.SCREEN)
         self.each(self.passes, lost, self.WINDOW)
+
+
+class ReaderLag(Capture):
+    """MCP: an event still on its way through the real reader when the capture ends."""
+
+    def setUp(self):
+        super().setUp()
+        self.layers_read, self.reading = threading.Event(), threading.Event()
+
+        def mapped_under(namespace):
+            self.reading.set()
+            self.layers_read.wait(5)
+        for target, name, value in ((control, '_load', lambda: state()), (events, 'mapped_under', mapped_under)):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        ours, self.hyprland = socket.socketpair()
+        reader = threading.Thread(target=events._session, args=(self.recorder, lambda: ours), daemon=True)
+        reader.start()
+        self.addCleanup(reader.join, 5)
+        self.addCleanup(self.hyprland.close)
+        self.addCleanup(self.layers_read.set)
+        self.hyprland.sendall(b'workspace>>1\n')
+        deadline = time.monotonic() + 5
+        while not self.recorder.cursor() and time.monotonic() < deadline:
+            time.sleep(0.005)
+
+    def private_behind_a_slow_layer_query(self):
+        self.hyprland.sendall(b'closelayer>>bar\nopenwindow>>5a,1,firefox,Private Browsing\nclosewindow>>5a\n')
+        self.assertTrue(self.reading.wait(5))
+
+    def test_the_check_waits_for_the_reader(self):
+        def during():
+            self.private_behind_a_slow_layer_query()
+            threading.Timer(0.05, self.layers_read.set).start()
+        for name, args in During.CALLS:
+            with self.subTest(name, **args):
+                self.captures = 0
+                self.reading.clear()
+                self.layers_read.clear()
+                self.patched([[win()]], during)
+                self.assertIn('opened during the capture', self.tool_refused(name, args))
+
+    def test_a_reader_that_stays_behind_refuses_all_but_a_window_target(self):
+        self.patched([[win()]], self.private_behind_a_slow_layer_query)
+        self.assertIn('not been read', self.tool_refused('screenshot', {}))
+        self.captures = 0
+        self.patched([[win()]])
+        self.assertFalse(self.tool('screenshot', {'window': '0xa'})[0])
+
+    def test_half_an_event_is_not_caught_up(self):
+        self.patched([[win()]], lambda: self.hyprland.sendall(b'openwindow>>5a,1,firefox,Priv'))
+        self.tool_refused('screenshot', {})
+        self.hyprland.sendall(b'ate Browsing\n')
+        self.assertTrue(events.caught_up(5))
+
+    def test_an_idle_reader_passes(self):
+        self.patched([[win()]], lambda: self.hyprland.sendall(b'openwindow>>5a,1,foot,~\n'))
+        error, body = self.tool('screenshot', {})
+        self.assertFalse(error, body)
 
 
 if __name__ == '__main__':

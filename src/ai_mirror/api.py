@@ -4,6 +4,7 @@ from __future__ import annotations
 import configparser
 import os
 import re
+import selectors
 import shutil
 import subprocess
 import threading
@@ -315,7 +316,12 @@ def _empty_clipboard(stderr: str) -> bool:
     return 'no selection' in lower or 'nothing is copied' in lower
 
 
-def _clipboard_read() -> dict:
+CLIPBOARD_LIMIT = 65536
+CLIPBOARD_SECONDS = 10
+
+
+def _clipboard_types() -> list[str]:
+    """What the clipboard offers now; refuses one a password manager marked."""
     try:
         probe = subprocess.run(['wl-paste', '--list-types'], stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, timeout=10)
@@ -323,32 +329,54 @@ def _clipboard_read() -> dict:
         raise MirrorError('unavailable', f'wl-paste failed: {exc}') from exc
     if probe.returncode != 0:
         if _empty_clipboard(probe.stderr):
-            return {'text': '', 'type': 'none'}
+            return []
         raise MirrorError('unavailable', f'wl-paste failed: {probe.stderr.strip()[:200]}')
     types = [line.strip() for line in probe.stdout.splitlines() if line.strip()]
     if 'x-kde-passwordManagerHint' in types:
         raise MirrorError('sensitive', 'clipboard is marked sensitive by a password manager')
+    return types
+
+
+def _drain(proc, deadline: float) -> tuple[bytes, bytes]:
+    """stdout up to one byte over the limit, and the start of stderr; both, so neither pipe can fill."""
+    out, err = bytearray(), bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ, out)
+        selector.register(proc.stderr, selectors.EVENT_READ, err)
+        while selector.get_map() and len(out) <= CLIPBOARD_LIMIT:
+            remaining = deadline - time.monotonic()
+            ready = selector.select(remaining) if remaining > 0 else []
+            if not ready:
+                raise MirrorError('unavailable', 'the clipboard owner did not deliver its contents in time')
+            for key, _ in ready:
+                chunk = os.read(key.fd, CLIPBOARD_LIMIT + 1 - len(out) if key.data is out else 4096)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                elif key.data is out or len(err) < 4096:
+                    key.data.extend(chunk)
+    return bytes(out), bytes(err)
+
+
+def _clipboard_read() -> dict:
+    types = _clipboard_types()
     text_types = [t for t in types if t.startswith('text/')]
     if not text_types:
         return {'text': '', 'type': 'none'}
     mime = ('text/plain;charset=utf-8' if 'text/plain;charset=utf-8' in text_types
             else 'text/plain' if 'text/plain' in text_types else text_types[0])
-    limit = 65536
+    deadline = time.monotonic() + CLIPBOARD_SECONDS
     try:
         proc = subprocess.Popen(['wl-paste', '--no-newline', '--type', mime],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as exc:
         raise MirrorError('unavailable', f'wl-paste failed: {exc}') from exc
     try:
-        raw = proc.stdout.read(limit + 1)
-        truncated = len(raw) > limit
-        if truncated:
-            proc.kill()
-            proc.wait(timeout=5)
-        else:
-            err = proc.stderr.read(4096).decode('utf-8', 'replace')
-            code = proc.wait(timeout=10)
+        raw, stderr = _drain(proc, deadline)
+        truncated = len(raw) > CLIPBOARD_LIMIT  # then the child is killed below
+        if not truncated:
+            code = proc.wait(timeout=max(0, deadline - time.monotonic()))
             if code != 0:
+                err = stderr.decode('utf-8', 'replace')
                 if _empty_clipboard(err):
                     return {'text': '', 'type': 'none'}
                 raise MirrorError('unavailable', f'wl-paste failed: {err.strip()[:200]}')
@@ -361,7 +389,12 @@ def _clipboard_read() -> dict:
         for stream in (proc.stdout, proc.stderr):
             if stream is not None:
                 stream.close()
-    return {'text': raw[:limit].decode('utf-8', 'replace'), 'truncated': truncated, 'type': mime}
+    # The types and the text come from separate wl-paste processes, so another copy can land
+    # between them. Residual: two copies, the second offering the first one's types again,
+    # both inside this read.
+    if _clipboard_types() != types:
+        raise MirrorError('unavailable', 'the clipboard changed during the read; try again')
+    return {'text': raw[:CLIPBOARD_LIMIT].decode('utf-8', 'replace'), 'truncated': truncated, 'type': mime}
 
 
 SESSION_VARS = ('HYPRLAND_INSTANCE_SIGNATURE', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR')

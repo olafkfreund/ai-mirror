@@ -989,22 +989,18 @@ def _closed_surfaces(granted: set, records: list) -> set:
     """The (address, namespace) surfaces of the grant that close events say have gone (#146).
 
     An event names only the namespace, so each record carries the addresses still
-    mapped under it just after. A surface missing from one accounts for one close.
-    A close nobody accounts for may be a surface already back under its old
-    address, so then the whole namespace counts as closed, as it does when the
-    addresses could not be read. Computed from all records and everything mapped at
-    the grant, so the answer is the same on every later line.
+    mapped under it just after. If surfaces are newly missing, they are what closed.
+    If none is, one may have closed and be back under its old address, and nothing
+    later can say which, so all that were left are gone, as when the addresses could
+    not be read. `granted` is every surface of the grant, gone or not: replaying an
+    old record against what is left now would read it as ambiguous.
     """
-    closed = set()
-    for name in {namespace for namespace, _ in records}:
-        ours = {surface for surface in granted if surface[1] == name}
-        snapshots = [addresses for namespace, addresses in records if namespace == name]
-        if None in snapshots:
-            closed |= ours
-            continue
-        missing = {surface for surface in ours if any(surface[0] not in seen for seen in snapshots)}
-        closed |= missing if len(missing) >= len(snapshots) else ours
-    return closed
+    gone = set()
+    for namespace, addresses in records:
+        live = {surface for surface in granted - gone if surface[1] == namespace}
+        newly = {surface for surface in live if addresses is not None and surface[0] not in addresses}
+        gone |= newly or live
+    return gone
 
 
 def _furniture(mapped: list[dict]) -> tuple[set[str], list[str]] | None:

@@ -202,14 +202,12 @@ def watch_capture():
     def check(window_only):
         if not events.RUNNING:  # only outside main(), which always starts the reader
             return
+        caught_up = events.caught_up()  # before since(): a window can be gone while its event is unread
         got = recorder.since(cursor, events.SIZE)
         for event in got['events']:
-            if event['event'] == 'openwindow':
-                # redact() marks a private title; with no title field the entry was cut before it.
-                parts = event['data'].split(',', 3)
-                if len(parts) < 4 or parts[3].startswith('<withheld:'):
-                    raise MirrorError('sensitive', 'a private window opened during the capture, '
-                                                   'so it was dropped')
+            # A window without a verdict had no title field to judge, so it may be private.
+            if event['event'] == 'openwindow' and event.get('private') is not False:
+                raise MirrorError('sensitive', 'a private window opened during the capture, so it was dropped')
         if got['dropped'] or generation is not None and recorder.generation != generation:
             raise MirrorError('sensitive', 'window events were lost during the capture, so a private '
                                            'window cannot be ruled out; it was dropped. Try again')
@@ -219,6 +217,9 @@ def watch_capture():
             raise MirrorError('sensitive', 'the Hyprland event socket is not connected, so a private window '
                                            'that opened during the capture cannot be ruled out; it was '
                                            'dropped. Try again, or capture one window')
+        if not caught_up and not window_only:
+            raise MirrorError('sensitive', 'window events from the capture have not been read yet, so a private '
+                                           'window cannot be ruled out; it was dropped. Try again')
     return check
 
 
