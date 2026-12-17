@@ -55,21 +55,37 @@ def _call(pid: int, target: str, function: str) -> str:
     return run.stdout
 
 
-def confirmation_executable(display: str | None) -> str:
+def _overlay(display: str | None, function: str) -> str:
+    """One read-only answer from the overlay. RuntimeError: it has no such function."""
     if not isinstance(display, str) or not display:
         raise ValueError('Selected Hyprland instance did not report a Wayland display')
     try:
         pid = _instance(display)
         if pid is None:
             raise ValueError('Expected exactly one identifiable Quickshell instance on the selected display')
-        return _call(pid, 'ai-mirror', 'confirmationExecutable').removesuffix('\n')
+        return _call(pid, 'ai-mirror', function).removesuffix('\n')
     except subprocess.TimeoutExpired as exc:
         raise ValueError('Quickshell confirmation helper query timed out') from exc
     except OSError as exc:
         raise ValueError('Could not run Quickshell to query the confirmation helper') from exc
+
+
+OLD_OVERLAY = 'Restart the Omarchy shell or refresh the standalone overlay, then rerun doctor'
+
+
+def confirmation_executable(display: str | None) -> str:
+    try:
+        return _overlay(display, 'confirmationExecutable')
     except RuntimeError as exc:
-        raise ValueError('Quickshell did not report the confirmation helper. Restart the Omarchy shell '
-                         'or refresh the standalone overlay, then rerun doctor') from exc
+        raise ValueError(f'Quickshell did not report the confirmation helper. {OLD_OVERLAY}') from exc
+
+
+def confirmation_kinds(display: str | None) -> list[str]:
+    """The request kinds the running overlay can show. An older overlay has no such function: none."""
+    try:
+        return _overlay(display, 'confirmationKinds').split()
+    except RuntimeError:
+        return []
 
 
 def _parse(text: str):

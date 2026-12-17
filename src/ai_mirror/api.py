@@ -417,6 +417,16 @@ def _doctor_confirmation_helper(display: str | None) -> dict:
             paths[f'{name}_path'] = str(resolved)
     except PROBE_ERRORS as exc:
         return {'status': 'unverified', 'reason': str(exc)}
+    # The same launcher can sit under an overlay loaded before the `ask` kind existed (#144): there
+    # a risky action's question is never shown and lapses into a refusal. Read-only, like the path.
+    try:
+        if 'ask' in shell.confirmation_kinds(display):
+            paths['ask'] = 'supported'
+        else:
+            paths.update(ask='unsupported', ask_reason='The running overlay cannot show the question asked '
+                         f'before a risky action, so each one is refused after 30 seconds. {shell.OLD_OVERLAY}')
+    except PROBE_ERRORS as exc:
+        paths.update(ask='unknown', ask_reason=str(exc))
     if paths['dialog_path'] == paths['diagnostic_path']:
         return {'status': 'matching', **paths}
     return {'status': 'mismatch', **paths,

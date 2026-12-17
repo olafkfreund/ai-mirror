@@ -71,7 +71,8 @@ class OneDialog(unittest.TestCase):
         self.assertRegex(overlay, r'AgentConfirmDialog\s*\{[^}]*command: dialogCommand')
         self.assertRegex(overlay, r'IpcHandler\s*\{\s*target: "ai-mirror"\s*'
                                   r'function confirmationExecutable\(\): string\s*'
-                                  r'\{ return dialogCommand\.executable \}\s*\}')
+                                  r'\{ return dialogCommand\.executable \}\s*'
+                                  r'function confirmationKinds\(\): string \{ return "grant playback ask" \}\s*\}')
 
     def test_policy_reservations_are_not_presented_for_manual_confirmation(self):
         overlay = (PLUGIN / 'AgentOverlay.qml').read_text()

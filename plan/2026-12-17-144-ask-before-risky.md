@@ -406,6 +406,9 @@ safe: an ask it cannot show lapses and denies.
 - Step 7: dialog labels are read at any depth, at most 200 nodes, still cut at 500 characters.
 - Step 7: close binds are picked by label or command word (close, kill, exit, quit, logout, shutdown, reboot, poweroff), erring toward asking.
 - Step 7: re-pressed modifier lines carry the first action's owner index, so partial-delivery counts stay in range.
+- Step 8: `tests/test_confirm_wiring.py` changes too: its regex pinned the IPC handler to one function.
+- Step 8: doctor reports a separate `ask` field (`supported`, `unsupported`, `unknown`, with `ask_reason`) beside the unchanged `status`; an overlay that answers without `ask` is `unsupported`; when the launcher check is `unverified` no kinds query is made.
+- Step 8: doctor runs `qs list` twice, once per query.
 
 ## Evidence
 
@@ -428,6 +431,8 @@ safe: an ask it cannot show lapses and denies.
 - 6 red: the four step-6 test files against 37747b9 → test_risk_ask FAILED (errors=1, No module named 'ai_mirror.ask'); test_audio_consent FAILED (failures=2, 'not_owner' != 'busy'); test_audit FAILED (errors=5); test_confirm_wiring FAILED (failures=3)
 - 7: `python3 -B -m unittest discover -s tests -p test_risk_ask.py` → OK; `-p test_risk_input.py` → OK; full suite → OK (724 tests)
 - 7 red: the same two test files against 76b9d11 → test_risk_ask FAILED (failures=10): Lists differ: [] != [[]] (a risky name did not wait); test_risk_input FAILED (failures=10, errors=5): a line break reached run_batch before the answer
+- 8: `python3 -B -m unittest discover -s tests -p test_confirmation_doctor.py` → OK (14 tests); full suite → OK (727 tests)
+- 8 red: the same test file against 5b4bae4 → FAILED (failures=2, errors=4): KeyError: 'ask'
 
 ## Review triage
 

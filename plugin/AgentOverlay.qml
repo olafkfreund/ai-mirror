@@ -42,9 +42,11 @@ Item {
   AgentCommand { id: dialogCommand }
   AgentCommand { id: indicatorCommand }
 
+  // Read-only, for doctor. confirmationKinds tells an old overlay, whose asks would lapse unseen (#144).
   IpcHandler {
     target: "ai-mirror"
     function confirmationExecutable(): string { return dialogCommand.executable }
+    function confirmationKinds(): string { return "grant playback ask" }
   }
 
   AgentConfirmDialog {
