@@ -87,7 +87,7 @@ class Capture(Base):
         for target, name, value in (
                 (events, 'RECORDER', self.recorder), (events, 'RUNNING', True), (events, 'CONNECTED', True),
                 (events, 'seed', lambda: {}), (control, 'SERVER', ME),
-                (host, 'visible_workspaces', lambda: {'1'}),
+                (host, 'check_display', lambda: None), (host, 'visible_workspaces', lambda: {'1'}),
                 (host, 'monitors', lambda: [{'id': 1, 'name': 'DP-1'}]),
                 (host, 'monitor', lambda n=None: {'x': 0, 'y': 0, 'w': 800, 'h': 600, 'name': 'DP-1'}),
                 (ocr, '_tesseract', lambda: ['/fixture/tesseract'])):

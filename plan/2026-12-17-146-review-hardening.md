@@ -355,6 +355,7 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
   - `api.py` passes the hook as the internal `_capture_watch` argument, which agents cannot send;
   - **O1 narrowing:** events are recorded only while the agent holds control, so an ungranted MCP capture is covered like the CLI (windows present at the recheck). Documented in `docs/usage.md`.
   - Residual risk: an event the reader has not yet read when the check runs is missed.
+- Step 2 (Fable): a selected instance missing from `hyprctl instances`, or one reporting no socket, also refuses with `wrong_display`. An empty instance list keeps the existing "Hyprland is not running" error (still a refusal). Four existing test files stub `check_display` next to the seams they already stub.
 
 ## Evidence
 
@@ -362,6 +363,10 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
 - 1: `PYTHONPATH=tests python3 -B -m unittest test_privacy_hardening test_events test_window_capture test_browser_read test_terminal_read` → Ran 97 tests OK
 - 1: `python3 -B -m unittest discover -s tests` → Ran 657 tests OK
 - O1: tests/test_privacy_hardening.py
+- 2 red: `PYTHONPATH=tests python3 -B -m unittest test_display_check` on f3cefbd → FAILED (failures=6, errors=9)
+- 2: `PYTHONPATH=tests python3 -B -m unittest test_display_check test_instance_resolve test_doctor_capabilities test_mcp_stdio` → OK
+- 2: `python3 -B -m unittest discover -s tests` → OK
+- O2: tests/test_display_check.py
 
 ## Review triage
 

@@ -102,6 +102,7 @@ def match(lines: list[dict], query: str) -> list[dict]:
 
 def _recognise(region: list[int], engine: list[str], language: str | None) -> str:
     x, y, width, height = region
+    host.check_display()
     try:
         grim = subprocess.run(['grim', '-g', f'{x},{y} {width}x{height}', '-s', str(SCALE), '-t', 'ppm', '-'],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

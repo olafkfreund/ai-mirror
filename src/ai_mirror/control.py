@@ -860,6 +860,7 @@ class Helper:
         self.box = box
         self.origin = box[:2]
         env = dict(os.environ, AI_MIRROR_EXTENT_W=str(box[2]), AI_MIRROR_EXTENT_H=str(box[3]))
+        host.check_display()
         proc = subprocess.Popen([helper_binary()], env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 bufsize=0, close_fds=True)
@@ -1384,6 +1385,7 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         options += ['-s', str(scale)]
     dest.parent.mkdir(parents=True, exist_ok=True)
     state = read_state()
+    host.check_display()
     result = subprocess.run(['grim', *options, str(dest)], capture_output=True, text=True, timeout=30,
                             stdin=subprocess.DEVNULL)
     if result.returncode:
@@ -1413,6 +1415,7 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
 
 def _grim_stdout(stable, scale):
     guard.check('grim stdout capture', 'control._grim_stdout')
+    host.check_display()
     return subprocess.Popen(['grim', '-T', stable, '-s', str(scale), '-'],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 

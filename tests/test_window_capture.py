@@ -38,6 +38,7 @@ class WindowCapture(Base):
         with patch.object(host, 'windows', return_value=windows), \
              patch.object(host, 'visible_workspaces', return_value=set(visible)), \
              patch.object(host, 'monitors', return_value=[{'id': 1, 'name': 'DP-1'}]), \
+             patch.object(host, 'check_display'), \
              patch.object(control.subprocess, 'run', grim):
             return control.screenshot(control.root() / 'w.png', window=window, **kwargs)
 

@@ -118,6 +118,32 @@ def diagnostic_session():
     return env, live[env[SIG]].get('wl_socket')
 
 
+def _socket_path(name, runtime):
+    path = Path(name)
+    if not path.is_absolute():
+        if not runtime:
+            raise ValueError('XDG_RUNTIME_DIR is missing for the Wayland socket')
+        path = Path(runtime) / path
+    return path.resolve()
+
+
+def check_display() -> None:
+    """Refuse a Wayland client on a display other than the selected instance's (#146).
+
+    Called right before each child that connects to Wayland: windows and consent
+    come from the selected Hyprland, so pixels and input must reach the same one.
+    """
+    from .control import MirrorError  # control imports host
+    if 'WAYLAND_SOCKET' in os.environ:
+        raise MirrorError('wrong_display', 'an inherited WAYLAND_SOCKET prevents verifying the Wayland display')
+    display = os.environ.get('WAYLAND_DISPLAY') or 'wayland-0'
+    selected = _live_instances(PROBE_TIMEOUT).get(os.environ.get(SIG), {}).get('wl_socket')
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    if not selected or _socket_path(display, runtime) != _socket_path(selected, runtime):
+        raise MirrorError('wrong_display', f"WAYLAND_DISPLAY {display} is not the selected instance's "
+                                           f"socket {selected or '(none reported)'}")
+
+
 def advertised_protocols(env, selected_socket):
     """Read Wayland globals on the same socket as the selected Hyprland instance."""
     if not isinstance(selected_socket, str) or not selected_socket:
@@ -126,17 +152,8 @@ def advertised_protocols(env, selected_socket):
         raise ValueError('Inherited WAYLAND_SOCKET prevents verifying the Wayland display')
     runtime = env.get('XDG_RUNTIME_DIR')
     display = env.get('WAYLAND_DISPLAY') or 'wayland-0'
-
-    def socket_path(name):
-        path = Path(name)
-        if not path.is_absolute():
-            if not runtime:
-                raise ValueError('XDG_RUNTIME_DIR is missing for the Wayland socket')
-            path = Path(runtime) / path
-        return path.resolve()
-
-    actual = socket_path(display)
-    if actual != socket_path(selected_socket):
+    actual = _socket_path(display, runtime)
+    if actual != _socket_path(selected_socket, runtime):
         raise ValueError('WAYLAND_DISPLAY does not match the selected Hyprland instance')
     if not actual.is_socket():
         raise ValueError('Selected Hyprland Wayland socket is unavailable')

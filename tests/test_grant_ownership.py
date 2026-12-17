@@ -603,7 +603,7 @@ if log.exists():
     def held_cli_helper(self, generation):
         proc = self.child(
             "from ai_mirror import control, host; import signal, sys; "
-            "host.layout_box=lambda: (0, 0, 20, 20); "
+            "host.layout_box=lambda: (0, 0, 20, 20); host.check_display=lambda: None; "
             "signal.signal(signal.SIGUSR1, lambda *_: control.HELPER.abort()); "
             "control.run_batch(['K 30 1'], int(sys.argv[1])); "
             "print('holding', flush=True); signal.pause()",
@@ -615,7 +615,7 @@ if log.exists():
     def held_mcp_helper(self):
         proc = self.child(
             "from ai_mirror import control, host, mcp; import signal, sys; "
-            "host.layout_box=lambda: (0, 0, 20, 20); "
+            "host.layout_box=lambda: (0, 0, 20, 20); host.check_display=lambda: None; "
             "signal.signal(signal.SIGUSR1, mcp.release); control.register_server(); "
             "print('registered', flush=True); "
             "control.run_batch(['K 30 1'], int(sys.stdin.readline())); "

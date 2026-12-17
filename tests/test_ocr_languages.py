@@ -23,6 +23,7 @@ class Languages(unittest.TestCase):
         with patch.dict(os.environ, env), patch.object(ocr.shutil, 'which', side_effect=lambda value: value), \
                 patch.object(ocr.host, 'windows', return_value=[]), \
                 patch.object(ocr.host, 'visible_workspaces', return_value=set()), \
+                patch.object(ocr.host, 'check_display'), \
                 patch.object(ocr.subprocess, 'run', side_effect=self.fake_run) as run:
             self.assertEqual(ocr.languages(), ['deu', 'eng'])
             ocr.read([100, 200, 20, 10], language='deu')
