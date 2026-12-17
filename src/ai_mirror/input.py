@@ -94,6 +94,9 @@ def encode(actions, with_owners: bool = False):
     for index, action in enumerate(actions):
         if not isinstance(action, dict):
             raise ValueError('Each action must be an object')
+        if 'frame' in action or 'mark' in action:
+            from .control import MirrorError
+            raise MirrorError('invalid', 'a marked click requires a top-level frame')
         before = len(lines)
         kind = action.get('type')
         mods = _keys(action, 'modifiers', 0, 4)

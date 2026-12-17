@@ -77,6 +77,7 @@ def build_parser():
     p.add_argument('--key', type=int, help='the key that answered, with --via dialog-key (audit only)')
     p.add_argument('--mods', type=int, help='its modifiers, with --via dialog-key (audit only)')
     p = commands.add_parser('screenshot')
+    p.add_argument('--marks', nargs='?', const=True, choices=['ocr'], help='label controls, optionally adding OCR lines')
     p.add_argument('--out')
     p.add_argument('--output', help="monitor name or 'all' (default: focused)")
     p.add_argument('--region', type=region)

@@ -651,7 +651,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         dest = Path(args.get('out') or control.root() / 'shot.png').absolute()
         return control.screenshot(dest, args.get('output'), args.get('region'), args.get('max_size'),
                                   args.get('window'), track_layout=args.get('_track_layout', False),
-                                  capture_watch=args.get('_capture_watch'))
+                                  capture_watch=args.get('_capture_watch'), marks=args.get('marks'))
     if op == 'shell_state':
         from . import shell
         return shell.state()
@@ -774,6 +774,8 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
                                              'it with key ["CTRL","V"]; use key for Enter, Tab and shortcuts.')
             lines, owners = encode(actions, with_owners=True)
             pointer_frame = {'frame': args['_frame']} if '_frame' in args else {}
+            if '_mark_targets' in args:
+                pointer_frame['mark_targets'] = args['_mark_targets']
             if confirm and _readback_allowed(can_observe):
                 _, timeout, before, finish = confirm
                 try:

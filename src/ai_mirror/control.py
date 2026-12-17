@@ -1262,7 +1262,7 @@ def _highlight_box(point, hit_window, surface) -> list[int]:
     return [x - half, y - half, HIGHLIGHT_BOX, HIGHLIGHT_BOX]
 
 
-def _recheck_line(line, window, layout, target, buttons, generation, cancel, release, prior_surface):
+def _recheck_line(line, window, layout, target, buttons, generation, cancel, release, prior_surface, mark_address=None):
     if cancel:
         cancel.check()
     pointer = line.startswith(('M ', 'B ', 'S '))
@@ -1294,6 +1294,8 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
             if any(w['address'] == address and privacy.of(w) for w in rows):
                 raise MirrorError('sensitive', 'pointer hit a private window')
             hit = {'address': address, 'reason': reason}
+            if mark_address and address != mark_address:
+                raise MirrorError('stale_frame', 'mark no longer targets its window')
             if window is not None and address != window:
                 reason = 'other_window' if address is not None else reason
                 raise MirrorError('wrong_target', f'pointer does not hit {window}: {reason}', {'reason': reason})
@@ -1310,7 +1312,7 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
 
 def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
               window: str | None = None, owners: list[int] | None = None,
-              frame: dict | None = None, *, cancel=None) -> dict:
+              frame: dict | None = None, *, cancel=None, mark_targets=None) -> dict:
     """Run encoded input; recheck ownership and focus before every line, release on any failure.
 
     `window` follows `helper` rather than preceding it because callers already
@@ -1392,8 +1394,10 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
                     raise MirrorError('wrong_target', 'clicked window did not gain focus')
                 clicked = False
             prior_surface = surface
+            mark_address = (mark_targets or {}).get(owner)
             surface, hit, gone, point, highlight_box = _recheck_line(
-                line, window, layout, target, buttons, generation, cancel, release, prior_surface)
+                line, window, layout, target, buttons, generation, cancel, release, prior_surface,
+                mark_address)
             if (point is not None and not gone
                     and (last_point is None
                          or (point[0] - last_point[0]) ** 2 + (point[1] - last_point[1]) ** 2 > HIGHLIGHT_DISTANCE_SQ)):
@@ -1409,7 +1413,8 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
                     else:
                         time.sleep(HIGHLIGHT_PAUSE)
                     surface, hit, gone, _, _ = _recheck_line(
-                        line, window, layout, target, buttons, generation, cancel, release, prior_surface)
+                        line, window, layout, target, buttons, generation, cancel, release, prior_surface,
+                        mark_address)
             closed |= gone
             if hit:
                 last_hit = hit
@@ -1489,13 +1494,58 @@ def _window_capture(window):
             'visible': on_screen, 'view_only': not on_screen or covered, 'note': note}
 
 
+def _marked_capture(ppm, rect, window, mode):
+    from . import a11y, image, ocr
+
+    pixels = image.read_ppm(ppm)
+    pw, ph = struct.unpack('>II', pixels[:8])
+    x, y, w, h = rect
+    try:
+        marks = a11y.interactive_in(rect, time.monotonic() + 5, window=window)
+    except MirrorError as exc:
+        if mode != 'ocr' or exc.code != 'unavailable':
+            raise
+        marks = []
+    if mode == 'ocr' and len(marks) < 200:
+        rows = host.windows()
+        covered = {m['address'] for m in marks}
+        candidates = {row['address'] for row in privacy.covering(rect, rows, host.visible_workspaces())
+                      if not privacy.of(row) and (window is None or row['address'] == window)} - covered
+        if candidates:
+            engine = ocr._tesseract()
+            result = subprocess.run([engine[0], 'stdin', '-', *engine[1:], '--psm', '11', 'tsv'],
+                                    input=ppm, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+            if result.returncode:
+                raise MirrorError('unavailable', 'tesseract failed to read the capture')
+            layers = host.layers() if window is None else []
+            for line in ocr.parse(result.stdout.decode('utf-8', 'replace'), (0, 0), scale=1):
+                px, py, bw, bh = line['box']
+                box = [x + round(px*w/pw), y + round(py*h/ph), max(1, round(bw*w/pw)), max(1, round(bh*h/ph))]
+                address = window
+                if address is None:
+                    address, _ = host.window_at(box[0]+box[2]//2, box[1]+box[3]//2, rows, layers)
+                if address in candidates:
+                    marks.append(dict(box=box, address=address, role='text', name=line['text'][:80]))
+    marks.sort(key=lambda m: (m['box'][1], m['box'][0]))
+    indexed = {f'e{i}': mark for i, mark in enumerate(marks[:200], 1)}
+    for key, mark in indexed.items():
+        left, top, bw, bh = mark['box']
+        dx, dy = max(0, round((left-x)*pw/w)), max(0, round((top-y)*ph/h))
+        right, bottom = min(pw, round((left+bw-x)*pw/w)), min(ph, round((top+bh-y)*ph/h))
+        pixels = image.outline(pixels, [dx, dy, max(1, right-dx), max(1, bottom-dy)])
+        pixels = image.label(pixels, dx, dy, key)
+    return image.to_png(pixels), indexed
+
+
 def screenshot(dest: Path, output: str | None = None, region=None, max_size=None, window=None,
-               track_layout: bool = False, capture_watch=None) -> dict:
+               track_layout: bool = False, capture_watch=None, marks=None) -> dict:
     """Capture global layout pixels with grim, or one window; return frame metadata.
 
     `capture_watch()` starts watching for windows that open during the capture and
     returns a check that raises if one was private (mcp.watch_capture).
     """
+    if marks is not None and marks is not True and marks != 'ocr':
+        raise ValueError('marks must be true or ocr')
     extra, target = {}, []
     check_opened = capture_watch() if capture_watch else None
     layout = _live_pointer_layout() if track_layout else None
@@ -1540,11 +1590,14 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     dest.parent.mkdir(parents=True, exist_ok=True)
     state = read_state()
     host.check_display()
-    result = subprocess.run(['grim', *options, str(dest)], capture_output=True, text=True, timeout=30,
+    sink = ['-t', 'ppm', '-'] if marks else [str(dest)]
+    result = subprocess.run(['grim', *options, *sink], capture_output=True, text=not marks, timeout=30,
                             stdin=subprocess.DEVNULL)
     if result.returncode:
         raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
     try:
+        if marks:
+            png_data, extra['marks'] = _marked_capture(result.stdout, [x, y, width, height], window, marks)
         if window is None:
             check_area()
         else:
@@ -1554,8 +1607,11 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         if track_layout and (window is not None and after != prepared or _live_pointer_layout() != layout):
             raise MirrorError('stale_frame', 'desktop layout or window changed during capture')
     except Exception:
-        dest.unlink(missing_ok=True)
+        if not marks:
+            dest.unlink(missing_ok=True)
         raise
+    if marks:
+        dest.write_bytes(png_data)
     if track_layout:
         extra['_layout'] = layout
         if window is not None:

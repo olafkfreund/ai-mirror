@@ -608,6 +608,37 @@ def tree(app: str | None = None, depth: int = 12, max_nodes: int = 400,
             **_coverage(visited, deep, truncated, actionable)}
 
 
+INTERACTIVE_ROLES = {'push button', 'button', 'toggle button', 'check box', 'radio button', 'link',
+                     'entry', 'text', 'combo box', 'menu item', 'page tab', 'list item', 'slider', 'spin button'}
+
+
+def interactive_in(rect, deadline, *, window=None):
+    x, y, w, h = rect
+    visible = host.visible_workspaces()
+    marks = []
+    try:
+        for _, acc, _, Atspi, withheld, win in _walk(None, 64, enable=False, deadline=deadline):
+            if withheld or not win or privacy.of(win) or str(win.get('workspace')) not in visible:
+                continue
+            if window is not None and win['address'] != window:
+                continue
+            role = _call(acc.get_role_name, '')
+            if role not in INTERACTIVE_ROLES:
+                continue
+            bounds = _call(lambda: acc.get_component_iface().get_extents(Atspi.CoordType.WINDOW))
+            if not bounds or bounds.width <= 0 or bounds.height <= 0:
+                continue
+            left, top = win['at'][0] + bounds.x, win['at'][1] + bounds.y
+            bw, bh = bounds.width, bounds.height
+            inside = max(0, min(x+w, left+bw) - max(x, left)) * max(0, min(y+h, top+bh) - max(y, top))
+            if 2 * inside >= bw * bh:
+                marks.append(dict(box=[left, top, bw, bh], address=win['address'], role=role,
+                                  name=(_call(acc.get_name, '') or '')[:80]))
+    except _WalkStopped:
+        pass
+    return sorted(marks, key=lambda m: (m['box'][1], m['box'][0]))[:200]
+
+
 def find(name: str | None = None, role: str | None = None, app: str | None = None, limit: int = 20,
          *, deadline=None, cancel=None) -> dict:
     if not name and not role:
