@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 149
 spec: spec/2026-12-17-149-targeting-wait-privacy.md
 coders:     # the owner asked for agy and Codex only, for speed (2026-12-17)
