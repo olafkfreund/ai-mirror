@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 149
 intent: intent/2026-12-17-149-targeting-wait-privacy.md
 ---
@@ -37,112 +37,154 @@ O4, O5 and O9 need pixels.
 
 ### O1: hit-test clicks; click then type into an unfocused window
 
-- **`host.window_at(x, y, windows, layers)`** (new) returns
-  `(address | None, reason)` from the rows `host.windows()` already
-  produces, limited to visible workspaces. The stacking rule, which fails
-  closed:
-  1. A Top or Overlay layer containing the point, other than the frame
-     (`omarchy-ai-mirror-frame`, empty input mask) and namespaces in the
-     grant's baseline, gives `covered`.
-  2. A fullscreen window on that monitor wins.
-  3. Else floating windows containing the point. Exactly one wins. Two or
-     more give `ambiguous`, because Hyprland's z-order among floating
-     windows is not in IPC (`alterzorder`).
-  4. Else the tiled window containing the point. Tiled windows do not
-     overlap.
-  5. None gives `no_window`.
-- **`run_batch`.**
-  - For a `--window W` batch, a pointer line (`M`, then `B`) whose point
-    hit-tests to W is admitted even when W is unfocused. This replaces
-    `_require_focus(W)` for pointer lines only.
-  - Any other hit result raises `wrong_target`, with the reason, before the
-    line is sent. A private window under the point raises `sensitive`.
-  - The first keyboard line after a click then waits up to 500 ms (polled
-    every 25 ms through the existing focus read) for focus to reach W, and
-    raises `wrong_target` if it does not. The per-line recheck
-    (`_require_target`) is unchanged for keyboard lines.
-- **Without `--window`,** screen-coordinate clicks hit-test too. The result
-  is returned as `hit: {address, class}`, or `hit: {reason}`, and the click
-  is not refused. Refusing would break the existing un-targeted use, and the
-  owner gate still applies.
+*Revised after codex r1 F2 and F3.*
+
+- **`host.windows()` rows gain `pinned`.** A pinned floating window counts
+  as floating on every workspace of its monitor.
+- **`host.window_at(x, y, windows, layers)`** returns `(address | None,
+  reason)` over visible workspaces. Each rule fails closed:
+  1. **Any layer containing the point** gives `covered`. Layers report no
+     input region, so one that contains the point is assumed to take the
+     click. The baseline is no exemption: a bar is a baseline surface that
+     takes clicks.
+     - The only exemption is ai-mirror's own frame
+       (`omarchy-ai-mirror-frame`), whose input region is empty by
+       construction.
+     - Background and Bottom layers sit under windows and are ignored.
+  2. **A window with missing or zero geometry** on that monitor gives
+     `ambiguous`.
+  3. **A fullscreen window on that monitor** wins only when no floating or
+     pinned window contains the point. Otherwise `ambiguous`.
+  4. **Else exactly one floating or pinned window** containing the point
+     wins. Two or more give `ambiguous`.
+  5. **Else the tiled window** containing the point. None gives
+     `no_window`.
+- **Private hits are always refused** (`sensitive`), with or without
+  `--window`, as the intent says.
+- **Which point is checked:**
+  - an `M` line is checked at its own coordinates;
+  - a `B` or `S` line is checked at the cursor's actual position, read just
+    before the line (`cursorpos` over the IPC socket). The human may have
+    moved the pointer.
+- **Targeted batches (`--window W`, W a window address):**
+  - a pointer line is admitted when the hit is W, even if W is unfocused;
+  - any other hit gives `wrong_target`, carrying the reason.
+- **Layer-address targets** (#146 step 4) keep today's rules unchanged.
+- **Untargeted batches:** a private hit refuses. Any other result is
+  returned as `hit` and the click proceeds, so existing untargeted use keeps
+  working under the owner gate.
+- **Focus wait.** Before the first keyboard line after a click, focus is
+  polled every 25 ms for up to 500 ms to reach W, else `wrong_target`.
+- **Full recheck after any pause.** After the focus wait, and after O3's
+  pause, the whole per-line check runs again before the line is sent:
+  - cancellation;
+  - `_require_target`;
+  - the layout and frame check;
+  - the hit-test, for pointer lines;
+  - `require_agent`, last.
+  Any failure sends `C`, as today.
 
 ### O2: event-driven `wait`
 
-- **`events.Recorder` gains a `threading.Condition` on its lock.** `add()`
-  and `gap()` call `notify_all()`.
-- **`wait.until`** still checks the prerequisite first. A prerequisite that
-  already holds produces no event, which is the reason the docstring gives
-  for polling.
-- **Then, for `window_class`, `window_title`, `workspace`, `monitor`,
-  `layout` and `layer`,** when `events.RUNNING` is true and this server's
-  agent holds control (the recorder records only then): block on
-  `Recorder.wait_for(after_seq, timeout)` and re-check after each wake.
-  - Each block is capped at 0.5 s, then re-checks anyway. This covers state
-    that changes without an event of ours, and a recorder cleared by a grant
-    change.
-  - If the reader is not caught up (`events.caught_up`), it falls back to
-    polling.
-- **Otherwise** (CLI, no grant, `owner`): poll at `INTERVAL` as today.
-- **Result:** the reply gains `"via": "events" | "poll"`.
+*Revised after codex r1 F5.*
+
+- **`events.Recorder`** gains a `threading.Condition` over its lock.
+  - `add`, `gap` and `clear` call `notify_all`.
+  - `clear` increments an `epoch` counter.
+  - New `snapshot() -> (seq, epoch)` and `wait_for(snapshot, timeout) ->
+    bool`. It returns as soon as `seq` or `epoch` differs from the snapshot,
+    or when the timeout passes.
+- **`wait.until`, for `window_class`, `window_title`, `workspace`,
+  `monitor`, `layout` and `layer`:**
+  1. Take `snapshot()` *before* checking the prerequisite. An event during
+     the check is therefore never lost.
+  2. Check the prerequisite, outside the lock. If it holds, return
+     confirmed. A prerequisite that already holds produces no event.
+  3. If this server's agent holds control, `events.RUNNING` is true and
+     `caught_up(min(0.25, remaining))` is true: block in `wait_for` for
+     `min(0.5, remaining)`. Otherwise sleep `INTERVAL`, as the poll does
+     today.
+  4. After waking, check cancellation, then eligibility again (grant held,
+     reader running). Then go back to step 1.
+- **`owner`** always polls. It changes in the state file, not in Hyprland.
+- **Result:** the reply carries `via: events` when any wait in it blocked on
+  the recorder, `poll` otherwise.
 
 ### O3: target highlight on the frame
 
-- **Writer.** Before the first pointer line of each target (each new point
-  more than 8 px from the last), `run_batch` writes
+- **Writer.** Before the first pointer line of each new target (more than
+  8 px from the last), `run_batch` atomically writes
   `$XDG_RUNTIME_DIR/ai-mirror/target.json`:
-  `{"generation", "box": [x,y,w,h], "until": <epoch+0.6>}`. The box is
-  global, either the hit window's rect or a 24 px square around a bare
-  point. The write is atomic.
-- **Pause.** Then 120 ms passes before the line is sent, so the human sees
-  it. Only pointer targets pay this, at most once per target.
-- **Reader.** `AgentOverlay.qml` adds a third `FileView` on `target.json`.
-  Each per-screen `PanelWindow` (the always-mapped frame) draws one more
-  `Rectangle`:
+  `{"generation", "box": [x,y,w,h], "until": <epoch + 0.6>}`.
+  - The box is global: the hit window's rect, or a 24 px square centred on
+    a bare point.
+- **Pause.** Then 120 ms passes, and the full per-line recheck from O1 runs
+  before the line is sent.
+- **Reader.** `AgentOverlay.qml` adds a `FileView` on `target.json`. Each
+  per-screen frame `PanelWindow` draws one more `Rectangle`:
   - at `box` minus the screen's `x`, `y`;
   - visible while `root.agent`, the generation matches `controlState`, and
-    `Date.now()/1000 < until`, with a `Timer` to hide it.
-  - No new surface, mask unchanged (`Region {}`), so input passes through
-    and #78 holds.
-- **Turning it off.** Gated by the observation policy key `highlight`
-  (default on). The 120 ms pause is skipped when it is off.
+    `Date.now()/1000 < until`;
+  - hidden by a `Timer` at `until`.
+  - No new surface, and the mask is unchanged (`Region {}`), which keeps
+    #78 intact.
+- **Turning it off.** The observation policy key `highlight` (default on)
+  turns off both the write and the pause.
 
 ### O4: numbered marks on screenshots
 
+*Revised after codex r1 F6.*
+
 - **Request.** `screenshot` takes `marks: true | "ocr"`.
-- **a11y marks** come from one bounded `a11y.find` over the captured area:
-  - interactive roles: push button, button, toggle button, check box, radio
-    button, link, entry, text, combo box, menu item, page tab, list item,
-    slider, spin button;
-  - only nodes with global bounds (`bounds_space` absent), at least 50%
-    inside the capture, whose window is visible and not private (O1's
-    window rows);
-  - capped at 200 marks, numbered `e1…eN` in reading order (top, then
-    left).
-- **`"ocr"`** adds OCR lines from windows that produced no a11y marks.
-  `ocr.py` applies the same privacy rules.
-- **Image.** Captured as PPM through `image.py`. Each mark gets an outline
-  and its label, scaled with the capture's `-s` factor, then encoded as PNG.
-- **Reply.** The frame result stores `marks: {id: {box, role, name,
-  source}}` in `FRAMES[frame]`. The reply lists the marks, with names
-  capped at 80 characters and treated as data.
-- **Input.** `input` accepts `{"type": "click", "mark": "e7", "frame":
-  F}`. It resolves to the centre of the mark's box when F is this server's
-  newest marked frame and its generation is current. Otherwise it raises
-  `stale_frame`. O1's hit-test then applies to the point.
+- **a11y marks** come from a bounded, read-only `a11y.find` over the
+  captured area:
+  - roles: push button, button, toggle button, check box, radio button,
+    link, entry, text, combo box, menu item, page tab, list item, slider,
+    spin button;
+  - only nodes with global bounds (no `bounds_space`), at least 50% inside
+    the capture, in a window that is visible and not private;
+  - numbered `e1…eN` in reading order (top, then left), at most 200.
+  - Names are capped at 80 characters, and they are data.
+- **`"ocr"`** adds OCR lines from windows that produced no a11y marks, under
+  OCR's own privacy rules.
+- **Image.** The capture is PPM, read into memory through a pipe. The marks
+  are drawn through `image.py`, scaled by the capture's factor, and the
+  result is encoded as PNG to `dest`.
+- **Stored per mark** in `FRAMES[frame]['marks']`: `box` (global), the
+  window `address`, `role` and `name`.
+- **Input.** A mark is used through the existing top-level `frame` path:
+  `input {frame: F, actions: [{"type": "click", "mark": "e7"}]}`.
+  `from_frame` then applies its view-only, generation and layout checks.
+  - A `frame` inside an action is rejected (`invalid`).
+  - A batch mixing marks with pixel coordinates is allowed.
+  - Mark centres are already global, so they are not scaled again.
+- **A mark is refused** (`stale_frame`) when:
+  - F is not this server's newest marked frame;
+  - or its generation is not current;
+  - or the hit-test at the mark's centre is not the mark's window. That
+    covers a window that is covered, moved or gone.
+  This applies with or without `--window`.
 
 ### O6: wait for an element, text, or a settled screen
 
-New `wait` predicates, each read-only and subject to the observation policy
-and grant rules of the tool it reuses:
+*Revised after codex r1 F7.*
 
-- `element: {role?, name?, app?}`: `a11y.find(limit=1)`, polled every
-  250 ms.
-- `text: {query, region? | window?}`: one OCR capture per poll, every
-  500 ms. Refused areas raise `sensitive` immediately rather than
-  `not_confirmed`.
-- `settled: {region | window, quiet_ms 200–3000}`: PPM captures compared
-  with `image.py`. It is confirmed when no block changed for `quiet_ms`.
-  `MAX_TIMEOUT` (30 s) still bounds every wait.
+New `wait` predicates. Each is held to the observation policy and grant
+rules of the tool it reuses, and each gets the remaining deadline.
+
+- **`element: {role?, name?, app?}`.** At least one of `role` and `name` is
+  required; `app` alone is `invalid`. It polls every 250 ms through
+  `a11y.find(limit=1)`, under the same accessibility bus lifecycle as
+  `a11y_find` (a bare read restores what it switched on).
+- **`text: {query, region | window}`.** One OCR capture per poll, every
+  500 ms.
+- **`settled: {region | window, quiet_ms 200–3000}`.** PPM captures are
+  compared through `image.changed_box`, and the wait is confirmed when
+  nothing has changed for `quiet_ms`.
+- **Errors.** `wait.poll` keeps turning unexpected exceptions into
+  `unavailable`. A `MirrorError` whose code is `sensitive`, `not_owner`,
+  `stale_generation` or `cancelled` is re-raised unchanged.
+- **Bound.** `MAX_TIMEOUT` (30 s) bounds every wait.
 
 ### O7: faster a11y search, more metadata
 
@@ -163,11 +205,16 @@ and grant rules of the tool it reuses:
 
 ### O9: `compare` says where, and how often nothing changed
 
-- **Stored state.** `COMPARISON` keeps the PPM of the last frame, through
-  `image.py`, in memory only, plus `unchanged_streak`.
-- **Reply.** It adds `changed_box` (global, null when unchanged) and
+*Revised after codex r1 F8.*
+
+- **`control.comparison_capture`** reads grim's output as PPM over the
+  existing stdout pipe. It keeps the byte cap, the timeout and the checks
+  before and after capture, and it encodes PNG for the MCP response.
+- **`COMPARISON`** keeps the previous PPM in memory, plus
   `unchanged_streak`.
-- **Bound.** The baseline stays one window's capture.
+- **Reply.** It adds `changed_box` (global: the frame's origin and scale
+  are applied) and `unchanged_streak`. The streak resets whenever the
+  baseline identity changes: target, geometry or grant.
 
 ### O10
 
@@ -175,65 +222,104 @@ Fix the `plugin/AgentOverlay.qml:108` comment: `baseline_surfaces`.
 
 ### O5 (PR B): mask private windows instead of refusing
 
-- **Today** `privacy.refuse` returns a refusal whenever a private window
-  intersects the area.
-- **New `privacy.maskable(area, windows, workspaces, focus, cursor)`**
-  returns the private rects to black out, or a refusal when masking is
-  unsafe:
-  - the private window is focused. Its menus and popups are not windows in
-    IPC and can extend past its rect;
-  - or the cursor is inside it. Tooltips appear on hover;
-  - or a private window's rect is unknown.
-- **`control.screenshot` with `mask_private` (default true):**
-  1. before capture: `maskable`;
-  2. capture PPM;
-  3. after capture: the window list again. Any private window whose rect
-     moved or appeared means refusal (`sensitive`, "a private window moved
-     during capture");
-  4. the #146 capture-event check (`check_opened`) as today. A private
-     window opened during capture means refusal;
-  5. fill each private rect, padded 2 px, black;
-  6. encode PNG.
-- **Reply.** Window titles in it stay withheld (#146). It adds
-  `masked: [{class: "<withheld>", box}]`, with the box only.
-- **Unchanged.** OCR, `compare` and `settled` refuse as today. Masking
-  applies to screenshots only.
+*Revised after codex r1 F1.* Snapshots alone cannot prove where a window
+was while grim sampled. Masking is therefore allowed only where the event
+stream can rule out a change during the capture. Everywhere else the
+screenshot is refused as today.
+
+- **Proof needs an MCP grant.** Masking is offered only to an MCP server
+  that holds control, with `events.RUNNING` and `caught_up()` true.
+  CLI and ungranted captures refuse as today.
+- **A window can be masked only if all of these hold:**
+  - it is tiled;
+  - it is not fullscreen;
+  - it is not focused;
+  - the cursor (`cursorpos`) is outside it;
+  - its geometry is known.
+  Tiled geometry changes only through layout events (open, close, move,
+  float or fullscreen changes, workspace and monitor changes), which the
+  recorder sees. A floating window can be dragged with no event, so a
+  floating or pinned private window means refusal.
+- **Capture sequence:**
+  1. Check `maskable` and record the recorder snapshot.
+  2. Run grim with `-t ppm -` into memory, through a pipe. The raw bytes
+     never touch `dest` or any file.
+  3. Check that the capture took at most 400 ms. Tooltips need a hover
+     dwell longer than that.
+  4. Check `maskable` again, then the events since the snapshot. Any of
+     these during the capture means refusal (`sensitive`):
+     `openwindow`, `closewindow`, `movewindow(v2)`, `changefloatingmode`,
+     `fullscreen`, `activewindow(v2)`, `workspace(v2)`,
+     `focusedmon(v2)`, `monitoradded(v2)`, `monitorremoved(v2)`, an
+     `openlayer` over the area, or a gap.
+  5. Fill each private rect black, padded 2 px. The rect is mapped through
+     the capture's origin (including a negative one) and its scale factor.
+  6. Encode PNG and write it to `dest`.
+- **Reply.** It adds `masked: [{class: "<withheld>", box}]`, boxes only.
+  Titles stay withheld (#146). The marks and OCR text in the same reply
+  never come from a masked rect.
+- **Residual risk:** an app that keeps a popup open after losing focus.
+  Most toolkits dismiss popups when focus leaves. The risk is documented,
+  and `mask_private: false` restores outright refusal.
+- **Unchanged:** OCR, `compare` and `settled` keep refusing.
 
 ### O8 (PR B): hand off to the human and resume
 
-- **New `control` mode `handoff`,** agent only, holding a grant, with
-  `reason` (at most 120 characters, shown as data) and `limit` (30–300 s,
-  default 120).
-  - `set_owner` writes `owner: "handoff"`, keeps holder and instance, bumps
-    the generation, and sets `handoff: {reason, until}`.
-  - The helper gets `C` to release held input. `require_agent` already
-    refuses any owner other than `agent`, so every in-flight batch fails
-    with `stale_generation` or `not_owner`.
-  - Accessibility settings and the frame stay as they are.
-  - The watchdog treats `until` as the deadline. On expiry it moves to
-    `off`, with the usual revocation.
-- **Dialog.** `AgentConfirmDialog.qml` shows a handoff card: "The agent
-  asks you to: <reason>. Press A to give control back, Esc to end it."
-  - It uses `ConfirmKeys.decide` unchanged: keys in the first second deny,
-    then `A` allows.
-  - Allowing runs `ai-mirror control resume`. That command is owner-only
-    (the dialog's executable, like `confirm`). It sets `owner: "agent"`,
-    bumps the generation and refreshes the inactivity deadline.
-  - Denying runs `control off`.
-- **The dialog stays out of the human's way.** The card sits in a corner
-  and takes keyboard focus only when clicked, so the human can type in the
-  2FA field.
-  - This differs from the consent dialog, which takes exclusive focus. The
-    `A` key rule still applies, but only once the card is focused.
-- **The agent** polls `status` until `owner` is `agent` (resumed) or `off`
-  (ended). `wait` gains `owner: "handoff"`.
-- **Unattended SSH grants cannot hand off** (`invalid`). No one may be at
-  the desk.
+*Revised after codex r1 F4.*
+
+- **New `control` mode `handoff`.** Agent only, holding a grant, never for
+  unattended grants (`invalid`).
+  - `reason`: at most 120 characters, shown as plain text (QML
+    `Text.PlainText`).
+  - `limit`: 30–300 s, default 120.
+- **Under the state lock:**
+  - verify that the owner is `agent` for this holder and this instance;
+  - write `owner: "handoff"`, `handoff: {id, reason, until}`, with a new
+    random `id`;
+  - keep the holder, the instance and `grant_id`, the identity the
+    watchdog follows;
+  - bump the generation.
+  Then signal the PID-verified holders with live helpers for the old
+  generation (SIGUSR1, then `C`), as revocation does: the generation is
+  published before any signal.
+- **`control resume --id <handoff id>`** is owner-only and CLI-only. It has
+  no `mcp.SPECS` entry, and a test asserts the absence. Under the state
+  lock it checks:
+  - the owner is `handoff`, with the same `id`;
+  - the holder is still alive (pid and birth time);
+  - the same compositor instance;
+  - `now < until`.
+  Then it writes `owner: "agent"`, bumps the generation and refreshes the
+  inactivity deadline.
+  - A stale card answer (an old `id`), or a resume that races `off` or
+    expiry, is refused with `stale_generation`.
+- **Watchdog.** It follows the grant by `grant_id` rather than by
+  generation, so it continues through `agent → handoff → agent`.
+  - While the owner is `handoff`, the deadline is `handoff.until`.
+  - After resume, the usual inactivity deadline applies.
+  - Expiry, holder death or an instance change during the handoff revoke to
+    `off` through the existing revocation path.
+- **Competing requests.** `control agent` from another server while the
+  owner is `handoff` is refused, as while `agent` holds it.
+- **Dialog.** `AgentConfirmDialog.qml` shows a handoff card in a corner of
+  each screen: "The agent asks you to: <reason>. Press A to give control
+  back, Esc to end it."
+  - It uses `ConfirmKeys.decide` unchanged.
+  - The card takes keyboard focus only when clicked, so the human can type
+    the 2FA code. It uses the urgent colour.
+  - `A` runs `control resume --id`. Esc runs `control off`.
+- **The agent** polls `status`, or waits with `owner: "handoff"`, until the
+  owner is `agent` or `off`.
 
 ## Alternatives rejected
 
 - **Pillow or another image library:** a new dependency, against the repo
   rule. PPM plus zlib covers every operation needed.
+- **Masking floating windows using before and after snapshots:** Hyprland
+  emits no event for a floating drag, so nothing proves the window held
+  still (codex r1 F1).
+- **Exempting baseline layers from the hit-test:** a bar is baseline and
+  takes clicks (codex r1 F2).
 - **Masking by capturing each non-private region separately:** several
   captures are several moments in time, with no single frame to check
   against events.
@@ -256,11 +342,9 @@ Fix the `plugin/AgentOverlay.qml:108` comment: `baseline_surfaces`.
   the error says so.
 - **O3 slows pointer-heavy batches** by 120 ms per new target. The
   `highlight` policy turns it off.
-- **O5 popup leakage** from an unfocused private window whose popup was
-  not dismissed, such as a menu left open. Only the focus and cursor rules
-  stand against it. Residual risk: an app that keeps a popup open while
-  unfocused. It is documented, and `mask_private: false` restores outright
-  refusal.
+- **O5 is narrow by design.** Floating private windows, CLI captures and
+  any window event during the capture refuse. Residual risk: popups that
+  survive losing focus.
 - **O5 memory:** a full 4K capture as RGB is 24 MiB per call.
 - **O8:** a handoff card the human never answers. The `limit` expiry ends
   the grant, and the agent sees `off`.
@@ -273,56 +357,76 @@ Fix the `plugin/AgentOverlay.qml:108` comment: `baseline_surfaces`.
 
 ## Verification
 
+Each outcome's unit tests stub the desktop seams. Live checks run under a
+grant the owner answers.
+
 - **O1:**
-  - unit tests of `host.window_at` for fullscreen, single floating, two
-    floating (`ambiguous`), tiled, layer (`covered`) and empty;
-  - `run_batch` tests: a click on an unfocused W, then typing, passes, and
-    a click that hits another window is refused before anything is sent;
-  - live pre-merge: Chromium unfocused behind the Text Editor, then one
-    `input --window <chromium>` batch `[click, type]` lands the text.
+  - `window_at` cases: fullscreen; fullscreen with a floating window over
+    it (`ambiguous`); one floating window; two floating (`ambiguous`);
+    pinned; tiled; a bar layer over the point (`covered`, the bar in the
+    baseline); the frame layer (ignored); missing geometry (`ambiguous`);
+    a private hit (`sensitive`);
+  - a `B` line hit-tests the actual cursor position;
+  - `run_batch`: a click on an unfocused W, then typing, passes. A wrong
+    hit sends nothing. A target that changes during the focus wait sends no
+    further line and releases held input;
+  - live: one `[click, type]` batch into Chromium while it sits unfocused
+    behind the Text Editor.
 - **O2:**
-  - unit tests with a fake recorder: `wait` returns on `notify` with
-    `via: events`, and falls back to `via: poll` without a grant or reader;
-  - timing test: confirmed within 100 ms of the event, with a 3 s
-    timeout.
+  - a fake recorder: an event between the snapshot and the probe still
+    wakes the waiter;
+  - `clear` wakes it, and eligibility is checked again;
+  - cancellation and expiry;
+  - `via: poll` without a grant or reader, and for `owner`;
+  - confirmed within 100 ms of the event.
 - **O3:**
-  - unit test: `target.json` is written before the pointer line, with the
-    hit rect, and skipped when the policy is off;
-  - `node --test`, if the QML logic is factored into a JS function;
-  - live: the outline is visible on a recorded frame (`grim` during the
-    120 ms window).
+  - `target.json` is written before the pointer line;
+  - the policy key `highlight` turns off both the write and the pause;
+  - a target changed during the pause sends nothing and releases input;
+  - live: grim during the pause shows the outline.
 - **O4:**
-  - unit tests: mark selection, ordering and capping on fake nodes;
-  - `image.py` round trip: PPM to PNG decodes with `zlib`, CRCs valid,
-    `file` says PNG;
-  - `stale_frame` for an old mark;
-  - live: `screenshot marks:true` then `click e<n>` on the Chromium test
-    page changes its title.
-- **O6:** unit tests for each predicate's confirmed, not_confirmed,
-  sensitive and unavailable results, with the a11y, OCR and grim seams
-  stubbed.
-- **O7:**
-  - unit tests: Collection path and fallback path return the same nodes on
-    a fake app;
-  - live: medians recorded in `measured.md`;
-  - `labelled_by` and `caret` present on a Chromium entry.
-- **O9:** unit tests of the change box and the streak count using
-  synthetic PPMs.
-- **O10:** grep finds no `baseline_layers` in `plugin/`.
+  - mark selection, ordering and the cap;
+  - `image.py` round trip;
+  - through the MCP input dispatcher: a newer marked frame, a generation
+    change, an occluded mark, a nested `frame` (`invalid`), and a scaled
+    frame on a negative-origin monitor;
+  - live: `click e<n>` on the test page.
 - **O5:**
-  - unit tests for `maskable`: focused gives refusal, cursor inside gives
-    refusal, a private window that moved gives refusal, and a plain private
-    window is masked;
-  - the pixels inside the rect are all zero after masking;
-  - live pre-merge: a private Chromium window beside the Text Editor gives
-    a screenshot with a black rect and no title.
+  - `maskable` refuses each unsafe case: focused, cursor inside, floating,
+    pinned, fullscreen, CLI or no reader, each listed event during the
+    capture, a gap, a capture over 400 ms;
+  - the pixels in the padded rect are zero, on a scaled capture with a
+    negative origin;
+  - `dest` never holds unmasked bytes: grim writes to a pipe, which the
+    test asserts;
+  - marks and OCR exclude masked rects;
+  - live: a private Chromium window tiled beside the Text Editor gives a
+    black rect and no title.
+- **O6:**
+  - `element` without role or name is `invalid`;
+  - each predicate's confirmed, not_confirmed, unavailable, `sensitive`
+    (re-raised), cancellation and expiry results;
+  - the deadline reaches each call.
+- **O7:**
+  - Collection and walk parity on a fake app;
+  - live: medians of 20 runs before and after on both apps, in
+    `measured.md`;
+  - `labelled_by` and `caret` on a Chromium entry.
 - **O8:**
-  - unit tests: handoff bumps the generation and refuses input; resume
-    bumps it again and admits input; expiry ends the grant; unattended
-    grants are refused; `ConfirmKeys` is unchanged (`node --test`);
-  - compositor check VM: handoff, then `control resume` through the owner
-    CLI, then input lands;
-  - live: handoff card shown, A gives control back.
+  - handoff, then resume, then input lands;
+  - a stale `id` is refused, and resume racing `off` or expiry is refused;
+  - holder exit during the handoff ends in `off`;
+  - a second server's request is refused during the handoff;
+  - inactivity expiry still works after resume;
+  - unattended grants are refused;
+  - no `mcp.SPECS` entry for `resume`;
+  - the card uses `Text.PlainText`; `ConfirmKeys` tests unchanged;
+  - compositor check VM: handoff, then `control resume --id`, then input
+    lands;
+  - live: card shown, A gives control back.
+- **O9:** the changed box with scale and offset, and the streak resets on
+  an identity change.
+- **O10:** grep finds no `baseline_layers` in `plugin/`.
 - **Both PRs:** `python3 -B -m unittest discover -s tests`,
   `nix flake check`, the three builds, and `nix run .#compositor-check`
   with a clean environment.

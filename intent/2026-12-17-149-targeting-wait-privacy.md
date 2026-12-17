@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 149
 author: olafkfreund
 ---
@@ -37,9 +37,10 @@ waste turns and fail in predictable ways:
   It refuses a private window or a window other than the `--window` target.
   A batch of a click on an unfocused window followed by typing types into
   that window, with no observe step between.
-- **O2.** While the event reader is connected, a window, layer, workspace or
-  owner `wait` returns within one Hyprland event of the change. Without the
-  reader it polls as today.
+- **O2.** While the event reader is connected, a window, layer, workspace,
+  monitor or layout `wait` returns within one Hyprland event of the change.
+  Without the reader it polls as today. `owner` is not a Hyprland event, so
+  it keeps polling.
 - **O3.** Before each pointer action, the always-mapped frame outlines the
   target for a moment the human can see. No new surface is mapped (#78).
 - **O4.** A screenshot can return numbered marks (from a11y and OCR) with an
