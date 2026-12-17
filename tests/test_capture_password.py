@@ -19,7 +19,7 @@ from test_a11y_password import FakeAccessible, FakeAtspi, FakeComponent
 from test_capture_comparison import ME, png as make_png
 from test_window_capture import win
 
-from ai_mirror import a11y, control, host, mcp, ocr
+from ai_mirror import a11y, control, host, mask, mcp, ocr
 
 
 NON_BLACK = (180, 200, 220)
@@ -283,6 +283,38 @@ class CapturePasswordTests(Base):
         ]
         boxes, status = mask.password_boxes((0, 0, 640, 480))
         self.assertEqual((boxes, status), ([], 'not_checked'))
+
+    def test_off_area_frame_does_not_consume_walk_budget(self):
+        self.windows.append(win('0xb', at=(800, 50), size=(200, 120), pid=4242, title='Other'))
+        other = PidAccessible('frame', 'Other', pid=4242,
+                              children=[PidAccessible('label')] * (mask.MAX_NODES + 1))
+        self.atspi = FakeAtspi([PidAccessible('application', 'Firefox', pid=4242,
+                                               children=[other, self.frame])])
+        self.assertEqual(mask.password_boxes((0, 0, 640, 480)), ([(120, 80, 80, 20)], 'hidden'))
+
+    def test_password_appearing_during_fast_capture_is_not_checked(self):
+        _, grim = self._fake_grim_run()
+
+        def run(argv, **kwargs):
+            if argv[0] == 'grim':
+                return grim(argv, **kwargs)
+            return subprocess.CompletedProcess(argv, 0, stdout=b'')
+
+        with patch.object(control.subprocess, 'run', run), \
+                patch.object(control, '_grim_stdout', side_effect=lambda *_: FakeGrimProcess(make_png(200, 120))), \
+                patch.object(ocr, '_tesseract', return_value=['tesseract']), \
+                patch.object(mask, 'paint_ppm', side_effect=AssertionError('unexpected paint')):
+            for name, capture in [
+                ('screenshot', lambda: control.screenshot(control.root() / 'shot.png', window='0xa')),
+                ('comparison', lambda: control.comparison_capture('0xa')[0]),
+                ('ocr', lambda: ocr.read([100, 50, 200, 120])),
+            ]:
+                for initial in ('none', 'not_checked'):
+                    with self.subTest(name=name, initial=initial), patch.object(mask, 'password_boxes', side_effect=[
+                        ([], initial), ([(120, 80, 80, 20)], 'hidden'),
+                    ]) as probe:
+                        self.assertEqual(capture()['password_fields'], 'not_checked')
+                        self.assertEqual(probe.call_count, 2)
 
     def test_screenshot_hides_password_field_and_tracks_movement(self):
         moved = False

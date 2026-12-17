@@ -1388,9 +1388,7 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         if result.returncode:
             detail = (result.stderr or b'').decode('utf-8', 'replace').strip()[:300]
             raise MirrorError('unavailable', f'grim failed: {detail}')
-        boxes_after, status_after = mask.password_boxes(rect, window=window)
-        all_boxes = [*boxes, *boxes_after]
-        pw_status = mask.combine_status(pw_status, status_after, all_boxes)
+        all_boxes, pw_status = mask.after_capture(rect, boxes, pw_status, window=window)
         try:
             png_bytes = mask.ppm_to_png(mask.paint_ppm(result.stdout, all_boxes, rect))
         except ValueError as exc:
@@ -1401,6 +1399,7 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
                                 stdin=subprocess.DEVNULL)
         if result.returncode:
             raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
+        _, pw_status = mask.after_capture(rect, boxes, pw_status, window=window)
     if track_layout:
         try:
             if ((window is not None and _window_capture(window) != prepared)
@@ -1474,10 +1473,8 @@ def comparison_capture(window: str, max_size: int = 1280) -> tuple[dict, bytes]:
     after = _window_capture(window)
     if after != before or _live_pointer_layout() != layout:
         raise MirrorError('unavailable', 'window changed during capture')
+    all_boxes, pw_status = mask.after_capture(rect, boxes, pw_status, window=window)
     if boxes:
-        boxes_after, status_after = mask.password_boxes(rect, window=window)
-        all_boxes = [*boxes, *boxes_after]
-        pw_status = mask.combine_status(pw_status, status_after, all_boxes)
         try:
             png = mask.ppm_to_png(mask.paint_ppm(ppm, all_boxes, rect))
         except ValueError as exc:

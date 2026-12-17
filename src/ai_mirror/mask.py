@@ -137,8 +137,10 @@ def password_boxes(rect: tuple[int, int, int, int], *,
     app_pid: int | None = None
     frame_state: tuple[str, dict | None] = ('none', None)
 
+    skip_children = set()
     try:
-        for _node_id, acc, level, Atspi, withheld in a11y._walk(None, MAX_DEPTH, enable=False):
+        for node_id, acc, level, Atspi, withheld in a11y._walk(None, MAX_DEPTH, enable=False,
+                                                               skip_children=skip_children):
             visited += 1
             if visited > MAX_NODES or time.monotonic() >= deadline:
                 incomplete = True
@@ -157,8 +159,8 @@ def password_boxes(rect: tuple[int, int, int, int], *,
                 raw_pid = a11y._call(acc.get_process_id)
                 pid = raw_pid if type(raw_pid) is int and raw_pid > 0 else app_pid
                 frame_state = _match_window(pid, app_name, frame_name, covered_keys, all_windows)
-                continue
-            if frame_state[0] == 'outside':
+                if frame_state[0] == 'outside':
+                    skip_children.add(node_id)
                 continue
             role = a11y._call(acc.get_role_name, '')
             if not a11y._is_password(role):
@@ -179,10 +181,14 @@ def password_boxes(rect: tuple[int, int, int, int], *,
     return boxes, ('hidden' if boxes else 'none')
 
 
-def combine_status(first: str, second: str, boxes: list) -> str:
-    if first == 'not_checked' or second == 'not_checked':
-        return 'not_checked'
-    return 'hidden' if boxes else 'none'
+def after_capture(rect, boxes, status, *, window=None):
+    after, second = password_boxes(rect, window=window)
+    if not boxes and after:
+        return [], 'not_checked'  # The fast capture has already taken the unmasked frame.
+    combined = boxes + after
+    if 'not_checked' in (status, second):
+        return combined, 'not_checked'
+    return combined, 'hidden' if combined else 'none'
 
 
 def parse_ppm(data: bytes) -> tuple[int, int, int, int]:

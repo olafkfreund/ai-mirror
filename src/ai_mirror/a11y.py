@@ -183,8 +183,8 @@ def _showing(acc, Atspi) -> bool:
     return state_set is None or _call(lambda: state_set.contains(Atspi.StateType.SHOWING), True)
 
 
-def _walk(app: str | None, depth: int, enable: bool = True):
-    """Yield (id, accessible, level) depth-first over showing nodes."""
+def _walk(app: str | None, depth: int, enable: bool = True, *, skip_children: set[str] | None = None):
+    """Walk showing nodes depth-first. Add a yielded id to skip_children to prune it."""
     Atspi = _atspi()
     # enable_bus writes org.a11y.Status over busctl. A caller that promises
     # to only observe -- the index -- must be able to decline that.
@@ -218,7 +218,7 @@ def _walk(app: str | None, depth: int, enable: bool = True):
             if withheld is None and level == 1:
                 withheld = privacy.kind(root_name, _call(acc.get_name, '') or '')
             yield node_id, acc, level, Atspi, withheld
-            if withheld:
+            if withheld or (skip_children and node_id in skip_children):
                 continue  # yielded as a fact, never descended into
             if level < depth:
                 children = []

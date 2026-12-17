@@ -112,10 +112,8 @@ def _recognise(region: list[int], engine: list[str], language: str | None, *,
         if grim.returncode:
             raise MirrorError('unavailable', 'grim failed to capture the region')
         image = grim.stdout
+        all_boxes, pw_status = mask.after_capture(rect, boxes, pw_status)
         if boxes:
-            boxes_after, status_after = mask.password_boxes(rect)
-            all_boxes = [*boxes, *boxes_after]
-            pw_status = mask.combine_status(pw_status, status_after, all_boxes)
             try:
                 image = mask.paint_ppm(image, all_boxes, rect)
             except ValueError as exc:

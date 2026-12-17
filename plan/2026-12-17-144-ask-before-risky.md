@@ -390,6 +390,8 @@ Revert the merge commit. `ask.json` is a runtime file and needs no cleanup. An o
 safe: an ask it cannot show lapses and denies.
 
 ## Deviations
+- Step 2, after the Claude diff review (F3): the no-box fast path now reads the boxes again after the capture; if a box appeared, the result is `not_checked` (nothing painted). The plan said that path stays untouched; this only makes the reported result more cautious.
+- Step 2, after the Claude diff review (F4): the a11y walk no longer descends into frames outside the capture area, so the node and time budget is spent on windows that can be in the picture.
 
 ## Evidence
 
@@ -399,6 +401,8 @@ safe: an ask it cannot show lapses and denies.
 - 2 red: `python3 -B -m unittest discover -s tests -p test_capture_password.py` on 1b6f2bd with the new test → FAILED (failures=1, errors=7)
 - 3: `env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SYSTEM_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS nix run .#compositor-check` → exit 0; GTK entry (40, 40, 220, 48) black, adjacent area light, password_fields=hidden
 - 3 red: the same command in a copy of 1b6f2bd (6acf933^) with step 3's guest case → exit 1; AssertionError: expected password entry pixels are black (10560 non-black pixels)
+- 2: `python3 -B -m unittest discover -s tests -p test_capture_password.py -k off_area_frame -k password_appearing_during` → OK (after the F3/F4 fixes); full suite OK
+- 2 red: the same two tests against f84561b's code → FAILED (failures=7): ([], 'not_checked') != ([(120, 80, 80, 20)], 'hidden'); 'none' != 'not_checked'
 
 ## Review triage
 
