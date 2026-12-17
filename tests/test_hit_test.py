@@ -17,6 +17,30 @@ class HitTest(Base):
             stub.start()
             self.addCleanup(stub.stop)
 
+    def test_private_overlap(self):
+        self.rows.append(dict(self.win, address='0xbb', private='credential prompt'))
+        with self.assertRaises(control.MirrorError) as err:
+            self.batch(['M 5 5'], None)
+        self.assertEqual(err.exception.code, 'sensitive')
+        self.assertEqual(self.helper.sent, ['C'])
+
+    def test_fullscreen_bounds(self):
+        self.win['fullscreen'] = True
+        self.assertEqual(host.window_at(60, 60, self.rows, []), (None, 'no_window'))
+
+    def test_ipc_failure_after_delivery(self):
+        for method in ('windows', 'layers', 'cursor_position', 'focused_address'):
+            with self.subTest(method=method):
+                self.helper = FakeHelper()
+                focus = method == 'focused_address'
+                lines = ['B 272 1', 'T hello'] if focus else ['W 0', 'S 0 1']
+                with patch.object(host, method, side_effect=OSError('IPC failed')):
+                    with self.assertRaises(control.MirrorError) as err:
+                        self.batch(lines, '0xaa' if focus else None)
+                self.assertEqual(err.exception.code, 'unavailable')
+                self.assertEqual(err.exception.details['delivered'], 1)
+                self.assertEqual(self.helper.sent, (['B 272 1'] if focus else []) + ['C'])
+
     def test_stacking(self):
         tiled = self.win
         floating = dict(tiled, address='0xbb', floating=True)

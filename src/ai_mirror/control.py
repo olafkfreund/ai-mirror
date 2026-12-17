@@ -1262,13 +1262,23 @@ def _highlight_box(point, hit_window, surface) -> list[int]:
     return [x - half, y - half, HIGHLIGHT_BOX, HIGHLIGHT_BOX]
 
 
+_IPC_ERRORS = (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+
+
+def _pointer_query(query, *args):
+    try:
+        return query(*args)
+    except _IPC_ERRORS as exc:
+        raise MirrorError('unavailable', 'could not check the pointer target') from exc
+
+
 def _recheck_line(line, window, layout, target, buttons, generation, cancel, release, prior_surface, mark_address=None):
     if cancel:
         cancel.check()
     pointer = line.startswith(('M ', 'B ', 'S '))
     surface = hit = hit_window = point = box = None
     closed = False
-    layers = host.layers() if pointer and window and prior_surface is None else None
+    layers = _pointer_query(host.layers) if pointer and window and prior_surface is None else None
     if window is not None:
         try:
             surface = _require_target(window, pointer_layers=layers)
@@ -1282,16 +1292,22 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
                 raise
     if layout is not None and _live_pointer_layout() != layout:
         raise MirrorError('stale_frame', 'desktop layout changed during the batch')
-    if pointer and (surface is None or target):
+    if pointer:
         moving = line.startswith('M ')
-        x, y = map(int, line[2:].split()) if moving else host.cursor_position()
+        x, y = map(int, line[2:].split()) if moving else _pointer_query(host.cursor_position)
         point = (x, y)
+    if pointer and (surface is None or target):
         if (moving and not buttons) or (not moving and (line.startswith('S ') or line.endswith(' 1'))):
             _frame_target(target, x, y)
         if surface is None and not closed:
-            rows = host.windows()
-            address, reason = host.window_at(x, y, rows, layers if layers is not None else host.layers())
-            if any(w['address'] == address and privacy.of(w) for w in rows):
+            rows = _pointer_query(host.windows)
+            if layers is None:
+                layers = _pointer_query(host.layers)
+            address, reason = _pointer_query(host.window_at, x, y, rows, layers)
+            private = [w for w in rows if privacy.of(w)]
+            if (any(w['address'] == address for w in private)
+                    or (window is None and private and privacy.covering(
+                        (x, y, 1, 1), private, _pointer_query(host.visible_workspaces)))):
                 raise MirrorError('sensitive', 'pointer hit a private window')
             hit = {'address': address, 'reason': reason}
             if mark_address and address != mark_address:
@@ -1300,8 +1316,6 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
                 reason = 'other_window' if address is not None else reason
                 raise MirrorError('wrong_target', f'pointer does not hit {window}: {reason}', {'reason': reason})
             hit_window = next((w for w in rows if w.get('address') == address), None)
-    elif pointer and line.startswith('M '):
-        point = tuple(map(int, line[2:].split()))
     if point is not None:
         box = _highlight_box(point, hit_window, surface)
     if cancel:
@@ -1384,6 +1398,8 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
                         focused = host.focused_address(timeout=remaining)
                     except subprocess.TimeoutExpired:
                         focused = None
+                    except _IPC_ERRORS as exc:
+                        raise MirrorError('unavailable', 'could not check the focused window') from exc
                     if focused == window and time.monotonic() <= deadline:
                         break
                     if cancel:
@@ -1412,9 +1428,13 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
                         cancel.wait(HIGHLIGHT_PAUSE)
                     else:
                         time.sleep(HIGHLIGHT_PAUSE)
-                    surface, hit, gone, _, _ = _recheck_line(
+                    highlighted_hit = hit
+                    surface, hit, gone, checked_point, _ = _recheck_line(
                         line, window, layout, target, buttons, generation, cancel, release, prior_surface,
                         mark_address)
+                    if window is None and not mark_address and (
+                            hit['address'] != highlighted_hit['address'] or checked_point != point):
+                        raise MirrorError('wrong_target', 'target changed during the highlight')
             closed |= gone
             if hit:
                 last_hit = hit
@@ -1607,9 +1627,8 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
                             stdin=subprocess.DEVNULL)
     if result.returncode:
         raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
-    try:
-        if marks:
-            png_data, extra['marks'] = _marked_capture(result.stdout, [x, y, width, height], window, marks)
+
+    def check_capture():
         if window is None:
             check_area()
         else:
@@ -1618,6 +1637,12 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
             check_opened(window is not None)
         if track_layout and (window is not None and after != prepared or _live_pointer_layout() != layout):
             raise MirrorError('stale_frame', 'desktop layout or window changed during capture')
+
+    try:
+        check_capture()
+        if marks:
+            png_data, extra['marks'] = _marked_capture(result.stdout, [x, y, width, height], window, marks)
+            check_capture()
     except Exception:
         if not marks:
             dest.unlink(missing_ok=True)

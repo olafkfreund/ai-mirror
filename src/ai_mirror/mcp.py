@@ -522,7 +522,7 @@ def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
                 return {'content': [content], 'isError': False}
         if name == 'screenshot':
             if args.get('compare') and 'marks' in args:
-                raise ValueError('marks cannot be combined with compare')
+                raise MirrorError('invalid', 'marks cannot be combined with compare')
             if args.get('compare'):
                 return {'content': compare_capture(args, observation), 'isError': False}
             if 'generation' in args:

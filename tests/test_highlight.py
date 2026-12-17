@@ -57,6 +57,29 @@ class TargetHighlight(Base):
         self.assertEqual(events[1][2], expected)
         self.assertEqual(self.target_path().stat().st_mode & 0o777, 0o600)
 
+    def test_untargeted_change_during_highlight(self):
+        for change in ('address', 'point'):
+            with self.subTest(change=change):
+                self.helper = FakeHelper()
+                def move(_seconds):
+                    if change == 'address':
+                        self.win['address'] = '0xbb'
+                    else:
+                        host.cursor_position.return_value = (11, 20)
+                with patch.object(control.time, 'sleep', side_effect=move):
+                    with self.assertRaisesRegex(control.MirrorError, 'target changed during the highlight') as err:
+                        control.run_batch(['B 272 1'], self.gen, self.helper)
+                self.assertEqual(err.exception.code, 'wrong_target')
+                self.assertEqual(self.helper.sent, ['C'])
+
+    def test_layer_button_and_scroll_highlight(self):
+        layer = dict(address='0xcc', rect=[0, 0, 50, 50], namespace='panel', level=3)
+        for line in ('B 272 1', 'S 0 1'):
+            with patch.object(control, '_require_target', return_value=layer), patch.object(control.time, 'sleep') as pause:
+                control.run_batch([line], self.gen, self.helper, window='0xcc')
+            pause.assert_called_once_with(control.HIGHLIGHT_PAUSE)
+            self.assertEqual(json.loads(self.target_path().read_text())['box'], layer['rect'])
+
     def test_bare_point_uses_24px_square(self):
         self.rows.clear()
         with patch.object(control, 'now', return_value=500.0), \

@@ -26,6 +26,19 @@ class Marks(Base):
         response = mcp.call_tool('input', {'frame': 'f1', 'actions': [dict(type='click', mark='e1', **extra)]})
         return json.loads(response['content'][0]['text'])
 
+    def test_compare_rejects_marks(self):
+        result = mcp.call_tool('screenshot', {'marks': True, 'compare': True})
+        self.assertEqual(json.loads(result['content'][0]['text']).get('code'), 'invalid')
+
+    def test_private_capture_never_processed_for_marks(self):
+        host.windows.side_effect = [[], [dict(private='credential prompt', workspace='1', at=[0, 0], size=[10, 10])]]
+        with patch.object(host, 'visible_workspaces', return_value={'1'}), patch.object(host, 'check_display'), \
+             patch.object(control.subprocess, 'run', return_value=Mock(returncode=0)), \
+             patch.object(control, '_marked_capture', return_value=(b'', {})) as process:
+            with self.assertRaisesRegex(control.MirrorError, 'sensitive'):
+                control.screenshot(control.root() / 'marks.png', region=[0, 0, 10, 10], marks='ocr')
+        process.assert_not_called()
+
     def test_global_centre(self):
         self.assertTrue(self.click()['ok'])
         self.assertEqual(self.batch.call_args.args[0][0], 'M -580 25')

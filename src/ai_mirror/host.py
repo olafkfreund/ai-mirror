@@ -353,9 +353,11 @@ def window_at(x, y, windows, layers):
             if same_monitor:
                 return None, 'ambiguous'
             continue
+        if not contains(rect):
+            continue
         if win.get('fullscreen') and same_monitor:
             full.append(win['address'])
-        elif contains(rect):
+        else:
             group = floating if win.get('floating') or win.get('pinned') else tiled
             group.append(win['address'])
     candidates = full + floating or tiled
