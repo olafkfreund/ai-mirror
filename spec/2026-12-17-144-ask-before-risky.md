@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 144
 intent: intent/2026-12-17-144-ask-before-risky.md
 ---
