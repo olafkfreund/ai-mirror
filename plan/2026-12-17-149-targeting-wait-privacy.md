@@ -522,6 +522,9 @@ each step's red and green runs, writes the step's docs, and commits.
 - 6 red: `PYTHONPATH=tests python3 -B -m unittest test_wait_predicates test_wait_events` on 6820d7a with the new tests → FAILED (failures=2, errors=14)
 - 6: same command → OK; `python3 -B -m unittest discover -s tests` → OK
 - O6: tests/test_wait_predicates.py
+- review fixes red: each fix set's tests on the tree before it → image/wait FAILED (failures=8, errors=3); a11y FAILED (failures=3); control FAILED (failures=7, errors=4)
+- review fixes: each set's targeted tests → OK; `python3 -B -m unittest discover -s tests` → OK after each (220f848, 9d08575, and the control fix commit)
+- PR A full checks on b51cfb6: `nix flake check` → exit 0; `nix build .#ai-mirror .#ai-mirror-input .#plugin` → exit 0; `nix run .#compositor-check` (clean env) → exit 0
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage
@@ -536,3 +539,21 @@ each step's red and green runs, writes the step's docs, and commits.
 - codex r1 F7 O6 poll swallows sensitive; element needs name or role => fixed (step 6)
 - codex r1 F8 O9 needs the comparison capture change => fixed (step 8 owns control.comparison_capture)
 - codex r1 F9 shared docs and entry points, step 5 vs 7 order, omitted spec details => fixed (manager owns docs; 5 after 7, 6 after 5; details carried into steps)
+- codex-diff r1: 7 findings
+- codex-diff r1 C1 [blocker] Collection results matched to vetted frames by index; a reordered private frame could leak => fixed (9d08575: identity check on the top ancestor)
+- codex-diff r1 C2 [blocker] labelled_by read label names from withheld frames => fixed (9d08575)
+- codex-diff r1 C3 [blocker] an untargeted click could land on a window other than the highlighted one => fixed (control fix: refuse when the hit or point changed during the highlight)
+- codex-diff r1 C4 layer-target button and scroll lines skipped the highlight => fixed (control fix: the cursor is resolved for B/S)
+- codex-diff r1 C5 Collection resolved every match before the first => fixed (9d08575: incremental)
+- codex-diff r1 C6 changed_box kept per-pixel coordinate lists => fixed (220f848: extents only)
+- codex-diff r1 C7 the live O3 and O7 evidence was missing => fixed (live checks recorded under Evidence before the PR)
+- agy-diff r1: 9 findings
+- agy-diff r1 A1 [blocker] an ambiguous untargeted hit over a private window was sent => fixed (control fix: any private window containing the point refuses)
+- agy-diff r1 A2 label drew no black background => fixed (220f848)
+- agy-diff r1 A3 marks a11y and OCR ran before the post-capture privacy checks => fixed (control fix)
+- agy-diff r1 A4 deadline or cancel inside a read predicate reported as unavailable => fixed (220f848)
+- agy-diff r1 A5 changed_box too slow for settled => fixed (220f848: identical fast path, row comparison, timing test)
+- agy-diff r1 A6 a fullscreen window counted for points outside its rect => fixed (control fix)
+- agy-diff r1 A7 IPC errors in the recheck escaped without delivered counts => fixed (control fix: wrapped as unavailable)
+- agy-diff r1 A8 image bounds raised struct.error => fixed (220f848)
+- agy-diff r1 A9 marks with compare raised ValueError, not invalid => fixed (control fix)
