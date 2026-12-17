@@ -482,9 +482,13 @@ each step's red and green runs, writes the step's docs, and commits.
 
 ## Deviations
 
-None yet.
+- Step 1 (Codex): an image is `bytes` with an 8-byte big-endian width and height header followed by RGB, and each operation returns a new copy. The manager added the `sys.path` line that the other test modules use to `tests/test_image.py`; without it the plan's `PYTHONPATH=tests` command failed to import `ai_mirror`.
 
 ## Evidence
+
+- 1 red: `PYTHONPATH=tests python3 -B -m unittest test_image` on c38ad41 → FAILED (errors=1: no module image)
+- 1: `PYTHONPATH=tests python3 -B -m unittest test_image` → OK; `python3 -B -m unittest discover -s tests` → OK
+- O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage
 
