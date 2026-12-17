@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 149
 author: olafkfreund
 ---
@@ -92,6 +92,8 @@ waste turns and fail in predictable ways:
   not yet merged). It is rebased onto master after #147 merges.
 
 ## Open questions
+
+Settled at approval (2026-12-17): the owner took every recommendation below.
 
 1. **One PR or two?** Recommendation: two PRs under this one intent.
    - A: O1–O4, O6, O7, O9 and O10.
