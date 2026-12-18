@@ -1024,7 +1024,7 @@ class Helper:
 HELPER = Helper()
 
 
-def _require_focus(window: str) -> None:
+def _require_focus(window: str, snapshot) -> None:
     """Refuse unless the focused window is exactly the one the caller named.
 
     Refuses with `wrong_target`, not `stale_generation` (#31): nothing has been
@@ -1047,7 +1047,7 @@ def _require_focus(window: str) -> None:
         raise MirrorError('wrong_target',
                           f'focus is {focused or "no window"}, not {window}; input was NOT sent. '
                           'Observe again and target the window you mean.')
-    _refuse_new_surfaces(window)
+    _refuse_new_surfaces(window, snapshot)
 
 
 KEYBOARD_LEVEL = 2  # top and overlay; a surface below cannot take the keyboard from a window
@@ -1133,7 +1133,14 @@ def _furniture(mapped: list[dict]) -> tuple[set[str], list[str]] | None:
     return {address for address, _ in still}, departed
 
 
-def _refuse_new_surfaces(window: str) -> None:
+def _blocked_by(message, surfaces):
+    blocking = [{key: row.get(key) for key in ('namespace', 'address', 'interactivity')}
+                for row in surfaces]
+    return MirrorError('wrong_target', message + ' wait for it to close (`wait --layer <namespace> --absent`), '
+                       'or type into it with `--window <its address>`.', {'blocking': blocking})
+
+
+def _refuse_new_surfaces(window: str, snapshot) -> None:
     """Refuse a window-addressed keystroke while a surface mapped since the grant is up.
 
     The focused window is not the whole answer to "where will this land": an
@@ -1148,7 +1155,7 @@ def _refuse_new_surfaces(window: str) -> None:
     has up.
     """
     try:
-        mapped = host.layers()
+        mapped = host.layers() if snapshot is None else snapshot
     except (RuntimeError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
         state = read_state()
         if state.get('grant_generation', state.get('generation')) != state.get('generation'):
@@ -1159,7 +1166,8 @@ def _refuse_new_surfaces(window: str) -> None:
         return
     still, departed = furniture
     new = [one for one in mapped
-           if one.get('level', 0) >= KEYBOARD_LEVEL and one['address'] not in still]
+           if one.get('level', 0) >= KEYBOARD_LEVEL and one['address'] not in still
+           and one.get('interactivity') != 0]
     if new:
         # Two shapes, and the second is the more suspicious: something that was
         # part of the desktop when control was granted, went, and is back (#39).
@@ -1174,10 +1182,7 @@ def _refuse_new_surfaces(window: str) -> None:
             parts.append(f'{_names(returned)} went away and came back since control was granted, '
                          'so it no longer counts as part of the desktop')
         may = 'It may hold the keyboard' if len(new) == 1 else 'Any of them may hold the keyboard'
-        go = 'Wait for it to go' if len(new) == 1 else 'Wait for them to go'
-        raise MirrorError('wrong_target',
-                          f'{"; ".join(parts)}. {may}, so input for window {window} was NOT sent. '
-                          f'{go}, or pass an address above as the window to type into it.')
+        raise _blocked_by(f'{"; ".join(parts)}. {may}, so input for window {window} was NOT sent;', new)
 
 
 def _require_layer(layer: dict, layers: list[dict]) -> str | None:
@@ -1210,25 +1215,25 @@ def _require_layer(layer: dict, layers: list[dict]) -> str | None:
     furniture = _furniture(layers)
     rivals = [other for other in layers
               if other['address'] != layer['address']
+              and other.get('interactivity') != 0
               and (other['level'] > layer['level']
                    or (other['level'] == layer['level']
                        and (furniture is None
                             or other['address'] not in furniture[0])))]
     if rivals:
         names = ', '.join(f'{r["namespace"] or "?"} ({r["address"]})' for r in rivals)
-        raise MirrorError('wrong_target',
-                          f'another surface is open at the same level or above: {names}; '
-                          f'cannot tell which has the keyboard, so input was NOT sent. '
-                          'Close it, or wait for it to go, and observe again.')
+        raise _blocked_by(f'another surface is open at the same level or above: {names}; '
+                          'cannot tell which has the keyboard, so input was NOT sent;', rivals)
     return focused
 
 
-def _require_target(window: str, *, pointer_layers=None) -> dict | None:
+def _require_target(window: str, *, pointer_layers=None, keyboard=True) -> dict | None:
     """Verify a layer target, or require window focus for keyboard input.
 
     Pointer callers supply the layer snapshot used for their window hit-test.
     """
-    layers = pointer_layers
+    snapshot = host.layer_keyboard() if keyboard else None
+    layers = snapshot if pointer_layers is None else pointer_layers
     if layers is None:
         try:
             layers = host.layers()
@@ -1239,7 +1244,7 @@ def _require_target(window: str, *, pointer_layers=None) -> dict | None:
             focused = _require_layer(layer, layers)
             return dict(layer, focused_window=focused)
     if pointer_layers is None:
-        _require_focus(window)
+        _require_focus(window, snapshot)
     return None
 
 
@@ -1358,7 +1363,7 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
     layers = _pointer_query(host.layers) if pointer and window and prior_surface is None else None
     if window is not None:
         try:
-            surface = _require_target(window, pointer_layers=layers)
+            surface = _require_target(window, pointer_layers=layers, keyboard=not pointer)
         except MirrorError as exc:
             if release and exc.code == 'wrong_target':
                 try:
@@ -1563,7 +1568,7 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
         # the keystrokes; whether the application took them, and whether the
         # task happened, are things only a fresh observation can say.
         if surface:
-            where = f'surface {surface["namespace"]} ({window}), the topmost surface on screen'
+            where = f'surface {surface["namespace"]} ({window})'
             if surface.get('focused_window'):
                 where += (f'; window {surface["focused_window"]} still holds focus, so if that '
                           'surface does not take the keyboard these keys landed in that window')

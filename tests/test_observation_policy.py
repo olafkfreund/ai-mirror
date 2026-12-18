@@ -373,7 +373,8 @@ class RestrictedActions(MCPFixtures):
     def test_partial_input_error_preserves_counts_without_desktop_details(self):
         control.set_observation_policy('paused')
         error = control.MirrorError('wrong_target', SECRET, {'delivered': 1, 'of': 3,
-                                    'actions_completed': 0, 'actions_total': 1, 'window': SECRET})
+                                    'actions_completed': 0, 'actions_total': 1, 'window': SECRET,
+                                    'blocking': [{'namespace': SECRET, 'address': SECRET, 'interactivity': 2}]})
         with patch.object(control, 'run_batch', side_effect=error):
             result = self.result('input', self.input, error=True)
         self.assertEqual((result['code'], result['delivered'], result['of']), ('wrong_target', 1, 3))
