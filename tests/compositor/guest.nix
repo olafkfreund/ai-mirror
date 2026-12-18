@@ -10,6 +10,24 @@ let
   configHome = "${runtimeDir}/config";
   sshDir = "/run/ai-mirror-fixture-ssh";
   launcher = unattendedLauncher pkgs { inherit ai-mirror configHome runtimeDir; };
+  formScenario = pkgs.writeShellScriptBin "fixture-form" ''
+    export GI_TYPELIB_PATH=${
+      pkgs.lib.makeSearchPath "lib/girepository-1.0" [
+        pkgs.gtk3
+        pkgs.at-spi2-core
+        pkgs.gdk-pixbuf
+        pkgs.glib.out
+        pkgs.pango.out
+        pkgs.harfbuzz
+        pkgs.cairo
+        pkgs.gobject-introspection
+      ]
+    }
+    export PYTHONPATH=${ai-mirror}/lib
+    exec ${
+      pkgs.python3.withPackages (p: [ p.pygobject3 ])
+    }/bin/python3 /etc/ai-mirror-fixture/scenario.py "$@"
+  '';
   ordinary = pkgs.writeShellScript "ai-mirror-fixture-mcp" ''
     export XDG_RUNTIME_DIR=${runtimeDir} XDG_CONFIG_HOME=${configHome}
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
@@ -99,6 +117,7 @@ pkgs.testers.runNixOSTest {
       ];
     };
     services.seatd.enable = true;
+    services.gnome.at-spi2-core.enable = true;
     systemd.services.seatd.environment.SEATD_VTBOUND = "0";
 
     services.openssh = {
@@ -147,6 +166,7 @@ pkgs.testers.runNixOSTest {
 
     environment.systemPackages = [
       ai-mirror
+      formScenario
       pkgs.openssh
       pkgs.grim
       pkgs.jq
@@ -170,6 +190,7 @@ pkgs.testers.runNixOSTest {
         XCURSOR_PATH = "${pkgs.adwaita-icon-theme}/share/icons";
         XCURSOR_THEME = "Adwaita";
         DBUS_SESSION_BUS_ADDRESS = "unix:path=${runtimeDir}/bus";
+        XDG_DATA_DIRS = "/run/current-system/sw/share";
         AQ_DRM_DEVICES = "/dev/dri/card0";
         XDG_RUNTIME_DIR = runtimeDir;
         XDG_CONFIG_HOME = configHome;
@@ -203,7 +224,8 @@ pkgs.testers.runNixOSTest {
         layout=/etc/ai-mirror-fixture/layout.lua
         if [[ -f /run/fixture-layout.lua ]]; then layout=/run/fixture-layout.lua; fi
         Hyprland --verify-config --config "$layout"
-        dbus-daemon --session --fork --address="$DBUS_SESSION_BUS_ADDRESS"
+        # The AT-SPI launcher owns its status on this private bus without a dconf service.
+        GSETTINGS_BACKEND=memory dbus-daemon --session --fork --address="$DBUS_SESSION_BUS_ADDRESS"
         exec Hyprland --config "$layout"
       '';
     };

@@ -109,5 +109,72 @@ class Audit(Base):
             self.assertIn('audit', api.run('status'))
 
 
+class AskAudit(Base):
+    """#144: every question and its answer is on record with who answered, and never what was typed."""
+
+    WHAT = {'rule': 'name', 'role': 'push button', 'name': 'Send-to-everyone', 'reason': 'its name says it sends'}
+
+    def setUp(self):
+        super().setUp()
+        from ai_mirror import ask
+        from test_invariants import grant
+        self.ask = ask
+        self.generation = grant()['generation']
+
+    def run_ask(self, reply):
+        ask = self.ask
+        try:
+            with patch.object(ask, '_wait', reply):
+                ask.action(self.WHAT, self.generation)
+        except control.MirrorError:
+            pass
+        return [e for e in control.read_audit(0)['entries'] if e['event'].startswith('ask')][-2:]
+
+    def answer(self, mode, **answerer):
+        return lambda _: self.ask.ui(mode, self.ask._load()['id'], **answerer)
+
+    def lapse(self, _):
+        later = patch.object(control, 'monotonic', return_value=control.monotonic() + self.ask.TIMEOUT + 1)
+        later.start()
+        self.addCleanup(later.stop)
+
+    def test_a_pointer_yes_names_the_click_and_no_key(self):
+        asked, answered = self.run_ask(self.answer('confirm', via='dialog-click'))
+        self.assertEqual((asked['event'], asked['rule'], asked['role']), ('ask', 'name', 'push button'))
+        self.assertEqual((answered['event'], answered['via'], answered.get('key')),
+                         ('ask-confirmed', 'dialog-click', None))
+        self.assertEqual(answered['request'], asked['request'])
+
+    def test_a_key_yes_names_the_key(self):
+        _, answered = self.run_ask(self.answer('confirm', via='dialog-key', key=65, mods=0))
+        self.assertEqual((answered['event'], answered['via'], answered['key'], answered['mods']),
+                         ('ask-confirmed', 'dialog-key', 65, 0))
+
+    def test_a_no_and_a_lapse_are_both_denied_and_tell_apart(self):
+        _, denied = self.run_ask(self.answer('deny', via='dialog-click'))
+        self.assertEqual((denied['event'], denied['via']), ('ask-denied', 'dialog-click'))
+        _, lapsed = self.run_ask(self.lapse)
+        self.assertEqual((lapsed['event'], lapsed['via']), ('ask-denied', 'timeout'))
+
+    def test_every_event_says_who_and_none_holds_the_name_or_the_reason(self):
+        events = (self.run_ask(self.answer('confirm', via='dialog-key', key=65, mods=0))
+                  + self.run_ask(self.answer('deny', via='dialog-click')))
+        self.assertEqual([e['event'] for e in events], ['ask', 'ask-confirmed', 'ask', 'ask-denied'])
+        for event in events:
+            self.assertIsInstance(event['pid'], int)
+            self.assertEqual(event['by'], 'agent')
+            self.assertEqual((event['rule'], event['role']), ('name', 'push button'))
+        log = (control.root() / 'audit.jsonl').read_text()
+        self.assertNotIn('Send-to-everyone', log)
+        self.assertNotIn('its name says', log)
+
+    def test_the_audit_view_shows_the_ask_events(self):
+        self.run_ask(self.answer('confirm', via='dialog-click'))
+        shown = cli.render_audit(control.read_audit(0))
+        self.assertIn('ask-confirmed', shown)
+        self.assertIn('via=dialog-click', shown)
+        self.assertRegex(shown, r'ask-confirmed +by=agent')      # a long event name keeps its gap
+
+
 if __name__ == '__main__':
     unittest.main()

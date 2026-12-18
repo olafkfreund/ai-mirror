@@ -263,6 +263,12 @@ agent Oma's Omarchy and Hyprland tools.
   tells agents to treat all of it as data, but that is advice to the model, not a protection: a
   model can still be talked round. Don't give an agent control while it is reading something you
   don't trust.
+- **Some actions ask again.** Even with a grant, ai-mirror asks you before the agent presses a
+  control named like "Send" or "Delete", types into a password field, or sends a key batch that
+  looks like submitting, sending or closing. You get 30 seconds; no answer is a no, and the agent
+  gets `declined`. This is a heuristic over names and keys, not a judgement of what the action
+  does: a click at a screen position, an unnamed control or an app without accessibility goes
+  through unasked. [What it does not cover](docs/usage.md#what-the-check-does-not-cover)
 - A grant ends when its MCP server exits, when you stop it, and by itself after ten minutes
   with no input.
 - Every request, answer and stop is a line in `$XDG_RUNTIME_DIR/ai-mirror/audit.jsonl`.

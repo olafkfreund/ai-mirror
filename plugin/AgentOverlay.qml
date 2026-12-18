@@ -26,6 +26,10 @@ Item {
   readonly property bool hasTarget: agent && target !== null && targetFresh
                                     && target.generation === controlState.generation
                                     && Array.isArray(target.box) && target.box.length === 4
+
+  property var ask: null
+  readonly property bool currentAsk: agent && ask !== null && ask.phase === "pending"
+                                    && ask.generation === controlState.generation
   property string wantedMode: ""
   property string appliedMode: ""
   property string runningMode: ""
@@ -60,14 +64,17 @@ Item {
   AgentCommand { id: dialogCommand }
   AgentCommand { id: indicatorCommand }
 
+  // Read-only, for doctor. confirmationKinds tells an old overlay, whose asks would lapse unseen (#144).
   IpcHandler {
     target: "ai-mirror"
     function confirmationExecutable(): string { return dialogCommand.executable }
+    function confirmationKinds(): string { return "grant playback ask" }
   }
 
   AgentConfirmDialog {
     request: root.pending ? root.controlState.request
-      : (root.currentAudio && root.audio.phase === "pending" ? root.audio : null)
+      : (root.currentAsk ? root.ask
+      : (root.currentAudio && root.audio.phase === "pending" ? root.audio : null))
     command: dialogCommand
     appearance: root.appearance
     killKey: root.killKey
@@ -90,6 +97,25 @@ Item {
     repeat: true
     running: root.agent && root.audio === null
     onTriggered: audioFile.reload()
+  }
+
+  FileView {
+    id: askFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/ask.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try { root.ask = JSON.parse(String(text() || "")) } catch (e) { root.ask = null }
+    }
+    onLoadFailed: root.ask = null
+  }
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.agent && root.ask === null
+    onTriggered: askFile.reload()
   }
 
   Timer {

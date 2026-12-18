@@ -113,9 +113,9 @@ class Capture(Base):
                                        + struct.pack('>II', 800, 600))
             return SimpleNamespace(returncode=0, stderr='')
 
-        def recognise(*args):
+        def recognise(*args, windows, visible, window):
             grabbed()
-            return TSV
+            return TSV, 'none'
 
         stack = (patch.object(host, 'windows', lambda *a, **k: lists.pop(0) if len(lists) > 1 else lists[0]),
                  patch.object(control.subprocess, 'run', grim), patch.object(ocr, '_recognise', recognise))

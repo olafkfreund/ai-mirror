@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -15,6 +16,8 @@ from test_shell_state import block, done
 
 LIST = ['qs', 'list', '--all']
 CALL = ['qs', 'ipc', '--pid', '42', 'call', 'ai-mirror', 'confirmationExecutable']
+KINDS = CALL[:-1] + ['confirmationKinds']
+ASKS = done('grant playback ask\n')
 SELECTED = block('selected', 42, 'wayland/wayland-1')
 INHERITED = block('inherited', 43, 'wayland/wayland-9')
 
@@ -32,9 +35,9 @@ class ConfirmationDoctor(Base):
         self.enterContext(patch.object(ocr, 'languages', return_value=['eng']))
         self.run_command = self.enterContext(patch.object(subprocess, 'run'))
 
-    def report(self, reply, listing=SELECTED + INHERITED):
+    def report(self, reply, listing=SELECTED + INHERITED, kinds=ASKS):
         self.run_command.reset_mock()
-        self.run_command.side_effect = [done(listing), reply]
+        self.run_command.side_effect = [done(listing), reply, done(listing), kinds]
         return api.run('doctor')['confirmation_helper']
 
     def assert_commands(self, *commands):
@@ -46,9 +49,11 @@ class ConfirmationDoctor(Base):
     def test_exact_match_uses_resolved_display_and_fixed_read_only_call(self):
         path = str(self.launcher.resolve())
         self.assertEqual(self.report(done(path + '\n')),
-                         {'status': 'matching', 'diagnostic_path': path, 'dialog_path': path})
-        self.assert_commands(LIST, CALL)
+                         {'status': 'matching', 'diagnostic_path': path, 'dialog_path': path, 'ask': 'supported'})
+        self.assert_commands(LIST, CALL, LIST, KINDS)
         self.assertNotIn(tuple(CALL[-2:]), shell.READS.values())
+        self.assertNotIn(tuple(KINDS[-2:]), shell.READS.values())
+        self.assertFalse((control.root() / 'ask.json').exists())
         self.assertEqual(os.environ['WAYLAND_DISPLAY'], 'wayland-9')
         self.assertFalse((control.root() / 'state.json').exists())
         self.assertEqual(self.bus_writes, [])
@@ -125,6 +130,35 @@ class ConfirmationDoctor(Base):
         self.assertIn('refresh the standalone overlay', result['reason'])
         self.assert_commands(LIST, CALL)
 
+    def test_an_overlay_without_the_kinds_function_does_not_know_ask(self):
+        # The same executable path as doctor's: only the running overlay's QML is old (#144).
+        for old in (done('Function not found.\n', code=1), done('grant playback\n'),
+                    SimpleNamespace(returncode=1, stdout='', stderr='Function not found.\n')):
+            with self.subTest(old=old):
+                result = self.report(done(str(self.launcher)), kinds=old)
+                self.assertEqual((result['status'], result['ask']), ('matching', 'unsupported'))
+                self.assertEqual(result['dialog_path'], result['diagnostic_path'])
+                self.assertIn('Restart the Omarchy shell', result['ask_reason'])
+                self.assertIn('refresh the standalone overlay', result['ask_reason'])
+                self.assert_commands(LIST, CALL, LIST, KINDS)
+
+    def test_a_kinds_query_that_fails_is_unknown_not_fine(self):
+        # A broken connection is not evidence of an old overlay: only "Function not found" is (codex-diff F6).
+        for failure, reason in ((subprocess.TimeoutExpired(KINDS, 2), 'timed out'),
+                                (FileNotFoundError('qs'), 'Could not run Quickshell'),
+                                (done('', code=1), 'did not answer'),
+                                (done('Failed to connect to the instance\n', code=1), 'did not answer'),
+                                (done('Target not found.\n', code=1), 'did not answer'),
+                                (done(''), 'did not answer')):
+            with self.subTest(failure=failure):
+                result = self.report(done(str(self.launcher)), kinds=failure)
+                self.assertEqual((result['status'], result['ask']), ('matching', 'unknown'))
+                self.assertIn(reason, result['ask_reason'])
+
+    def test_the_overlay_reports_its_kinds_from_a_read_only_function(self):
+        qml = (self.launcher.parents[1] / 'plugin' / 'AgentOverlay.qml').read_text()
+        self.assertIn('function confirmationKinds(): string { return "grant playback ask" }', qml)
+
     def test_missing_qs_and_timeouts_are_unverified(self):
         for replies, reason in (
             ([FileNotFoundError('qs')], 'Could not run Quickshell'),
@@ -150,7 +184,7 @@ class ConfirmationDoctor(Base):
                     self.which.return_value = None if missing else '/unrelated/bin'
                     reply = {'matching': done(str(self.launcher)), 'mismatch': done(sys.executable),
                              'unverified': done('missing method', code=1)}
-                    self.run_command.side_effect = [done(SELECTED), reply[status]]
+                    self.run_command.side_effect = [done(SELECTED), reply[status], done(SELECTED), ASKS]
                     output = io.StringIO()
                     with redirect_stdout(output):
                         self.assertEqual(cli.main(['doctor']), exit_code)

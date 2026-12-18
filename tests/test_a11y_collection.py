@@ -245,6 +245,26 @@ class CollectionParityAndFallback(Base):
         with patch.object(a11y, '_atspi', return_value=spi):
             return a11y.find(**kwargs), spi
 
+    def test_password_subtree_with_collection_and_marks(self):
+        child = FakeNode('secret child', 'button')
+        password = FakeNode('Password', 'password text', child, text=FakeText('secret value'))
+        public = FakeNode('Save', 'button', relations=[
+            FakeRelation(FakeAtspi.RelationType.LABELLED_BY, [password, child])])
+        frame = FakeNode('Document', 'frame', password, public)
+        app = FakeNode('Browser', 'application', frame, pid=42, collection=True)
+        desktop = FakeNode('', 'desktop', app)
+        result, spi = self._run_find(desktop, role='button')
+        self.assertTrue(app.collection.calls)
+        self.assertEqual([row['name'] for row in result['nodes']], ['Save'])
+        self.assertNotIn('labelled_by', result['nodes'][0])
+        result, _ = self._run_find(desktop, name='Password')
+        self.assertEqual(result['nodes'][0]['withheld'], 'password')
+        self.assertNotIn('text', result['nodes'][0])
+        self.windows[0]['workspace'] = '1'
+        with patch.object(a11y, '_atspi', return_value=spi), patch.object(host, 'visible_workspaces', return_value={'1'}):
+            marks = a11y.interactive_in([0, 0, 400, 400], a11y.time.monotonic() + 1)
+        self.assertEqual([mark['name'] for mark in marks], ['Save'])
+
     def test_replaced_frame_at_vetted_index(self):
         old = FakeNode('Document', 'frame')
         private = FakeNode('Revolut - Payments', 'frame', FakeNode('Pay', 'button'))

@@ -111,7 +111,8 @@ class Ocr(Base):
                 patch.object(api.host, 'visible_workspaces', return_value={'4'}), \
                 patch.object(ocr, 'read', return_value={'lines': []}) as read:
             out = api.run('ocr', {'window': '0xabc', 'find': 'x'})
-        read.assert_called_once_with([10, 20, 300, 200], 'x', 50, None, capture_watch=None, stable='abc')
+        read.assert_called_once_with([10, 20, 300, 200], 'x', 50, None, capture_watch=None,
+                                     stable='abc', window='0xabc')
         self.assertIn('generation', out)
         self.assertTrue(out['view_only'])
 
