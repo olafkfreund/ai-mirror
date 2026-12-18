@@ -1417,6 +1417,13 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
             if mark_address and address != mark_address:
                 raise MirrorError('stale_frame', 'mark no longer targets its window')
             if window is not None and address != window:
+                target_row = next((w for w in rows if w.get('address') == window), None)
+                if target_row is not None and target_row.get('workspace') not in _pointer_query(host.visible_workspaces):
+                    raise MirrorError(
+                        'wrong_target',
+                        f'window {window} is on a hidden workspace; bring it up with `window focus {window}`',
+                        {'reason': 'hidden'},
+                    )
                 reason = 'other_window' if address is not None else reason
                 raise MirrorError('wrong_target', f'pointer does not hit {window}: {reason}', {'reason': reason})
             hit_window = next((w for w in rows if w.get('address') == address), None)

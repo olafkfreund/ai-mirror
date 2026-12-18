@@ -242,6 +242,7 @@ Revert the merge commit. `baseline_windows` is an extra key in the state file th
 - 5: `PYTHONPATH=tests python3 -B -m unittest test_grant_scope` → OK (5 tests; the static set of `_ended` reasons matches the plan's list); full suite OK
 - 3: `PYTHONPATH=tests python3 -B -m unittest test_focus_refusal test_verified_input test_hit_test test_handoff test_observation_policy` → OK; full suite OK (969)
 - 3 red: `PYTHONPATH=tests python3 -B -m unittest test_focus_refusal` at 4c06ae5 (test file from the step 3 worktree) → FAILED (failures=3, errors=3); the serialized MCP error exposed the synthetic private address
+- 4: `PYTHONPATH=tests python3 -B -m unittest test_moved_window test_hit_test` → OK (14 tests); full suite OK
 
 ## Review triage
 
