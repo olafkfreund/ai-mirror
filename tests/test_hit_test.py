@@ -82,6 +82,20 @@ class HitTest(Base):
             self.assertEqual(err.exception.code, 'sensitive')
         self.assertEqual(self.helper.sent, ['C', 'C'])
 
+    def test_click_closes_window_on_button_down(self):
+        def close_on_down(line):
+            if line == 'B 272 1':
+                self.rows.clear()
+
+        self.helper.on_cmd = close_on_down
+        lines = ['M 5 5', 'B 272 1', 'B 272 0']
+        result = control.run_batch(lines, self.gen, self.helper, window='0xaa', owners=[0, 0, 0])
+        self.assertEqual(self.helper.sent, lines)
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['acked'], 3)
+        self.assertTrue(result['closed'])
+        self.assertIn('the matching key-up was sent after it closed', result['note'])
+
     def test_click_then_type(self):
         with patch.object(host, 'focused_address', side_effect=['0xbb', '0xaa', '0xaa']):
             self.batch(['B 272 1', 'B 272 0', 'T hello'])
