@@ -52,7 +52,8 @@ def render_audit(result: dict) -> str:
     for e in entries:
         rest = ' '.join(f'{k}={v}' for k, v in sorted(e.items())
                         if k not in ('at', 'event') and v is not None)
-        lines.append(f"{e.get('at', '?'):<26}{e.get('event', '?'):<11}{rest}".rstrip())
+        # (the trailing space keeps a long event name, ask-confirmed, apart from its fields)
+        lines.append(f"{e.get('at', '?'):<26}{e.get('event', '?') + ' ':<11}{rest}".rstrip())
     tail = ''
     if result.get('total', 0) > len(entries):
         tail = f"\n({len(entries)} of {result['total']}; -n 0 for all)\n"
@@ -172,6 +173,22 @@ def main(argv=None):
 
         try:
             print(json.dumps(audio.ui(argv[1], argv[2])))
+            return 0
+        except (MirrorError, ValueError, OSError) as exc:
+            print(json.dumps({'error': {'code': getattr(exc, 'code', 'unavailable'), 'message': str(exc)}}))
+            return 1
+    if argv[:1] == ['_ask-ui']:
+        from . import ask
+
+        answer = argparse.ArgumentParser(prog='ai-mirror _ask-ui')
+        answer.add_argument('action', choices=['confirm', 'deny'])
+        answer.add_argument('id')
+        answer.add_argument('--via', required=True, choices=['dialog-key', 'dialog-click'])
+        answer.add_argument('--key', type=int)
+        answer.add_argument('--mods', type=int)
+        given = answer.parse_args(argv[1:])
+        try:
+            print(json.dumps(ask.ui(given.action, given.id, given.via, given.key, given.mods)))
             return 0
         except (MirrorError, ValueError, OSError) as exc:
             print(json.dumps({'error': {'code': getattr(exc, 'code', 'unavailable'), 'message': str(exc)}}))

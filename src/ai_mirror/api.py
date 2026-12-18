@@ -526,6 +526,16 @@ def _doctor_confirmation_helper(display: str | None) -> dict:
             paths[f'{name}_path'] = str(resolved)
     except PROBE_ERRORS as exc:
         return {'status': 'unverified', 'reason': str(exc)}
+    # The same launcher can sit under an overlay loaded before the `ask` kind existed (#144): there
+    # a risky action's question is never shown and lapses into a refusal. Read-only, like the path.
+    try:
+        if 'ask' in shell.confirmation_kinds(display):
+            paths['ask'] = 'supported'
+        else:
+            paths.update(ask='unsupported', ask_reason='The running overlay cannot show the question asked '
+                         f'before a risky action, so each one is refused after 30 seconds. {shell.OLD_OVERLAY}')
+    except PROBE_ERRORS as exc:
+        paths.update(ask='unknown', ask_reason=str(exc))
     if paths['dialog_path'] == paths['diagnostic_path']:
         return {'status': 'matching', **paths}
     return {'status': 'mismatch', **paths,
@@ -578,6 +588,114 @@ def _generation(args) -> int:
     if type(generation) is not int:
         raise ValueError('generation is required -- from status, windows, a11y_find, a11y_tree or a screenshot frame')
     return generation
+
+
+FOCUS_WAIT = 1.0     # after a yes: how long the target window gets to hold the keyboard again
+CLOSES = re.compile(r'\b(close|kill|killactive|closewindow|forcekillactive|exit|quit|log ?out|logout|'
+                    r'shut ?down|shutdown|reboot|power ?off|poweroff)\b', re.I)
+_CLOSE_BINDS: tuple[tuple, list[str]] | None = None
+
+
+def _close_binds() -> list[str]:
+    """The key combos of every Hyprland bind that closes a window or ends the session (#144).
+
+    From the bind index, by its label or its command: a bind whose command is a
+    Lua function has only its label to go by. Read again only when a config file
+    changed, because the index also asks Hyprland for its bind count.
+    """
+    global _CLOSE_BINDS
+    from . import index
+    try:
+        stamp = tuple(sorted((p.name, p.stat().st_mtime_ns) for p in index.HYPR_DIR.glob('*.lua')))
+        if _CLOSE_BINDS is None or _CLOSE_BINDS[0] != (str(index.HYPR_DIR), stamp):
+            binds = [b['keys'] for b in index.keys()['binds']
+                     if not b.get('computed') and CLOSES.search(f"{b.get('label') or ''} {b.get('command') or ''}")]
+            _CLOSE_BINDS = ((str(index.HYPR_DIR), stamp), binds)
+        return list(_CLOSE_BINDS[1])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []   # no readable config: the built-in close combos still ask
+
+
+_NOT_PROBED = object()
+
+
+def _input_gate(actions, lines, owners, window, generation, cancel, unattended, probe=None):
+    """Ask before a risky batch (#144).
+
+    Returns the lines to send, their owners, the keys they leave down, the keys
+    they assume are down beforehand, and the `confirm` baseline if it was read here.
+
+    Runs after the grant check and before one line is sent. A no raises
+    `declined`, so nothing of the batch is sent.
+    """
+    from . import a11y, ask, risk
+    from .input import key_code
+    held = control.held_keys(generation)
+    typing = bool(window) and needs_window(actions)
+    focus = a11y.focused(window) if typing else None
+    close = _close_binds() if any(line.startswith(('P ', 'K ')) for line in lines) else []
+    reasons, down = risk.input_reasons(actions, focus, held, close)
+    if not reasons:
+        return lines, owners, down, held, _NOT_PROBED
+    baseline = _NOT_PROBED
+    ask.action({'rule': 'input', 'role': focus['role'] if focus else 'unknown',
+                'name': focus['names'][0] if focus else '', 'reason': ' '.join(reasons)},
+               generation, cancel, unattended=unattended is not None)
+    # The question took the keyboard and released every held key. The yes is for this batch, in this
+    # field: the target must hold the keyboard again, and the focused element must be the same one.
+    if typing:
+        deadline = control.monotonic() + FOCUS_WAIT
+        while True:
+            try:
+                control._require_target(window)
+                break
+            except MirrorError:
+                if control.monotonic() >= deadline:
+                    raise
+            if cancel:
+                cancel.check()
+            time.sleep(0.05)
+        # The `confirm` baseline can take a second: read it now, so nothing slow sits between the
+        # element check below and the send.
+        if probe is not None:
+            baseline = probe()
+        again = a11y.focused(window)
+        # The yes was for one element. An app that never shows its focus (many terminals) is held to the
+        # window check above, by the owner's choice (#144); focus that appears or vanishes is a change.
+        if bool(focus) != bool(again):
+            raise MirrorError('wrong_target', 'the focused element could not be read, so the approval cannot '
+                                              'be tied to it; nothing was sent. Use a11y_act on the control '
+                                              'itself, or focus a field that a11y_find can see, then send again')
+        if focus and again['identity'] != focus['identity']:
+            raise MirrorError('stale_node', 'the focused element changed while the question was open; '
+                                            'observe again before sending input')
+    # Only carried modifiers go down again, first, so the combo that runs is the one approved. A carried
+    # ordinary key stays released: pressing it again would be an action nobody approved.
+    mods = sorted(k for k in held if k in risk._MODS)
+    again_down = [f'K {key_code(k)} 1' for k in mods]
+    after = risk.input_reasons(actions, None, mods, close)[1]
+    # The question released every key, so these lines assume nothing is held.
+    return again_down + lines, owners[:1] * len(again_down) + owners, after, set(), baseline
+
+
+def _send_input(actions, lines, owners, window, generation, cancel, unattended, probe, frame):
+    """Judge the batch, then deliver it with the helper state it was judged for."""
+    for attempt in (1, 2):
+        send, send_owners, after, assumed, baseline = _input_gate(
+            actions, lines, owners, window, generation, cancel, unattended, probe)
+        if baseline is _NOT_PROBED and probe is not None:
+            baseline = probe()
+        try:
+            out = control.run_batch(send, generation, window=window, owners=send_owners, cancel=cancel,
+                                    held=assumed, **frame)
+        except MirrorError as exc:
+            # The helper had to be started again and holds nothing now. Nothing was sent: judge the
+            # batch again without the keys it no longer holds. Once is enough; they are forgotten.
+            if exc.code != 'held_changed' or attempt == 2:
+                raise
+            continue
+        control.commit_held(generation, after)
+        return out, baseline
 
 
 def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, can_observe=None,
@@ -726,7 +844,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         elif (not isinstance(region, list) or len(region) != 4 or any(type(v) is not int for v in region)
               or region[2] <= 0 or region[3] <= 0):
             raise ValueError('region must be [x, y, width, height] in layout pixels, width and height positive')
-        options = {'stable': prepared['stable_id']} if window is not None else {}
+        options = {'stable': prepared['stable_id'], 'window': window} if window is not None else {}
         result = ocr.read(region, args.get('find'), args.get('limit', 50), args.get('language'),
                           capture_watch=args.get('_capture_watch'), **options)
         if window is not None:
@@ -773,23 +891,36 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
             lines, owners = encode(actions, with_owners=True)
             pointer_frame = {'frame': args['_frame']} if '_frame' in args else {}
             if confirm is None or not _readback_allowed(can_observe):
-                return control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
+                return _send_input(actions, lines, owners, window, generation, cancel, unattended, None,
+                                   pointer_frame)[0]
             _, timeout, before, finish = confirm
-            try:
-                # Capped apart from timeout: a slow read must not hold the keystroke back.
-                b0 = before(1.0)
-            except Exception as exc:  # noqa: BLE001 - still send; finish reports it
-                b0 = exc
-            out = control.run_batch(lines, generation, window=window, owners=owners, cancel=cancel, **pointer_frame)
+
+            def probe():
+                try:
+                    # Capped apart from timeout: a slow read must not hold the keystroke back.
+                    return before(1.0)
+                except Exception as exc:  # noqa: BLE001 - still send; finish reports it
+                    return exc
+
+            out, b0 = _send_input(actions, lines, owners, window, generation, cancel, unattended, probe,
+                                  pointer_frame)
             return {**out, 'confirm': finish(b0)} if _readback_allowed(can_observe) else out
         if op == 'window':
             return _window(args, cancel=cancel, can_observe=can_observe)
         if op == 'launch':
             return _launch(args, by, generation, cancel=cancel, can_observe=can_observe)
         if op == 'a11y_act':
-            from . import a11y
+            from . import a11y, ask
+
+            def recheck():
+                # At the write itself: a request cancelled after the yes must not write (#144).
+                if cancel:
+                    cancel.check()
+                return control.require_agent(generation, refresh=True)
+
             return a11y.act(args.get('node'), args.get('action'), args.get('text'), args.get('expect'),
                          args.get('timeout'), args.get('value'),
-                         recheck=lambda: control.require_agent(generation, refresh=True),
-                         can_observe=can_observe)
+                         recheck=recheck, can_observe=can_observe,
+                         confirm=lambda what: ask.action(what, generation, cancel,
+                                                         unattended=unattended is not None))
     raise ValueError(f'Unknown operation: {op}')

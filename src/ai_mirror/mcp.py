@@ -255,7 +255,7 @@ def _frame_content(result, image, comparison=None, *, publish):
     global FRAME_NUMBER
     frame = f'f{FRAME_NUMBER + 1}'
     meta = {k: result[k] for k in ('generation', 'owner', 'width', 'height', 'region', 'output')}
-    meta.update({k: result[k] for k in ('window', 'visible', 'view_only', 'note') if k in result})
+    meta.update({k: result[k] for k in ('window', 'visible', 'view_only', 'note', 'password_fields') if k in result})
     meta['frame'] = frame
     if comparison is not None:
         meta['comparison'] = comparison
@@ -483,7 +483,9 @@ def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
             run_args['_capture_watch'] = watch_capture
         if cancel:
             settings['cancel'] = cancel
-        if unattended is not None and name == 'control' and run_args['mode'] == 'agent':
+        # `control agent` arms through the policy; a risky write has nobody to ask and is refused (#144).
+        if unattended is not None and (name in ('input', 'a11y_act')
+                                       or name == 'control' and run_args['mode'] == 'agent'):
             settings['unattended'] = unattended
         if name == 'a11y_act' and 'expect' not in run_args:
             generation = control.read_state()['generation']
@@ -536,7 +538,8 @@ def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
                 return _tool_result({'code': code, 'message': 'Unattended control requires an enabled policy '
                                                              'and owner arming for this session.'}, error=True)
             safe_codes = {'not_owner', 'stale_generation', 'stale_node', 'wrong_target', 'no_such_window',
-                          'not_confirmed', 'unsupported', 'invalid', 'unavailable', 'sensitive', 'ValueError'}
+                          'not_confirmed', 'unsupported', 'invalid', 'unavailable', 'sensitive', 'ValueError',
+                          'declined', 'busy'}
             failure = _action_ack(name, args, details)
             delivered = failure.get('delivered')
             if delivered:

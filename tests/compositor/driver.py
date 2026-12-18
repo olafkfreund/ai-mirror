@@ -48,6 +48,34 @@ def start_qml(name: str, source: str) -> None:
     )
 
 
+def run_ask() -> None:
+    """#144: answer the grant and the three asks in the real dialog, with the real keyboard."""
+    global session_deadline
+    session_deadline = time.monotonic() + 80
+    confirm = layer("omarchy-ai-mirror-confirm")
+    journal = "journalctl -u fixture-ask -o cat --no-pager"
+    fixture.succeed(f"systemd-run --unit fixture-ask {guest_env} fixture-form check-ask", timeout=query)
+
+    def reached(command: str, explanation: str) -> None:
+        while time.monotonic() < session_deadline:
+            if fixture.execute(command, timeout=query)[0] == 0:
+                return
+            if fixture.execute("systemctl is-failed --quiet fixture-ask", timeout=query)[0] == 0:
+                raise AssertionError(f"The ask scenario failed before {explanation}:\n"
+                                     + fixture.succeed(f"{journal} -n 25", timeout=query))
+            time.sleep(0.025)
+        raise AssertionError(f"Timed out waiting for {explanation}")
+
+    for marker, key in (("grant", "a"), ("yes", "a"), ("no", "esc"), ("other", "a")):
+        reached(f"test -f {runtime}/ask-{marker}-request && {confirm}", f"the {marker} dialog")
+        # The real confirmation dialog refuses every key for the first second.
+        time.sleep(1.3)
+        fixture.send_key(key)
+    reached(f"test -f {runtime}/ask-passed", "the three ask cases")
+    print(fixture.succeed(journal, timeout=query))
+    print("Ask before a risky batch: yes delivers, no sends nothing, a changed front window is wrong_target.")
+
+
 def run_scenario(pixel_check: str) -> None:
     global session_deadline
     session_deadline = time.monotonic() + 100
@@ -120,6 +148,7 @@ try:
     frame_layer = layer("omarchy-ai-mirror-frame")
     if not isolation_only:
         fixture.wait_for_unit("sshd.service", timeout=startup)
+        print(fixture.succeed(f"{guest_env} fixture-form check-form", timeout=startup))
         stale_shell = f"{qml}/stale/{entry}"
         start_qml("stale-shell", stale_shell)
         fixture.wait_until_succeeds(frame_layer, timeout=startup)
@@ -136,6 +165,7 @@ try:
     fixture.wait_until_succeeds(frame_layer, timeout=startup)
     if not isolation_only:
         print(fixture.succeed(f"{scenario} matching", timeout=startup))
+        run_ask()
     start_qml("target", f"{qml}/target.qml")
     fixture.wait_until_succeeds(
         f"{hyprctl} clients -j | jq -e 'any(.[]; .title == \"ai-mirror fixture\")'",
@@ -155,7 +185,7 @@ except Exception:
     with suppress(Exception):
         print(fixture.succeed(f"tail -60 {runtime}/hypr/*/hyprland.log || true", timeout=query))
         for unit in ("seatd", "sshd", "fixture-desktop", "fixture-stale-shell", "fixture-stale-scenario",
-                     "fixture-shell", "fixture-target", "fixture-scenario"):
+                     "fixture-ask", "fixture-shell", "fixture-target", "fixture-scenario"):
             print(fixture.succeed(f"journalctl -u {unit} --no-pager -n 30", timeout=query))
         frame = f"{runtime}/failure.png"
         code, _ = fixture.execute(f"{guest_env} grim {frame}", timeout=query)

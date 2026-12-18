@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 
-from . import host, privacy
+from . import host, mask, privacy
 from .control import MirrorError
 
 SCALE = 2  # grim -s 2: tesseract reads small UI text better upscaled
@@ -100,7 +100,10 @@ def match(lines: list[dict], query: str) -> list[dict]:
             if score >= THRESHOLD]
 
 
-def _recognise(region: list[int], engine: list[str], language: str | None, stable: str | None = None) -> str:
+def _recognise(region: list[int], engine: list[str], language: str | None, stable: str | None = None, *,
+               windows: list[dict] | None = None, visible: set[str] | None = None, window=None) -> tuple[str, str]:
+    rect = tuple(region)
+    boxes, pw_status = mask.password_boxes(rect, windows=windows, visible=visible, window=window)
     x, y, width, height = region
     target = ['-T', stable] if stable is not None else ['-g', f'{x},{y} {width}x{height}']
     host.check_display()
@@ -110,42 +113,49 @@ def _recognise(region: list[int], engine: list[str], language: str | None, stabl
                               timeout=30)
         if grim.returncode:
             raise MirrorError('unavailable', 'grim failed to capture the region')
+        image = grim.stdout
+        all_boxes, pw_status = mask.after_capture(rect, boxes, pw_status, window=window)
+        if boxes:
+            try:
+                image = mask.paint_ppm(image, all_boxes, rect)
+            except ValueError as exc:
+                raise MirrorError('unavailable', f'grim returned an invalid PPM frame: {exc}') from None
         options = ['-l', language] if language is not None else []
         done = subprocess.run([engine[0], 'stdin', '-', *engine[1:], *options, '--psm', '11', 'tsv'],
-                              input=grim.stdout,
+                              input=image,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
     except subprocess.TimeoutExpired:
         raise MirrorError('unavailable', 'ocr timed out; read a smaller region or one window') from None
     if done.returncode:
         raise MirrorError('unavailable', 'tesseract failed to read the capture')
-    return done.stdout.decode('utf-8', 'replace')
-
+    return done.stdout.decode('utf-8', 'replace'), pw_status
 
 def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None,
-         capture_watch=None, stable: str | None = None) -> dict:
+         capture_watch=None, stable: str | None = None, window: str | None = None) -> dict:
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError('limit must be 1–200')
     if language is not None and not _valid_language(language):
         raise ValueError('language must be one OCR model such as eng or deu')
     engine = _tesseract()
     check_opened = capture_watch() if capture_watch else None
+    wins, visible = host.windows(), host.visible_workspaces()
 
     # The same refusals a screenshot of this region would get, before and after.
-    def check_area():
+    def check_area(rows, shown):
         if stable is not None:  # api.run rechecks the specific window around this read.
             return
-        refusal = privacy.refuse(tuple(region), host.windows(), host.visible_workspaces())
+        refusal = privacy.refuse(tuple(region), rows, shown)
         if refusal:
             raise MirrorError('sensitive', refusal)
-    check_area()
+    check_area(wins, visible)
     if language is not None and language not in _installed_languages(engine):
         raise MirrorError('unavailable', f'OCR language {language!r} is not installed. '
                           'Run ai-mirror doctor to list the installed models.')
-    tsv = _recognise(region, engine, language, stable)
-    check_area()
+    tsv, pw_status = _recognise(region, engine, language, stable, windows=wins, visible=visible, window=window)
+    check_area(host.windows(), host.visible_workspaces())
     if check_opened:
         check_opened(stable is not None)
     lines = parse(tsv, (region[0], region[1]))
     if find:
         lines = match(lines, find)
-    return {'lines': lines[:limit], 'region': region, 'engine': 'tesseract'}
+    return {'lines': lines[:limit], 'region': region, 'engine': 'tesseract', 'password_fields': pw_status}
