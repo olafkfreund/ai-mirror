@@ -229,7 +229,7 @@ Revert the merge commit. `baseline_windows` is an extra key in the state file th
 
 ## Deviations
 
-None yet.
+- Prerequisites: on 2026-12-18 the owner chose to start before #147, #151 and #153 merge. `feat/150-scoped-consent` merges `feat/149b-mask-handoff` (#153), which carries origin/master (#144) through the stack. Its PR is stacked on #153.
 
 ## Evidence
 
