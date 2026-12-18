@@ -147,8 +147,8 @@ def password_boxes(rect: tuple[int, int, int, int], *,
         return False
 
     try:
-        for node_id, acc, level, Atspi, withheld in a11y._walk(None, MAX_DEPTH, enable=False,
-                                                               skip_children=skip_children, stop=stop):
+        for node_id, acc, level, Atspi, withheld, _origin in a11y._walk(None, MAX_DEPTH, enable=False,
+                                                               skip_children=skip_children, stop=stop, deadline=deadline):
             visited += 1
             if visited > MAX_NODES or time.monotonic() >= deadline:
                 incomplete = True
@@ -181,7 +181,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
                 unplaceable = True
             elif box is not None:
                 boxes.append(box)
-    except (MirrorError, OSError):
+    except (a11y._WalkStopped, MirrorError, OSError):
         return boxes, 'not_checked'
 
     if incomplete or unplaceable or out_of_time:

@@ -19,7 +19,7 @@ from test_a11y_password import FakeAccessible, FakeAtspi, FakeComponent
 from test_capture_comparison import ME, png as make_png
 from test_window_capture import win
 
-from ai_mirror import a11y, control, host, mask, mcp, ocr
+from ai_mirror import a11y, api, control, host, mask, mcp, ocr
 
 
 NON_BLACK = (180, 200, 220)
@@ -169,7 +169,9 @@ class CapturePasswordTests(Base):
         }
         for obj, name, value in (
             (a11y, '_atspi', lambda: self.atspi),
-            (host, 'windows', lambda: list(self.windows)),
+            (host, 'windows', lambda **kw: list(self.windows)),
+            (host, '_live_instances', lambda timeout: {os.environ[host.SIG]: {
+                'wl_socket': os.environ.get('WAYLAND_DISPLAY') or 'wayland-0'}}),
             (host, 'visible_workspaces', lambda: set(self.visible)),
             (host, 'monitors', lambda: list(self.monitors)),
             (host, 'monitor', lambda name=None: self.monitors[0]),
@@ -195,6 +197,7 @@ class CapturePasswordTests(Base):
         calls = []
 
         def run(argv, **kwargs):
+            self.assertEqual(argv[0], 'grim')
             calls.append(argv)
             if on_call:
                 on_call(argv)
@@ -459,6 +462,12 @@ class CapturePasswordTests(Base):
             # 2x scaled box: (20..100, 30..50) * 2 = (40..200, 60..100)
             self.assertEqual(rgb_at(pixels, w, 100, 80), (0, 0, 0))
             self.assertEqual(rgb_at(pixels, w, 10, 10), NON_BLACK)
+
+            with patch.object(host, 'visible_workspaces', return_value=set()):
+                hidden = api.run('ocr', {'window': '0xa'})
+            self.assertEqual(hidden['password_fields'], 'hidden')
+            w, _, pixels = ppm_pixels(tesseract_inputs[-1])
+            self.assertEqual(rgb_at(pixels, w, 100, 80), (0, 0, 0))
 
             # 2. none
             self._set_no_password()

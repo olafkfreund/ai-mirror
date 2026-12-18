@@ -23,6 +23,7 @@ class Languages(unittest.TestCase):
         with patch.dict(os.environ, env), patch.object(ocr.shutil, 'which', side_effect=lambda value: value), \
                 patch.object(ocr.host, 'windows', return_value=[]), \
                 patch.object(ocr.host, 'visible_workspaces', return_value=set()), \
+                patch.object(ocr.host, 'check_display'), \
                 patch.object(ocr.subprocess, 'run', side_effect=self.fake_run) as run:
             self.assertEqual(ocr.languages(), ['deu', 'eng'])
             ocr.read([100, 200, 20, 10], language='deu')
@@ -70,4 +71,4 @@ class Languages(unittest.TestCase):
                 patch.object(api.control, 'read_state', return_value={'generation': 3}), \
                 patch.object(ocr, 'read', return_value={'lines': []}) as read:
             self.assertFalse(mcp.call_tool('ocr', arguments)['isError'])
-        read.assert_called_once_with([0, 0, 50, 50], None, 50, 'deu')
+        read.assert_called_once_with([0, 0, 50, 50], None, 50, 'deu', capture_watch=mcp.watch_capture)

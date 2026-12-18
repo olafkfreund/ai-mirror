@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import math
 import subprocess
+import time
+from contextvars import ContextVar
 
-from . import guard
+from . import guard, host
 from . import privacy
 from .control import MirrorError, locked
 
@@ -82,6 +84,8 @@ def enable_bus() -> dict[str, bool | None]:
     before = {}
     for prop in A11Y_PROPS:
         before[prop] = bus_property(prop)
+        if before[prop] is None and prop == 'ScreenReaderEnabled':
+            continue  # at-spi2-core 2.62.1 has none; IsEnabled alone exposes GTK4 and Chromium (#146, measured)
         set_bus_property(prop, True)
     return before
 
@@ -123,11 +127,29 @@ def release_bus() -> None:
             _restore.pop(prop, None)
 
 
+class _WalkStopped(Exception):
+    pass
+
+
+_walk_budget = ContextVar('a11y_walk_budget', default=None)
+
+
+def _check_budget():
+    budget = _walk_budget.get()
+    if budget:
+        deadline, cancel = budget
+        if time.monotonic() >= deadline or (cancel and cancel.is_set()):
+            raise _WalkStopped
+
+
 def _call(fn, default=None):
+    _check_budget()
     try:
-        return fn()
+        result = fn()
     except Exception:  # GLib.Error from dead or misbehaving apps
-        return default
+        result = default
+    _check_budget()
+    return result
 
 
 # #65: measured default-click names; Chrome/Firefox check boxes offer `check`, not a click name.
@@ -148,7 +170,7 @@ def _is_password(role: str | None) -> bool:
     return (role or '').lower() == PASSWORD_ROLE
 
 
-def _node(acc, node_id: str, Atspi, value: bool = True) -> dict:
+def _node(acc, node_id: str, Atspi, value: bool = True, origin=None) -> dict:
     row = {'id': node_id, 'role': _call(acc.get_role_name, ''), 'name': (_call(acc.get_name, '') or '')[:120]}
     state_set = _call(acc.get_state_set)
     if state_set is not None:
@@ -156,9 +178,14 @@ def _node(acc, node_id: str, Atspi, value: bool = True) -> dict:
                          if _call(lambda s=s: state_set.contains(getattr(Atspi.StateType, s.upper().replace('-', '_'))), False)]
     comp = _call(acc.get_component_iface)
     if comp is not None:
-        rect = _call(lambda: comp.get_extents(Atspi.CoordType.SCREEN))
+        rect = _call(lambda: comp.get_extents(Atspi.CoordType.WINDOW if origin else Atspi.CoordType.SCREEN))
         if rect is not None and rect.width > 0 and rect.height > 0:
-            row['bounds'] = [rect.x, rect.y, rect.width, rect.height]
+            x, y = origin['at'] if origin else (0, 0)
+            row['bounds'] = [x + rect.x, y + rect.y, rect.width, rect.height]
+            if origin:
+                row['window'] = origin['address']
+            else:
+                row['bounds_space'] = 'toolkit'
     action = _call(acc.get_action_iface)
     if action is not None:
         row['actions'] = [_call(lambda i=i: action.get_action_name(i), '') for i in range(_call(action.get_n_actions, 0))]
@@ -183,10 +210,10 @@ def _showing(acc, Atspi) -> bool:
     return state_set is None or _call(lambda: state_set.contains(Atspi.StateType.SHOWING), True)
 
 
-def _walk(app: str | None, depth: int, enable: bool = True, *, skip_children: set[str] | None = None,
-          stop=None):
-    """Walk showing nodes depth-first. Add a yielded id to skip_children to prune it; `stop()` true ends the walk,
-    checked between nodes and while a node's children are listed (one wide frame can hold thousands)."""
+def _walk(app: str | None, depth: int, enable: bool = True, deadline=None, cancel=None, *,
+          skip_children: set[str] | None = None, stop=None):
+    """Yield showing nodes depth-first with their privacy verdict and matched window."""
+    deadline = time.monotonic() + 5 if deadline is None else deadline
     Atspi = _atspi()
     # enable_bus writes org.a11y.Status over busctl. A caller that promises
     # to only observe -- the index -- must be able to decline that.
@@ -195,7 +222,20 @@ def _walk(app: str | None, depth: int, enable: bool = True, *, skip_children: se
     # rather than one per walk.
     if enable:
         ensure_enabled()
-    desktop = Atspi.get_desktop(0)
+    token = _walk_budget.set((deadline, cancel))
+    try:
+        Atspi.set_timeout(1000, -1)
+        _check_budget()
+        windows = _call(lambda: host.windows(timeout=deadline - time.monotonic()), [])
+        desktop = Atspi.get_desktop(0)
+        yield from _walk_desktop(desktop, Atspi, windows, app, depth, skip_children, stop)
+    finally:
+        _walk_budget.reset(token)
+        # libatspi exposes only a setter. These are its documented defaults.
+        Atspi.set_timeout(800, 15000)
+
+
+def _walk_desktop(desktop, Atspi, windows, app, depth, skip_children, stop):
     visited = 0
     for index in range(_call(desktop.get_child_count, 0)):
         root = _call(lambda: desktop.get_child_at_index(index))
@@ -210,16 +250,25 @@ def _walk(app: str | None, depth: int, enable: bool = True, *, skip_children: se
         # node carries a frame per window, so refusing the application because
         # one window is a bank would remove every Chrome window from the tree.
         app_withheld = privacy.kind(root_name, '')
-        stack = [(str(index), root, 0)]
+        stack = [(str(index), root, 0, None)]
         while stack:
-            node_id, acc, level = stack.pop()
+            if stop and stop():
+                return
+            _check_budget()
+            node_id, acc, level, origin = stack.pop()
             visited += 1
             if visited > VISIT_CAP:
                 return
             withheld = app_withheld if level == 0 else None
             if withheld is None and level == 1:
-                withheld = privacy.kind(root_name, _call(acc.get_name, '') or '')
-            yield node_id, acc, level, Atspi, withheld
+                title = _call(acc.get_name, '') or ''
+                withheld = privacy.kind(root_name, title)
+                if not withheld:
+                    pid = _call(root.get_process_id)
+                    matches = [w for w in windows if pid and w.get('pid') == pid and
+                               not w.get('private') and w.get('title') == title]
+                    origin = matches[0] if len(matches) == 1 else None
+            yield node_id, acc, level, Atspi, withheld, origin
             if withheld or (skip_children and node_id in skip_children):
                 continue  # yielded as a fact, never descended into
             if level < depth:
@@ -229,7 +278,7 @@ def _walk(app: str | None, depth: int, enable: bool = True, *, skip_children: se
                         return
                     child = _call(lambda i=i: acc.get_child_at_index(i))
                     if child is not None and _showing(child, Atspi):
-                        children.append((f'{node_id}.{i}', child, level + 1))
+                        children.append((f'{node_id}.{i}', child, level + 1, origin))
                 stack.extend(reversed(children))
 
 
@@ -276,31 +325,35 @@ def _coverage(visited: int, deep: bool, truncated: bool, actionable: bool | None
 
 
 def tree(app: str | None = None, depth: int = 12, max_nodes: int = 400,
-         enable: bool = True) -> dict:
+         enable: bool = True, *, deadline=None, cancel=None) -> dict:
     nodes, truncated, visited, deep, actionable = [], False, 0, False, False
-    for node_id, acc, level, Atspi, withheld in _walk(app, depth, enable):
-        visited += 1
-        deep = deep or level >= CONTENT_DEPTH
-        if withheld:
-            # The fact, never the name: a frame's name is the sensitive part.
-            # _node() is not called at all, so no text or bounds are read.
-            nodes.append({'id': node_id, 'role': _call(acc.get_role_name, '') or '',
-                          'withheld': withheld, 'depth': level})
-            continue
-        row = _node(acc, node_id, Atspi)
-        actionable = actionable or _actionable(row, level)
-        if level and not row['name'] and row['role'] in QUIET_ROLES and 'text' not in row and 'value' not in row:
-            continue
-        if len(nodes) >= max_nodes:
-            truncated = True
-            break
-        row['depth'] = level
-        nodes.append(row)
+    try:
+        for node_id, acc, level, Atspi, withheld, origin in _walk(app, depth, enable, deadline=deadline, cancel=cancel):
+            visited += 1
+            deep = deep or level >= CONTENT_DEPTH
+            if withheld:
+                # The fact, never the name: a frame's name is the sensitive part.
+                # _node() is not called at all, so no text or bounds are read.
+                nodes.append({'id': node_id, 'role': _call(acc.get_role_name, '') or '',
+                              'withheld': withheld, 'depth': level})
+                continue
+            row = _node(acc, node_id, Atspi, origin=origin)
+            actionable = actionable or _actionable(row, level)
+            if level and not row['name'] and row['role'] in QUIET_ROLES and 'text' not in row and 'value' not in row:
+                continue
+            if len(nodes) >= max_nodes:
+                truncated = True
+                break
+            row['depth'] = level
+            nodes.append(row)
+    except _WalkStopped:
+        truncated = True
     return {'nodes': nodes, 'truncated': truncated,
             **_coverage(visited, deep, truncated, actionable)}
 
 
-def find(name: str | None = None, role: str | None = None, app: str | None = None, limit: int = 20) -> dict:
+def find(name: str | None = None, role: str | None = None, app: str | None = None, limit: int = 20,
+         *, deadline=None, cancel=None) -> dict:
     if not name and not role:
         raise ValueError('give name and/or role')
     matches, visited, deep = [], 0, False
@@ -309,25 +362,31 @@ def find(name: str | None = None, role: str | None = None, app: str | None = Non
     # match rather than implying the element is absent. Keyed by the walk's own
     # root index; one get_name per application, not per node.
     apps: dict[str, list] = {}
-    for node_id, acc, level, Atspi, withheld in _walk(app, 64):
-        visited += 1
-        deep = deep or level >= CONTENT_DEPTH
-        if withheld:
-            kept_out.append(withheld)
-            continue
-        root = node_id.split('.')[0]
-        if level == 0:
-            apps[root] = [(_call(acc.get_name, '') or '?')[:40], False]
-        elif level >= CONTENT_DEPTH and root in apps:
-            apps[root][1] = True
-        if name and name.lower() not in (_call(acc.get_name, '') or '').lower():
-            continue
-        if role and role.lower() != (_call(acc.get_role_name, '') or '').lower():
-            continue
-        matches.append(_node(acc, node_id, Atspi))
-        if len(matches) >= limit:
-            break
-    coverage = _coverage(visited, deep, False)
+    truncated = False
+    try:
+        for node_id, acc, level, Atspi, withheld, origin in _walk(app, 64, deadline=deadline, cancel=cancel):
+            visited += 1
+            deep = deep or level >= CONTENT_DEPTH
+            if withheld:
+                kept_out.append(withheld)
+                continue
+            root = node_id.split('.')[0]
+            if level == 0:
+                apps[root] = [(_call(acc.get_name, '') or '?')[:40], False]
+            elif level >= CONTENT_DEPTH and root in apps:
+                apps[root][1] = True
+            if name and name.lower() not in (_call(acc.get_name, '') or '').lower():
+                continue
+            if role and role.lower() != (_call(acc.get_role_name, '') or '').lower():
+                continue
+            matches.append(_node(acc, node_id, Atspi, origin=origin))
+            if len(matches) >= limit:
+                break
+    except _WalkStopped:
+        truncated = True
+    coverage = _coverage(visited, deep, truncated)
+    if truncated:
+        coverage['truncated'] = True
     if kept_out:
         coverage['withheld'] = len(kept_out)
     if matches:
@@ -345,7 +404,7 @@ def find(name: str | None = None, role: str | None = None, app: str | None = Non
                             f'because of what they are ({kinds}). The element may well be '
                             'inside one of those. Ask the user to close it, or work from a '
                             'screenshot of a region that excludes it.')
-    else:
+    elif not truncated:
         coverage.setdefault('note', _why_empty(apps))
     return {'nodes': matches, **coverage}
 
@@ -453,7 +512,7 @@ def focused(window: str) -> dict | None:
         if type(pid) is not int:
             return None
         skip, frames, found = set(), {}, []
-        for node_id, acc, level, Atspi, withheld in _walk(None, 64, enable=False, skip_children=skip):
+        for node_id, acc, level, Atspi, withheld, _origin in _walk(None, 64, enable=False, skip_children=skip):
             if level == 0:
                 if withheld or _call(acc.get_process_id) != pid:
                     skip.add(node_id)
@@ -473,7 +532,7 @@ def focused(window: str) -> dict | None:
         # plus role and name, so an element swapped in at the same place is not taken for the old one.
         facts = risk_facts(acc, Atspi)
         return {**facts, 'identity': (pid, node_id, facts['role'], facts['names'][0])}
-    except (MirrorError, RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+    except (_WalkStopped, MirrorError, RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None
 
 

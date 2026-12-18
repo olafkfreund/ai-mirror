@@ -314,6 +314,9 @@ class Acc:
 
 
 class FakeAtspi:
+    def set_timeout(self, timeout, startup_timeout):
+        self.timeout = (timeout, startup_timeout)
+
     StateType = SimpleNamespace(**{name.upper().replace('-', '_'): name for name in
                                    ('showing', 'active', 'enabled', 'focused', 'focusable', 'editable', 'checked',
                                     'selected', 'expanded', 'collapsed', 'pressed', 'sensitive', 'multi-line')})

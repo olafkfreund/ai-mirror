@@ -751,6 +751,17 @@ class A11yEnablement(Base):
         self.assertEqual([prop for prop, _ in self.bus_writes], list(a11y.A11Y_PROPS))
         self.assertEqual(before, {'IsEnabled': False, 'ScreenReaderEnabled': False})
 
+    def test_a_bus_without_screen_reader_enabled_still_enables(self):
+        # at-spi2-core 2.62.1 on the owner's host has no such property (#146).
+        def busctl(verb, prop, *value):
+            if prop == 'ScreenReaderEnabled':
+                return bus_result(1, stderr='No such property')
+            return self.fake_busctl(verb, prop, *value)
+        with patch.object(a11y, '_busctl', busctl):
+            before = a11y.enable_bus()
+        self.assertEqual(self.bus_writes, [('IsEnabled', 'true')])
+        self.assertEqual(before, {'IsEnabled': False, 'ScreenReaderEnabled': None})
+
     def test_busctl_failure_is_reported_not_swallowed(self):
         with patch.object(a11y, '_busctl', lambda *a: bus_result(1, stderr='no bus')):
             with self.assertRaises(control.MirrorError) as err:
@@ -803,13 +814,13 @@ class A11yCoverage(Base):
         return SimpleNamespace(get_role_name=lambda: role, get_name=lambda: name)
 
     def walk(self, *levels, row=None):
-        def _walk(app, depth, enable=True):
+        def _walk(app, depth, enable=True, **kwargs):
             if enable:
                 a11y.ensure_enabled()  # the real seam, not a re-implementation
             for index_, level in enumerate(levels):
-                yield str(index_), self.accessible(), level, None, None
+                yield str(index_), self.accessible(), level, None, None, None
         return patch.multiple(a11y, _walk=_walk,
-                              _node=lambda acc, node_id, Atspi: {'id': node_id, **(row or {'role': 'frame', 'name': ''})})
+                              _node=lambda acc, node_id, Atspi, origin=None: {'id': node_id, **(row or {'role': 'frame', 'name': ''})})
 
     def test_frames_only_tree_says_the_tree_is_unavailable(self):
         with self.walk(0, 1, 0, 1):
@@ -833,15 +844,15 @@ class A11yCoverage(Base):
         self.assertIn('the tree is unavailable', result['note'])
 
     def test_an_empty_find_names_the_applications_that_had_nothing(self):
-        def _walk(app, depth, enable=True):
+        def _walk(app, depth, enable=True, **kwargs):
             if enable:
                 a11y.ensure_enabled()
             for i, (level, name) in enumerate(((0, 'Google Chrome'), (1, ''),
                                                (0, 'qemu'), (1, ''), (2, 'a menu'))):
                 yield ('0' if i < 2 else '2') + ('' if level == 0 else f'.{level}'), \
-                      self.accessible(name=name), level, None, None
+                      self.accessible(name=name), level, None, None, None
         with patch.multiple(a11y, _walk=_walk,
-                            _node=lambda acc, node_id, Atspi: {'id': node_id}):
+                            _node=lambda acc, node_id, Atspi, origin=None: {'id': node_id}):
             result = a11y.find(role='push button')
         self.assertEqual(result['nodes'], [])
         self.assertIn('Google Chrome', result['note'])
@@ -946,16 +957,16 @@ class A11yPrivacy(Base):
 
     def walk_of(self, app_name, frames):
         """A fake desktop: one application, several frames, guarded as _walk does."""
-        def _walk(app, depth, enable=True):
+        def _walk(app, depth, enable=True, **kwargs):
             app_withheld = privacy.kind(app_name, '')
-            yield '6', self.acc(app_name, 'application'), 0, None, app_withheld
+            yield '6', self.acc(app_name, 'application'), 0, None, app_withheld, None
             if app_withheld:
                 return  # _walk does not descend into a refused application
             for i, title in enumerate(frames):
-                yield f'6.{i}', self.acc(title), 1, None, privacy.kind(app_name, title)
+                yield f'6.{i}', self.acc(title), 1, None, privacy.kind(app_name, title), None
         return patch.multiple(
             a11y, _walk=_walk,
-            _node=lambda acc, node_id, At: {'id': node_id, 'role': acc.get_role_name(),
+            _node=lambda acc, node_id, At, origin=None: {'id': node_id, 'role': acc.get_role_name(),
                                             'name': acc.get_name()})
 
     def test_a_refused_frame_does_not_cost_its_siblings(self):

@@ -414,7 +414,7 @@ class Lifecycle(Base):
                 raise AssertionError('stop was held by the compositor query')
             return []
 
-        with patch.object(control, '_baseline_layers', baseline):
+        with patch.object(control, '_baseline_surfaces', baseline):
             thread, errors = self.worker(lambda: control.confirm_request(pending['request']['id']))
             self.assertTrue(preflight.wait(3))
             try:
@@ -567,7 +567,7 @@ if log.exists():
 
     def confirm(self, pending, startup_failure=False):
         code = ("from ai_mirror import cli, control; import sys; "
-                "control._baseline_layers=lambda: []; "
+                "control._baseline_surfaces=lambda: []; "
                 "control._a11y_setup=lambda _: {}; ")
         if startup_failure:
             code += "control.sys.executable='/does-not-exist'; "
@@ -603,7 +603,7 @@ if log.exists():
     def held_cli_helper(self, generation):
         proc = self.child(
             "from ai_mirror import control, host; import signal, sys; "
-            "host.layout_box=lambda: (0, 0, 20, 20); "
+            "host.layout_box=lambda: (0, 0, 20, 20); host.check_display=lambda: None; "
             "signal.signal(signal.SIGUSR1, lambda *_: control.HELPER.abort()); "
             "control.run_batch(['K 30 1'], int(sys.argv[1])); "
             "print('holding', flush=True); signal.pause()",
@@ -615,7 +615,7 @@ if log.exists():
     def held_mcp_helper(self):
         proc = self.child(
             "from ai_mirror import control, host, mcp; import signal, sys; "
-            "host.layout_box=lambda: (0, 0, 20, 20); "
+            "host.layout_box=lambda: (0, 0, 20, 20); host.check_display=lambda: None; "
             "signal.signal(signal.SIGUSR1, mcp.release); control.register_server(); "
             "print('registered', flush=True); "
             "control.run_batch(['K 30 1'], int(sys.stdin.readline())); "

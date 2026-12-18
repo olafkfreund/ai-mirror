@@ -534,8 +534,8 @@ def set_owner(mode: str, by: str, *, unattended: tuple[Path, str] | None = None)
     return state
 
 
-def _baseline_layers() -> list[str] | None:
-    """Namespaces of the surfaces already on screen when control was granted.
+def _baseline_surfaces() -> list[list[str]] | None:
+    """[address, namespace] of the surfaces already on screen when control was granted.
 
     Hyprland cannot say which surface holds the keyboard (#29), so this is the
     next best fact: anything mapped at the moment the human said yes is part of
@@ -550,7 +550,7 @@ def _baseline_layers() -> list[str] | None:
     for the life of the grant.
     """
     try:
-        return sorted({str(one.get('namespace') or '') for one in host.layers()})
+        return sorted([one['address'], str(one.get('namespace') or '')] for one in host.layers())
     except (RuntimeError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
         return None
 
@@ -607,7 +607,7 @@ def _answer(request_id: str, granted: bool, *, via: str = 'cli', key: int | None
 
 def _finalize(pending: dict, fields: dict, unattended: tuple[Path, str] | None = None) -> dict:
     request = pending['request']
-    baseline = _baseline_layers()
+    baseline = _baseline_surfaces()
     instance = unattended[1] if unattended is not None else os.environ.get(host.SIG)
     if unattended is None and (not instance or not _instance_running(instance)
                                or pending.get('instance') not in (None, instance)):
@@ -632,7 +632,7 @@ def _finalize(pending: dict, fields: dict, unattended: tuple[Path, str] | None =
              'request_by': request.get('by'),
              'held_by': request.get('server')}
     if baseline is not None:
-        grant['baseline_layers'] = baseline
+        grant['baseline_surfaces'] = baseline
     with locked('a11y'):
         try:
             with locked('control'):
@@ -869,6 +869,7 @@ class Helper:
         self.origin = (0, 0)
         self.generation: int | None = None
         self.box = None
+        self.aborted = False
 
     @property
     def running(self) -> bool:
@@ -887,6 +888,7 @@ class Helper:
         self.box = box
         self.origin = box[:2]
         env = dict(os.environ, AI_MIRROR_EXTENT_W=str(box[2]), AI_MIRROR_EXTENT_H=str(box[3]))
+        host.check_display()
         proc = subprocess.Popen([helper_binary()], env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 bufsize=0, close_fds=True)
@@ -897,6 +899,7 @@ class Helper:
             proc.wait()
             raise MirrorError('unavailable', f'input helper not ready: {line[:80]!r}')
         self.proc = proc
+        self.aborted = False
 
     def bind(self, generation: int) -> None:
         if self.proc is None or self.generation == generation:
@@ -920,6 +923,7 @@ class Helper:
         except (OSError, ValueError) as exc:
             raise RuntimeError(f'helper write failed: {exc}') from None
         if not ready:
+            self.abort()  # its late ack must not answer the next command
             raise RuntimeError('helper ack timeout')
         ack = proc.stdout.readline().strip()
         if not ack:
@@ -938,6 +942,7 @@ class Helper:
         """Signal-safe: close stdin; the helper releases held input on EOF and exits."""
         clear_held()
         # The unbuffered pipe can be closed by a signal during a write.
+        self.aborted = True
         proc = self.proc
         if proc is not None and proc.stdin and not proc.stdin.closed:
             try:
@@ -1004,16 +1009,34 @@ def _forget_departed(departed: list, gone) -> list:
     return (kept + sorted(gone))[-DEPARTED_CAP:]
 
 
-def _closed_since_grant(generation) -> set:
+def _closed_since_grant(generation) -> list:
     from . import events  # here, not at the top: events imports control
     return events.RECORDER.closed_layers(generation)
 
 
-def _furniture(mapped: list[dict]) -> tuple[list[str], list[str]] | None:
+def _closed_surfaces(granted: set, records: list) -> set:
+    """The (address, namespace) surfaces of the grant that close events say have gone (#146).
+
+    An event names only the namespace, so each record carries the addresses still
+    mapped under it just after. If surfaces are newly missing, they are what closed.
+    If none is, one may have closed and be back under its old address, and nothing
+    later can say which, so all that were left are gone, as when the addresses could
+    not be read. `granted` is every surface of the grant, gone or not: replaying an
+    old record against what is left now would read it as ambiguous.
+    """
+    gone = set()
+    for namespace, addresses in records:
+        live = {surface for surface in granted - gone if surface[1] == namespace}
+        newly = {surface for surface in live if addresses is not None and surface[0] not in addresses}
+        gone |= newly or live
+    return gone
+
+
+def _furniture(mapped: list[dict]) -> tuple[set[str], list[str]] | None:
     """The shell's own surfaces: those mapped continuously since control was granted.
 
-    Returns `(still, departed)`: the baseline namespaces still mapped, and the
-    ones seen to leave (#39). `None` when the grant has no baseline to compare
+    Returns `(still, departed)`: the addresses of the baseline surfaces still mapped,
+    and the namespaces of the ones seen to leave (#39). `None` when the grant has no baseline to compare
     against. Presence at the instant of the grant is not enough (#39) -- the
     dialog the person clicked to confirm is itself a surface, and so is any
     notification that happened to be up, and treating either as furniture for
@@ -1022,26 +1045,29 @@ def _furniture(mapped: list[dict]) -> tuple[list[str], list[str]] | None:
     also come from the MCP server's event record (#97), which can only add to them.
     """
     state = read_state()
-    baseline = state.get('baseline_layers')
-    if baseline is None:
+    if state.get('baseline_surfaces') is None:
         return None  # granted before this check existed; nothing to compare against
+    baseline = {tuple(surface) for surface in state['baseline_surfaces']}
+    gone = {tuple(surface) for surface in state.get('baseline_gone') or []}
     # Every level, not just KEYBOARD_LEVEL and above: omarchy-background sits at
     # 0, and dropping it for being below the threshold this refusal uses would
     # make the wallpaper "new" on the first check and refuse everything after.
-    present = {str(one.get('namespace') or '') for one in mapped}
-    closed = _closed_since_grant(state.get('generation'))
-    still = [name for name in baseline if name in present and name not in closed]
+    present = {(one['address'], str(one.get('namespace') or '')) for one in mapped}
+    closed = _closed_surfaces(baseline | gone, _closed_since_grant(state.get('generation')))
+    still = (baseline & present) - closed
     departed = state.get('baseline_departed') or []
-    if len(still) != len(baseline):
-        gone = set(baseline) - set(still)
-        departed = _forget_departed(departed, gone)
+    if still != baseline:
+        departed = _forget_departed(departed, {namespace for _, namespace in baseline - still})
         with locked('control'):
             # Re-read inside the lock: a grant can end between the read above
             # and here, and writing then would resurrect a dead grant's state.
             fresh = _load()
             if _key(fresh) == _key(state) and holds_grant(fresh):
-                _write({**fresh, 'baseline_layers': still, 'baseline_departed': departed})
-    return still, departed
+                stored = {tuple(surface) for surface in fresh['baseline_surfaces']}
+                gone = {tuple(surface) for surface in fresh.get('baseline_gone') or []} | stored - still
+                _write({**fresh, 'baseline_surfaces': sorted(stored & still), 'baseline_gone': sorted(gone),
+                        'baseline_departed': departed})
+    return {address for address, _ in still}, departed
 
 
 def _refuse_new_surfaces(window: str) -> None:
@@ -1067,7 +1093,7 @@ def _refuse_new_surfaces(window: str) -> None:
         return
     still, departed = furniture
     new = [one for one in mapped
-           if one.get('level', 0) >= KEYBOARD_LEVEL and str(one.get('namespace') or '') not in still]
+           if one.get('level', 0) >= KEYBOARD_LEVEL and one['address'] not in still]
     if new:
         # Two shapes, and the second is the more suspicious: something that was
         # part of the desktop when control was granted, went, and is back (#39).
@@ -1121,7 +1147,7 @@ def _require_layer(layer: dict, layers: list[dict]) -> str | None:
               and (other['level'] > layer['level']
                    or (other['level'] == layer['level']
                        and (furniture is None
-                            or str(other.get('namespace') or '') not in furniture[0])))]
+                            or other['address'] not in furniture[0])))]
     if rivals:
         names = ', '.join(f'{r["namespace"] or "?"} ({r["address"]})' for r in rivals)
         raise MirrorError('wrong_target',
@@ -1270,6 +1296,28 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
         ox, oy = box[:2] if box else helper.origin
         for line in lines:
             require_agent(generation)
+            if line.startswith('W '):
+                ms = int(line[2:])
+                if ms < 0 or ms > 2000:
+                    raise MirrorError('invalid', 'pause ms must be 0–2000')
+                deadline = time.monotonic() + ms / 1000.0
+                while True:
+                    if cancel:
+                        cancel.check()
+                    if getattr(helper, 'aborted', False) or not helper.running:
+                        code = 'stale_generation' if _load().get('generation') != generation else 'unavailable'
+                        raise MirrorError(code, 'helper aborted during pause')
+                    require_agent(generation)
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    slice_s = min(0.05, left)
+                    if cancel:
+                        cancel.wait(slice_s)
+                    else:
+                        time.sleep(slice_s)
+                delivered += 1
+                continue
             if window is not None:
                 owner = owners[delivered] if owners and delivered < len(owners) else None
                 if owner != action:
@@ -1354,7 +1402,7 @@ def _window_capture(window):
     stable = str(win.get('stableId', '')) if win else ''
     if not win or not re.fullmatch('[0-9a-f]+', stable):
         raise MirrorError('invalid', f'no window {window!r} with a usable stableId')
-    category = privacy.kind(win.get('class', ''), win.get('title', ''))
+    category = privacy.of(win)
     if category:
         raise MirrorError('sensitive', f'window is {category}; not captured')
     (x, y), (width, height) = win['at'], win['size']
@@ -1371,9 +1419,14 @@ def _window_capture(window):
 
 
 def screenshot(dest: Path, output: str | None = None, region=None, max_size=None, window=None,
-               track_layout: bool = False) -> dict:
-    """Capture global layout pixels with grim, or one window; return frame metadata."""
+               track_layout: bool = False, capture_watch=None) -> dict:
+    """Capture global layout pixels with grim, or one window; return frame metadata.
+
+    `capture_watch()` starts watching for windows that open during the capture and
+    returns a check that raises if one was private (mcp.watch_capture).
+    """
     extra, target = {}, []
+    check_opened = capture_watch() if capture_watch else None
     layout = _live_pointer_layout() if track_layout else None
     if window is not None:
         if output is not None or region is not None:
@@ -1396,28 +1449,30 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     else:
         monitor = host.monitor(output)
         x, y, width, height, name = monitor['x'], monitor['y'], monitor['w'], monitor['h'], monitor['name']
-    # Before grim, not after: every agent-visible frame comes through here,
+    # Before grim and again after: every agent-visible frame comes through here,
     # including the one mcp.py base64s. ocr.read captures with its own grim and
-    # makes this same check; change both together. The code is its own, so an agent can tell a
+    # makes these same checks; change both together. The code is its own, so an agent can tell a
     # refusal that will never succeed from a capture that merely failed.
-    wins = visible = None
-    if window is None:
+    def check_area():
         wins, visible = host.windows(), host.visible_workspaces()
         refusal = privacy.refuse((x, y, width, height), wins, visible)
         if refusal:
             raise MirrorError('sensitive', refusal)
+        return wins, visible
+    wins, visible = check_area() if window is None else (None, None)
     options = target or ['-g', f'{x},{y} {width}x{height}']
     scale = 1.0
     if max_size is not None:
         if type(max_size) is not int or not 320 <= max_size <= 3840:
             raise ValueError('max_size must be 320–3840')
-        scale = min(1.0, max_size / max(width, height))
+        scale = min(4.0 if region is not None and max(width, height) <= 960 else 1.0, max_size / max(width, height))
         options += ['-s', str(scale)]
     dest.parent.mkdir(parents=True, exist_ok=True)
     state = read_state()
     from . import mask
     rect = (x, y, width, height)
     boxes, pw_status = mask.password_boxes(rect, windows=wins, visible=visible, window=window)
+    host.check_display()
     if boxes:
         result = subprocess.run(['grim', *options, '-t', 'ppm', '-'], capture_output=True, timeout=30,
                                 stdin=subprocess.DEVNULL)
@@ -1435,15 +1490,21 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
                                 stdin=subprocess.DEVNULL)
         if result.returncode:
             raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
-        _, pw_status = mask.after_capture(rect, boxes, pw_status, window=window)
+    try:
+        if not boxes:
+            _, pw_status = mask.after_capture(rect, boxes, pw_status, window=window)
+        if window is None:
+            check_area()
+        else:
+            after = _window_capture(window)
+        if check_opened:
+            check_opened(window is not None)
+        if track_layout and (window is not None and after != prepared or _live_pointer_layout() != layout):
+            raise MirrorError('stale_frame', 'desktop layout or window changed during capture')
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
     if track_layout:
-        try:
-            if ((window is not None and _window_capture(window) != prepared)
-                    or _live_pointer_layout() != layout):
-                raise MirrorError('stale_frame', 'desktop layout or window changed during capture')
-        except Exception:
-            dest.unlink(missing_ok=True)
-            raise
         extra['_layout'] = layout
         if window is not None:
             extra['_target'] = prepared
@@ -1456,6 +1517,7 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
 
 def _grim_stdout(stable, scale, fmt='png'):
     guard.check('grim stdout capture', 'control._grim_stdout')
+    host.check_display()
     extra = ['-t', fmt] if fmt != 'png' else []
     return subprocess.Popen(['grim', '-T', stable, '-s', str(scale), *extra, '-'],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)

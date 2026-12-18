@@ -100,19 +100,21 @@ def match(lines: list[dict], query: str) -> list[dict]:
             if score >= THRESHOLD]
 
 
-def _recognise(region: list[int], engine: list[str], language: str | None, *,
-               windows: list[dict] | None = None, visible: set[str] | None = None) -> tuple[str, str]:
+def _recognise(region: list[int], engine: list[str], language: str | None, stable: str | None = None, *,
+               windows: list[dict] | None = None, visible: set[str] | None = None, window=None) -> tuple[str, str]:
     rect = tuple(region)
-    boxes, pw_status = mask.password_boxes(rect, windows=windows, visible=visible)
+    boxes, pw_status = mask.password_boxes(rect, windows=windows, visible=visible, window=window)
     x, y, width, height = region
+    target = ['-T', stable] if stable is not None else ['-g', f'{x},{y} {width}x{height}']
+    host.check_display()
     try:
-        grim = subprocess.run(['grim', '-g', f'{x},{y} {width}x{height}', '-s', str(SCALE), '-t', 'ppm', '-'],
+        grim = subprocess.run(['grim', *target, '-s', str(SCALE), '-t', 'ppm', '-'],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               timeout=30)
         if grim.returncode:
             raise MirrorError('unavailable', 'grim failed to capture the region')
         image = grim.stdout
-        all_boxes, pw_status = mask.after_capture(rect, boxes, pw_status)
+        all_boxes, pw_status = mask.after_capture(rect, boxes, pw_status, window=window)
         if boxes:
             try:
                 image = mask.paint_ppm(image, all_boxes, rect)
@@ -128,22 +130,31 @@ def _recognise(region: list[int], engine: list[str], language: str | None, *,
         raise MirrorError('unavailable', 'tesseract failed to read the capture')
     return done.stdout.decode('utf-8', 'replace'), pw_status
 
-
-def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None) -> dict:
+def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None,
+         capture_watch=None, stable: str | None = None, window: str | None = None) -> dict:
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError('limit must be 1–200')
     if language is not None and not _valid_language(language):
         raise ValueError('language must be one OCR model such as eng or deu')
     engine = _tesseract()
-    # The same refusal a screenshot of this region would get.
+    check_opened = capture_watch() if capture_watch else None
     wins, visible = host.windows(), host.visible_workspaces()
-    refusal = privacy.refuse(tuple(region), wins, visible)
-    if refusal:
-        raise MirrorError('sensitive', refusal)
+
+    # The same refusals a screenshot of this region would get, before and after.
+    def check_area(rows, shown):
+        if stable is not None:  # api.run rechecks the specific window around this read.
+            return
+        refusal = privacy.refuse(tuple(region), rows, shown)
+        if refusal:
+            raise MirrorError('sensitive', refusal)
+    check_area(wins, visible)
     if language is not None and language not in _installed_languages(engine):
         raise MirrorError('unavailable', f'OCR language {language!r} is not installed. '
                           'Run ai-mirror doctor to list the installed models.')
-    tsv, pw_status = _recognise(region, engine, language, windows=wins, visible=visible)
+    tsv, pw_status = _recognise(region, engine, language, stable, windows=wins, visible=visible, window=window)
+    check_area(host.windows(), host.visible_workspaces())
+    if check_opened:
+        check_opened(stable is not None)
     lines = parse(tsv, (region[0], region[1]))
     if find:
         lines = match(lines, find)

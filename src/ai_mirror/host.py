@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import guard
+from . import guard, privacy
 
 ADDRESS_RE = re.compile(r'0x[0-9a-f]{1,16}')
 WORKSPACE_RE = re.compile(r'[0-9]{1,3}|special(:[A-Za-z0-9_-]{1,32})?')
@@ -17,6 +17,9 @@ SIG = 'HYPRLAND_INSTANCE_SIGNATURE'
 LOST = ("Couldn't connect", 'HYPRLAND_INSTANCE_SIGNATURE not set')
 on_switch = None  # (old, new) callback; control sets it, host cannot import control
 PROBE_TIMEOUT = 2
+IPC_LIMIT = 256 * 1024
+# The socket gave no answer: ask hyprctl, which can report a lost instance for resolve().
+IPC_UNAVAILABLE = (FileNotFoundError, ConnectionError, BlockingIOError)
 
 
 def _live_instances(timeout, env=None):
@@ -84,6 +87,33 @@ def resolve(timeout=5, *, strict=False) -> tuple[str | None, str] | None:
     return old, new
 
 
+def _ipc(signature, request, timeout) -> str:
+    """One request on Hyprland's socket. Each query returns a fresh reply."""
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', signature or ''):
+        raise FileNotFoundError('no valid Hyprland instance signature')
+    runtime = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    with socket.socket(socket.AF_UNIX) as connection:
+        def wait():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f'Hyprland query {request} timed out')
+            connection.settimeout(remaining)
+        wait()
+        connection.connect(f'{runtime}/hypr/{signature}/.socket.sock')
+        connection.sendall(request.encode())
+        while len(data) <= IPC_LIMIT:
+            wait()
+            chunk = connection.recv(min(8192, IPC_LIMIT + 1 - len(data)))
+            if not chunk:
+                if not data:
+                    raise ConnectionResetError('Hyprland closed the connection without a reply')
+                return data.decode()
+            data.extend(chunk)
+    raise ValueError('Hyprland reply is too large')
+
+
 def ctl(*args, timeout=10, env=None, before_retry=None):
     # Callers with their own deadline pass what is left of it: a caller waiting
     # 0.1s for something must not be held for ten by one slow query.
@@ -91,6 +121,14 @@ def ctl(*args, timeout=10, env=None, before_retry=None):
         # Queries are left alone on purpose: reading where the windows are
         # disturbs nothing, and guarding it would mock every harmless call.
         guard.check('host.ctl dispatch', 'host.ctl')
+    elif len(args) == 2 and args[1] == '-j':
+        # No process per query: run_batch asks several before every input line (#146).
+        try:
+            return _ipc((os.environ if env is None else env).get(SIG), f'j/{args[0]}', timeout)
+        except TimeoutError:
+            raise subprocess.TimeoutExpired(['hyprctl', *args], timeout) from None
+        except (*IPC_UNAVAILABLE, ValueError):
+            pass
     run = lambda: subprocess.run(['hyprctl', *args], capture_output=True, text=True, timeout=timeout, env=env)
     result = run()
     # A connect failure means a dispatch never ran, so the retry cannot repeat it.
@@ -118,6 +156,32 @@ def diagnostic_session():
     return env, live[env[SIG]].get('wl_socket')
 
 
+def _socket_path(name, runtime):
+    path = Path(name)
+    if not path.is_absolute():
+        if not runtime:
+            raise ValueError('XDG_RUNTIME_DIR is missing for the Wayland socket')
+        path = Path(runtime) / path
+    return path.resolve()
+
+
+def check_display() -> None:
+    """Refuse a Wayland client on a display other than the selected instance's (#146).
+
+    Called right before each child that connects to Wayland: windows and consent
+    come from the selected Hyprland, so pixels and input must reach the same one.
+    """
+    from .control import MirrorError  # control imports host
+    if 'WAYLAND_SOCKET' in os.environ:
+        raise MirrorError('wrong_display', 'an inherited WAYLAND_SOCKET prevents verifying the Wayland display')
+    display = os.environ.get('WAYLAND_DISPLAY') or 'wayland-0'
+    selected = _live_instances(PROBE_TIMEOUT).get(os.environ.get(SIG), {}).get('wl_socket')
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    if not selected or _socket_path(display, runtime) != _socket_path(selected, runtime):
+        raise MirrorError('wrong_display', f"WAYLAND_DISPLAY {display} is not the selected instance's "
+                                           f"socket {selected or '(none reported)'}")
+
+
 def advertised_protocols(env, selected_socket):
     """Read Wayland globals on the same socket as the selected Hyprland instance."""
     if not isinstance(selected_socket, str) or not selected_socket:
@@ -126,17 +190,8 @@ def advertised_protocols(env, selected_socket):
         raise ValueError('Inherited WAYLAND_SOCKET prevents verifying the Wayland display')
     runtime = env.get('XDG_RUNTIME_DIR')
     display = env.get('WAYLAND_DISPLAY') or 'wayland-0'
-
-    def socket_path(name):
-        path = Path(name)
-        if not path.is_absolute():
-            if not runtime:
-                raise ValueError('XDG_RUNTIME_DIR is missing for the Wayland socket')
-            path = Path(runtime) / path
-        return path.resolve()
-
-    actual = socket_path(display)
-    if actual != socket_path(selected_socket):
+    actual = _socket_path(display, runtime)
+    if actual != _socket_path(selected_socket, runtime):
         raise ValueError('WAYLAND_DISPLAY does not match the selected Hyprland instance')
     if not actual.is_socket():
         raise ValueError('Selected Hyprland Wayland socket is unavailable')
@@ -172,36 +227,17 @@ def _monitor_rects(monitors):
 
 
 def _pointer_monitors(signature):
-    # This fixed read is on the input hot path. Each query returns a fresh reply.
-    runtime = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
-    deadline = time.monotonic() + 1
-    data = bytearray()
-    limit = 256 * 1024
-    with socket.socket(socket.AF_UNIX) as connection:
-        connection.settimeout(1)
-        connection.connect(f'{runtime}/hypr/{signature}/.socket.sock')
-        connection.sendall(b'j/monitors')
-        while len(data) <= limit:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError('Hyprland monitor query timed out')
-            connection.settimeout(remaining)
-            chunk = connection.recv(min(8192, limit + 1 - len(data)))
-            if not chunk:
-                return _monitor_rects(json.loads(data))
-            data.extend(chunk)
-    raise ValueError('Hyprland monitor reply is too large')
+    return _monitor_rects(json.loads(_ipc(signature, 'j/monitors', 1)))
 
 
 def pointer_layout():
     """The fields that affect pointer mapping, independent of monitor focus."""
     signature = os.environ.get(SIG)
     rows = None
-    if signature and re.fullmatch(r'[A-Za-z0-9_-]+', signature):
-        try:
-            rows = _pointer_monitors(signature)
-        except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError):
-            pass  # ctl can resolve a replacement instance.
+    try:
+        rows = _pointer_monitors(signature)
+    except IPC_UNAVAILABLE:
+        pass  # ctl can resolve a replacement instance.
     if rows is None:
         rows = monitors()
         signature = os.environ.get(SIG)
@@ -275,6 +311,10 @@ def windows(timeout=10, *, env=None) -> list[dict]:
             continue
         row = {k: (w[k][:240] if isinstance(w[k], str) else w[k]) for k in keys if k in w}
         row['workspace'] = (w.get('workspace') or {}).get('name')
+        # On the full strings: a private-browsing marker sits at the end of a long title.
+        row['private'] = privacy.kind(str(w.get('class') or ''), str(w.get('title') or ''))
+        if row['private']:
+            row['title'] = f'<withheld: {row["private"]}>'
         rows.append(row)
     return rows
 
@@ -310,7 +350,7 @@ def _int(value, name, low, high):
     return value
 
 
-def window_dispatch(action: str, address: str, workspace=None, w=None, h=None, mode=None) -> str:
+def window_dispatch(action: str, address: str, workspace=None, w=None, h=None, mode=None, enabled=None) -> str:
     """Build one Lua dispatcher from validated tokens only; nothing free-form reaches Lua."""
     if not isinstance(address, str) or not ADDRESS_RE.fullmatch(address):
         raise ValueError('address must look like 0x55d1c2a3 (from windows)')
@@ -320,7 +360,8 @@ def window_dispatch(action: str, address: str, workspace=None, w=None, h=None, m
     if action == 'close':
         return f'hl.dsp.window.close({{ {target} }})'
     if action == 'float':
-        return f'hl.dsp.window.float({{ {target}, action = "toggle" }})'
+        verb = 'set' if enabled is True else 'unset' if enabled is False else 'toggle'
+        return f'hl.dsp.window.float({{ {target}, action = "{verb}" }})'
     if action == 'center':
         return f'hl.dsp.window.center({{ {target} }})'
     if action == 'fullscreen':

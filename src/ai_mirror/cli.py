@@ -145,6 +145,7 @@ def build_parser():
     p.add_argument('--workspace')
     p.add_argument('--monitor', help='this monitor is focused')
     p.add_argument('--layout', help='every keyboard reports this keymap')
+    p.add_argument('--owner', choices=['agent', 'off', 'pending'], help='control owner state')
     p.add_argument('--absent', action='store_true', help='wait for it to stop holding')
     p.add_argument('--timeout', type=float)
     p = commands.add_parser('index', help='what this host looks like: keys, plugins, gotchas')

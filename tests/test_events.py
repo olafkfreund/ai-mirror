@@ -101,17 +101,42 @@ class Recording(Base):
 
     def test_closelayer_is_kept_per_grant_and_only_for_that_generation(self):
         r = events.Recorder()
-        self.feed(r, 'closelayer>>omarchy-audio', state())
-        self.assertEqual(r.closed_layers(1), {'omarchy-audio'})
-        self.assertEqual(r.closed_layers(2), set())
-        self.assertEqual(r.closed_layers(None), set())
+        def mapped(namespace):
+            self.assertFalse(r.lock.locked())
+            return frozenset({'0xa'})
+        with patch.object(events, 'mapped_under', mapped):
+            self.feed(r, 'closelayer>>omarchy-audio', state())
+            self.feed(r, 'closelayer>>omarchy-audio', state())
+        self.assertEqual(r.closed_layers(1), [('omarchy-audio', frozenset({'0xa'}))] * 2)
+        self.assertEqual(r.closed_layers(2), [])
+        self.assertEqual(r.closed_layers(None), [])
         r.clear(2)
-        self.assertEqual(r.closed, set())
+        self.assertEqual(r.closed, [])
+
+    def test_the_snapshot_asks_hyprctl_directly_not_through_host(self):
+        # As seed: host's retry calls host.resolve(), whose on_switch stops HELPER from this thread.
+        reply = {'DP-1': {'levels': {'2': [{'address': '0xa', 'namespace': 'bar'}, {'address': '0xc', 'namespace': 'x'}]}},
+                 'DP-2': {'levels': {'2': [{'address': '0xb', 'namespace': 'bar'}], '3': []}}}
+        def run(argv, **kw):
+            self.assertEqual((argv, kw['timeout']), (['hyprctl', 'layers', '-j'], 1))
+            return SimpleNamespace(stdout=json.dumps(reply))
+        with patch.object(events.subprocess, 'run', run), \
+                patch.object(events.host, 'ctl', side_effect=AssertionError('host.ctl')):
+            self.assertEqual(events.mapped_under('bar'), {'0xa', '0xb'})
+            self.assertEqual(events.mapped_under('gone'), frozenset())
+
+    def test_a_snapshot_that_could_not_be_read_is_none(self):
+        for failure in ({'side_effect': events.subprocess.TimeoutExpired('hyprctl', 1)}, {'side_effect': OSError()},
+                        {'return_value': SimpleNamespace(stdout="Couldn't connect")},
+                        {'return_value': SimpleNamespace(stdout='[]')},
+                        {'return_value': SimpleNamespace(stdout='{"DP-1": {"levels": {"2": [{}]}}}')}):
+            with self.subTest(failure), patch.object(events.subprocess, 'run', **failure):
+                self.assertIsNone(events.mapped_under('bar'))
 
     def test_closelayer_while_not_held_is_not_kept(self):
         r = events.Recorder()
         self.feed(r, 'closelayer>>omarchy-audio', state(owner='off'))
-        self.assertEqual(r.closed, set())
+        self.assertEqual(r.closed, [])
 
     def test_off_records_nothing(self):
         r = events.Recorder()
