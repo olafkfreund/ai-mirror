@@ -287,10 +287,10 @@ def _read_probe(name, value, cancel, can_observe, capture_watch):
             raise MirrorError('observation_denied', 'desktop observation is restricted')
         if name == 'element':
             found = a11y.find(**value, limit=1, cancel=cancel, deadline=deadline)
-            if not found['nodes'] and found.get('truncated'):
+            if not found['nodes'] and (found.get('truncated') or found.get('content') is False):
                 if (cancel and cancel.is_set()) or time.monotonic() >= deadline:
                     return False
-                raise MirrorError('unavailable', 'accessibility search was incomplete')
+                raise MirrorError('unavailable', found.get('note') or 'accessibility search was incomplete')
             return bool(found['nodes'])
 
         capture = {key: value[key] for key in ('region', 'window') if key in value}

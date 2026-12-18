@@ -169,3 +169,25 @@ class WaitPredicates(Base):
                     self.assertEqual(self.readers[name].call_count, 1)
                 finally:
                     cancel.close()
+
+
+class WaitElementCoverage(Base):
+    def setUp(self):
+        super().setUp()
+        self.now = 0
+        self.enterContext(patch.object(wait.time, 'monotonic', lambda: self.now))
+        self.enterContext(patch.object(wait.time, 'sleep', lambda s: setattr(self, 'now', self.now + s)))
+        self.enterContext(patch.object(host, 'windows', return_value=[]))
+        self.enterContext(patch.object(host, 'visible_workspaces', return_value={'1'}))
+        self.enterContext(patch.object(host, 'check_display'))
+        self.enterContext(patch.object(control, 'watch'))
+
+    def test_absent_does_not_confirm_when_tree_has_only_frame(self):
+        from test_a11y_collection import FakeAtspi, FakeNode
+
+        desktop = FakeNode('desktop', 'desktop frame',
+                           FakeNode('Chromium', 'application', FakeNode('Document', 'frame')))
+        with patch.object(a11y, '_atspi', return_value=FakeAtspi(desktop)):
+            reply = api.run('wait', {'element': {'name': 'Ready'}, 'absent': True, 'timeout': 1})
+        self.assertEqual(reply['result'], 'unavailable')
+        self.assertIn('no accessibility content', reply['reason'])
