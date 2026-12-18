@@ -496,6 +496,7 @@ each step's red and green runs, writes the step's docs, and commits.
 - Live checks: the installed Nixarchy shell still runs the old overlay, so O3 used this branch's `ai-mirror-overlay` package for the session. Started from a shell, it needed `QT_QUICK_BACKEND=software` (no EGL). The first O1 attempt aimed at Chromium's address bar and was refused with `wrong_target: covered`, because the `nixi-companion` layer sits over that point. That is a correct refusal; the check then used the page's own field.
 - PR B: the owner asked on 2026-12-18 to start the next wave before PR A merges. `feat/149b-mask-handoff` is therefore cut from `feat/149-targeting-wait-privacy` (PR #151), and the PR is stacked on it. Steps 10 and 11 stay with Codex as `coders:` lists; agy does the `agy-diff-b` review.
 - Step 10 (Codex): every `openlayer` during a masked capture refuses, not only one over the area. The event carries only a namespace, so a transient layer's bounds cannot be checked. The CLI flag is `--no-mask-private`.
+- Step 11 (Codex): `tests/test_mcp_stdio.py` was also changed, because its discovery test pins the exact MCP `control` schema, which now has `handoff`, `reason` and `limit`. The grant records `grant_id` and `grant_generation`, so revocation cleanup finds the grant's accessibility record after a handoff has bumped the generation.
 
 ## Evidence
 
@@ -535,6 +536,9 @@ each step's red and green runs, writes the step's docs, and commits.
 - 10 red: `PYTHONPATH=tests python3 -B -m unittest test_masking test_privacy_hardening test_window_capture` with the new tests on 443ea1e → FAILED (failures=23, errors=2)
 - 10: same command → OK; `python3 -B -m unittest discover -s tests` → OK
 - O5: tests/test_masking.py
+- 11 red: `PYTHONPATH=tests python3 -B -m unittest test_handoff test_grant_ownership test_invariants` with the new tests on f7bfb24 → FAILED (failures=1, errors=10)
+- 11: same command → OK; `node --test tests/test_confirm_keys.mjs` → pass; `python3 -B -m unittest discover -s tests` → OK
+- O8: tests/test_handoff.py
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage

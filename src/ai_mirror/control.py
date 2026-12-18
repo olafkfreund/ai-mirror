@@ -309,7 +309,7 @@ def _cleanup_a11y(generation: int | None = None, legacy: dict | None = None) -> 
         state = _load()
         # A confirmation holds the a11y lock until it publishes or rolls back.
         # A delayed cleanup must never put back the settings of a new grant.
-        if state.get('owner') == 'agent':
+        if state.get('owner') in ('agent', 'handoff'):
             return
         if generation is not None and record and record.get('generation') != generation:
             return
@@ -380,7 +380,7 @@ def _key(state: dict) -> tuple:
 
 def _ended(state: dict) -> tuple[str, str] | None:
     owner, instance = state.get('owner'), state.get('instance')
-    if owner not in ('agent', 'pending'):
+    if owner not in ('agent', 'pending', 'handoff'):
         return None
     if instance and not _instance_running(instance):
         return 'instance-changed-revoke', RESTARTED
@@ -389,6 +389,10 @@ def _ended(state: dict) -> tuple[str, str] | None:
     holder = _holder(state)
     if holder is not None and not _holder_running(holder):
         return 'holder-exited', 'the requesting MCP server exited; ask again'
+    if owner == 'handoff':
+        until = (state.get('handoff') or {}).get('until')
+        if holder is None or not instance or type(until) not in (int, float) or not monotonic() < until:
+            return 'expired', 'the handoff has ended; ask again'
     if owner == 'agent':
         deadline = state.get('idle_deadline')
         if 'held_by' not in state or not instance or type(deadline) not in (int, float):
@@ -425,7 +429,9 @@ def _finish_revocation(state: dict, event: str, **fields) -> None:
     _audit_transition(event, holder=_holder_pid(_holder(state)), request=request.get('id'), **fields)
     generation = state.get('generation')
     owner = state.get('owner')
-    expected = (generation + 1 if owner == 'pending' else generation) if owner in ('agent', 'pending') else None
+    expected = state.get('grant_generation')
+    if expected is None:
+        expected = (generation + 1 if owner == 'pending' else generation) if owner in ('agent', 'pending') else None
     try:
         _cleanup_a11y(expected, state.get('a11y_before'))
     except OSError:
@@ -466,7 +472,7 @@ def release_if_held(server: dict | None, generation: int | None = None) -> bool:
         return False
     with locked('control'):
         state = _load()
-        if (_holder(state) != server or state.get('owner') not in ('agent', 'pending')
+        if (_holder(state) != server or state.get('owner') not in ('agent', 'pending', 'handoff')
                 or generation is not None and state.get('generation') != generation):
             return False
         _revoke_locked(state, expected=state)
@@ -500,8 +506,39 @@ def _check_unattended(state: dict, unattended: tuple[Path, str]) -> None:
         raise MirrorError('remote_policy', 'unattended control is not armed for this live Hyprland instance')
 
 
-def set_owner(mode: str, by: str, *, unattended: tuple[Path, str] | None = None) -> dict:
+def resume_handoff(handoff_id: str) -> dict:
+    cleanup = None
+    try:
+        with locked('control'):
+            state, cleanup = _effective_locked(_load())
+            if (state.get('owner') != 'handoff' or not handoff_id or state['handoff']['id'] != handoff_id
+                    or state.get('instance') != os.environ.get(host.SIG)):
+                raise MirrorError('stale_generation', 'this handoff is no longer current')
+            del state['handoff']
+            return _write(state | {'owner': 'agent', 'generation': state['generation'] + 1,
+                                   'idle_deadline': monotonic() + IDLE_LIMIT})
+    finally:
+        if cleanup:
+            _finish_revocation(*cleanup)
+
+
+def set_owner(mode: str, by: str, *, reason: str = '', limit: int = 120, unattended: tuple[Path, str] | None = None) -> dict:
     """Request control, optionally using the dedicated server's policy path and launch signature."""
+    if mode == 'handoff':
+        if by != 'agent':
+            raise MirrorError('not_owner', 'only the agent holding control can request a handoff')
+        if type(reason) is not str or len(reason) > 120 or type(limit) is not int or not 30 <= limit <= 300:
+            raise MirrorError('invalid', 'handoff needs a reason of at most 120 characters and a limit of 30–300 seconds')
+        with locked('control'):
+            old = _load()
+            if not holds_grant(old, mcp=True):
+                raise MirrorError('not_owner', 'handoff requires this server to hold control')
+            if old.get('enabled_by') == REMOTE_POLICY or not old.get('grant_id'):
+                raise MirrorError('invalid', 'handoff needs a fresh human-confirmed grant')
+            handoff = {'id': secrets.token_hex(8), 'reason': reason, 'until': monotonic() + limit}
+            state = _write(old | {'owner': 'handoff', 'generation': old['generation'] + 1, 'handoff': handoff})
+            signal_helpers(old, helpers_only=True)
+            return state
     if mode not in ('agent', 'off') or by not in ('agent', 'human'):
         raise ValueError('mode must be agent or off')
     if mode == 'off':
@@ -518,7 +555,7 @@ def set_owner(mode: str, by: str, *, unattended: tuple[Path, str] | None = None)
             if unattended is not None:
                 _check_unattended(old, unattended)
             state, cleanup = _effective_locked(old)
-            active = state.get('owner') in ('agent', 'pending')
+            active = state.get('owner') in ('agent', 'pending', 'handoff')
             if mode == 'agent':
                 if (unattended is None and state.get('owner') == 'pending' and _holder(state) == SERVER
                         and 'authorization' not in state['request']):
@@ -648,7 +685,7 @@ def _finalize(pending: dict, fields: dict, unattended: tuple[Path, str] | None =
     generation = int(pending.get('generation', 0)) + 1
     grant = {'owner': 'agent', 'generation': generation, 'since': stamp(), 'instance': instance,
              'enabled_by': REMOTE_POLICY if unattended is not None else 'human-confirmed',
-             'request_by': request.get('by'),
+             'request_by': request.get('by'), 'grant_id': request['id'], 'grant_generation': generation,
              'held_by': request.get('server')}
     if baseline is not None:
         grant['baseline_surfaces'] = baseline
@@ -750,12 +787,12 @@ def _bind_helper(generation: int) -> None:
                           'instance': state['instance'], 'holder': _holder(state)})
 
 
-def signal_helpers(state: dict) -> None:
+def signal_helpers(state: dict, *, helpers_only=False) -> None:
     """Release input and interrupt work owned by the revoked grant."""
     holder = _holder(state)
     records = list((root() / 'input.d').glob('*.json'))
     holder_pid = _holder_pid(holder)
-    if type(holder_pid) is int:
+    if type(holder_pid) is int and not helpers_only:
         records.insert(0, servers_dir() / f'{holder_pid}.json')
     signalled = set()
     for path in records:
@@ -832,8 +869,8 @@ def watchdog(ready_fd: int, generation: int, request_id: str) -> int:
     while True:
         with locked('control'):
             state = _load()
-            if not waiting(state) and not (state.get('owner') == 'agent'
-                    and state.get('generation') == generation and _holder(state) == expected_holder):
+            if not waiting(state) and not (state.get('owner') in ('agent', 'handoff')
+                    and state.get('grant_id') == request_id and _holder(state) == expected_holder):
                 return 0
             _, cleanup = _effective_locked(state)
         if cleanup:

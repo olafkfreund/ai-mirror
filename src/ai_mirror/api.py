@@ -620,6 +620,12 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         return {**result, **({'since': since} if since else {})}
     if op == 'control':
         mode = args.get('mode')
+        if mode == 'resume':
+            if by != 'human':
+                raise MirrorError('not_owner', 'only the desktop owner can resume a handoff')
+            return control.resume_handoff(args.get('id'))
+        if mode == 'handoff':
+            return control.set_owner(mode, by, reason=args.get('reason', ''), limit=args.get('limit', 120))
         if mode == 'arm':
             if by != 'human':
                 raise MirrorError('not_owner', 'only the desktop owner can arm unattended control')

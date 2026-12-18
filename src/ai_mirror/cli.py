@@ -72,8 +72,9 @@ def build_parser():
     p = commands.add_parser('control', help='agent: ask the human for control; arm: enable unattended requests for this session; '
                                             'off: revoke, disarm and release held keys; '
                                             'confirm/deny: answer the waiting request')
-    p.add_argument('mode', choices=['agent', 'off', 'arm', 'confirm', 'deny'])
-    p.add_argument('id', nargs='?', help='the request id; required for confirm, optional for deny (the waiting one)')
+    p.add_argument('mode', choices=['agent', 'off', 'arm', 'confirm', 'deny', 'resume'])
+    p.add_argument('id', nargs='?', default=argparse.SUPPRESS, help='the request id; required for confirm, optional for deny (the waiting one)')
+    p.add_argument('--id', dest='id', default=argparse.SUPPRESS, help='handoff id to resume')
     p.add_argument('--via', choices=['dialog-key', 'dialog-click'], help='how the dialog was answered (audit only)')
     p.add_argument('--key', type=int, help='the key that answered, with --via dialog-key (audit only)')
     p.add_argument('--mods', type=int, help='its modifiers, with --via dialog-key (audit only)')
@@ -147,7 +148,7 @@ def build_parser():
     p.add_argument('--workspace')
     p.add_argument('--monitor', help='this monitor is focused')
     p.add_argument('--layout', help='every keyboard reports this keymap')
-    p.add_argument('--owner', choices=['agent', 'off', 'pending'], help='control owner state')
+    p.add_argument('--owner', choices=['agent', 'off', 'pending', 'handoff'], help='control owner state')
     p.add_argument('--element', type=json.loads, help='JSON object with role or name and optional app')
     p.add_argument('--text', type=json.loads, help='JSON object with query and region or window')
     p.add_argument('--settled', type=json.loads, help='JSON object with quiet_ms and region or window')

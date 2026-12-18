@@ -1,0 +1,129 @@
+"""Human handoffs keep one grant alive across three input generations."""
+import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from pathlib import Path
+from unittest.mock import patch
+
+from test_invariants import Base, FakeHelper, grant
+from ai_mirror import api, cli, control, host, mcp, wait
+
+
+class Handoff(Base):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(host, 'layers', return_value=[]))
+        self.enterContext(patch.object(control, 'SERVER', {'pid': os.getpid(), 'start': control.proc_start(os.getpid())}))
+        self.signals = self.enterContext(patch.object(control, 'signal_helpers'))
+        self.clock = self.enterContext(patch.object(control, 'monotonic', return_value=1000))
+        self.granted = grant()
+
+    def pause(self, **kwargs):
+        return control.set_owner('handoff', 'agent', reason='<b>Please type</b>', **kwargs)
+
+    def resume(self, id):
+        return api.run('control', dict(mode='resume', id=id), by='human')
+
+    def test_round_trip(self):
+        self.signals.side_effect = lambda old, **kw: self.assertEqual(control._load()['owner'], 'handoff')
+        paused = self.pause()
+        self.signals.assert_called_once()
+        self.assertEqual(self.signals.call_args.args[0], self.granted)
+        self.assertEqual(paused['handoff']['until'], 1120)
+        for key in ('held_by', 'instance', 'grant_id'):
+            self.assertEqual(paused[key], self.granted[key])
+        with self.assertRaisesRegex(control.MirrorError, 'not_owner'):
+            control.require_agent(paused['generation'])
+        self.clock.return_value += 20
+        resumed = self.resume(paused['handoff']['id'])
+        self.assertEqual(resumed['generation'], self.granted['generation'] + 2)
+        self.assertEqual(resumed['idle_deadline'], 1020 + control.IDLE_LIMIT)
+        helper = FakeHelper()
+        with patch.object(helper, 'bind'):
+            control.run_batch(['K 30 0'], resumed['generation'], helper)
+        self.assertEqual(helper.sent, ['K 30 0'])
+        self.signals.side_effect = None
+        self.clock.return_value = resumed['idle_deadline']
+        self.assertEqual(control.read_state()['owner'], 'off')
+        self.assertFalse(any(self.bus.values()))
+
+    def test_stale_answers(self):
+        for cause in ('id', 'instance', 'off', 'expiry'):
+            with self.subTest(cause=cause):
+                paused = self.pause(limit=30)['handoff']
+                if cause == 'off':
+                    control.set_owner('off', 'human')
+                if cause == 'expiry':
+                    self.clock.return_value = paused['until']
+                with patch.dict(os.environ, {host.SIG: 'other'} if cause == 'instance' else {}):
+                    with self.assertRaisesRegex(control.MirrorError, 'stale_generation'):
+                        self.resume('wrong' if cause == 'id' else paused['id'])
+                control.set_owner('off', 'human')
+                grant()
+
+    def test_resume_racing_owner_stop(self):
+        handoff = self.pause()['handoff']
+        start = Barrier(2, timeout=2)
+        def resume():
+            start.wait()
+            try:
+                return self.resume(handoff['id'])['owner']
+            except control.MirrorError as exc:
+                return exc.code
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(resume)
+            start.wait()
+            control.set_owner('off', 'human')
+            self.assertIn(result.result(), ('agent', 'stale_generation'))
+        self.assertEqual(control.read_state()['owner'], 'off')
+
+    def test_holder_dies_and_competitor(self):
+        self.pause()
+        with patch.object(control, 'SERVER', None):
+            with self.assertRaisesRegex(control.MirrorError, 'not_owner'):
+                control.set_owner('agent', 'agent')
+        with patch.object(control, 'proc_start', return_value='reused'):
+            self.assertEqual(control.read_state()['owner'], 'off')
+
+    def test_watchdog_tracks_grant_through_resume(self):
+        control.set_owner('off', 'human')
+        pending = control.set_owner('agent', 'agent')
+        request_id = pending['request']['id']
+        def advance(_interval):
+            state = control._load()
+            if state['owner'] == 'pending':
+                control.confirm_request(request_id)
+            elif state['generation'] == pending['generation'] + 1:
+                self.pause()
+            elif state['owner'] == 'handoff':
+                self.resume(state['handoff']['id'])
+            else:
+                self.clock.return_value = state['idle_deadline']
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        with patch.object(control.time, 'sleep', side_effect=advance):
+            self.assertEqual(control.watchdog(write_fd, pending['generation'] + 1, request_id), 0)
+        self.assertEqual(os.read(read_fd, 1), b'1')
+        self.assertEqual(control._load()['owner'], 'off')
+
+    def test_unattended_and_validation(self):
+        for values in [dict(limit=29), dict(limit=301), dict(reason='a'*121)]:
+            with self.assertRaisesRegex(control.MirrorError, 'invalid'):
+                control.set_owner('handoff', 'agent', **values)
+        control._write(self.granted | {'enabled_by': control.REMOTE_POLICY})
+        with self.assertRaisesRegex(control.MirrorError, 'invalid'):
+            self.pause()
+
+    def test_owner_only(self):
+        handoff = self.pause()['handoff']
+        with self.assertRaisesRegex(control.MirrorError, 'not_owner'):
+            api.run('control', dict(mode='resume', id=handoff['id']), by='agent')
+        self.assertNotIn('resume', mcp.SPECS)
+        self.assertNotIn('resume', mcp.SPECS['control']['inputSchema']['properties']['mode']['enum'])
+        self.assertIn('handoff', wait.OWNERS)
+        self.assertEqual(cli.build_parser().parse_args(['control', 'resume', '--id', 'abc']).id, 'abc')
+
+    def test_card(self):
+        source = (Path(__file__).resolve().parents[1] / 'plugin/AgentConfirmDialog.qml').read_text()
+        self.assertRegex(source, r'(?s)The agent asks you to:.*?textFormat: Text.PlainText')
+        self.assertIn('WlrKeyboardFocus.OnDemand', source)

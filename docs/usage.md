@@ -389,6 +389,25 @@ ai-mirror doctor
 ai-mirror mcp
 ```
 
+## Handing off to the human
+
+An agent that needs you (a password, a CAPTCHA, a decision) calls `control` with
+`mode: handoff`, a `reason` (at most 120 characters) and a `limit` of 30–300 s
+(default 120). The grant stays open but the generation moves on, so input is
+refused and held keys are released. A card in the corner shows the reason as
+plain text. Press **A** to give control back or **Esc** to end it. From a shell:
+
+```sh
+ai-mirror control resume --id <handoff id from status>
+ai-mirror control off
+```
+
+`resume` is CLI-only and refuses with `stale_generation` unless the handoff is still
+current: same id, the agent's server still alive, same Hyprland session, and
+before `limit` runs out. Expiry, the server exiting or `control off` end the grant.
+The agent polls `status` (or `wait --owner agent`) and re-reads the generation
+after you resume. Unattended SSH grants cannot hand off.
+
 ## Private windows during a capture
 
 `screenshot` and `ocr` check for private windows before the capture and again
