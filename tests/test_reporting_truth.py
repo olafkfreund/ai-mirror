@@ -93,15 +93,16 @@ class PartialDelivery(Base):
             return 'WINDOW' if calls['n'] <= fail_before_line else 'OTHER'
 
         with patch.object(control.host, 'focused_address', side_effect=focus), \
+             patch.object(control.host, 'windows', return_value=[]), \
              patch.object(control.host, 'layers', return_value=[]):
             with self.assertRaises(control.MirrorError) as caught:
                 control.run_batch(lines, generation, helper, window='WINDOW', owners=owners)
         return caught.exception, lines, helper
 
-    def test_nothing_delivered_keeps_the_old_wording(self):
+    def test_nothing_delivered_reports_only_the_focus_refusal(self):
         error, lines, helper = self._run(fail_before_line=0)
-        self.assertIn('input was NOT sent', str(error))
-        self.assertEqual(error.details, {})
+        self.assertIn('focus is on another window -- observe again; input was NOT sent', str(error))
+        self.assertEqual(error.details, {'focused': {'withheld': True}})
         self.assertEqual([line for line in helper.sent if line != 'C'], [])
 
     def test_a_delivered_prefix_is_reported(self):

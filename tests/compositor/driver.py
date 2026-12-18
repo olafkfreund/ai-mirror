@@ -83,7 +83,7 @@ def run_scenario(pixel_check: str) -> None:
     takes_keyboard = ("journalctl -u fixture-target -o cat --no-pager "
                       "| grep -F 'fixture focus ' | tail -1 | grep -Fq 'fixture focus false'")
     fixture.succeed(
-        f"systemd-run --unit fixture-scenario {guest_env} python3 /etc/ai-mirror-fixture/scenario.py",
+        f"systemd-run --unit fixture-scenario {guest_env} fixture-form",
         timeout=query,
     )
     ready(f"test -f {runtime}/socket2-ready", "fixture socket2 listener")
@@ -131,6 +131,12 @@ try:
         f"{hyprctl} monitors -j | jq -e 'any(.[]; .name == \"FIXTURE\")'",
         timeout=startup,
     )
+    if not isolation_only:
+        fixture.execute(f"{hyprctl} output create headless FIXTURE2", timeout=query)
+        fixture.wait_until_succeeds(
+            f"{hyprctl} monitors -j | jq -e 'any(.[]; .name == \"FIXTURE2\")'",
+            timeout=startup,
+        )
     fixture.succeed(f"{guest_env} grim {runtime}/frame.png; test -s {runtime}/frame.png", timeout=query)
     fixture.succeed("grep -F 'Renderer: llvmpipe' /run/ai-mirror-fixture/hypr/*/hyprland.log", timeout=query)
     monitors = json.loads(fixture.succeed(f"{hyprctl} monitors -j", timeout=query))
@@ -173,7 +179,12 @@ try:
     )
     print("Isolated virtual DRM output, Wayland frame and packaged overlay verified.")
     if not isolation_only:
+        start_qml("toast", f"{qml}/toast.qml")
         run_scenario(pixel_check)
+        print(fixture.succeed(
+            "journalctl -u fixture-scenario -o cat --no-pager | grep -F 'one-grant task verified'",
+            timeout=query,
+        ))
     fixture.succeed("systemctl stop fixture-shell fixture-target", timeout=query)
     fixture.wait_until_succeeds(
         f"{hyprctl} layers -j | jq -e 'all(..|objects; .namespace? != \"omarchy-ai-mirror-frame\")'",
@@ -185,7 +196,7 @@ except Exception:
     with suppress(Exception):
         print(fixture.succeed(f"tail -60 {runtime}/hypr/*/hyprland.log || true", timeout=query))
         for unit in ("seatd", "sshd", "fixture-desktop", "fixture-stale-shell", "fixture-stale-scenario",
-                     "fixture-ask", "fixture-shell", "fixture-target", "fixture-scenario"):
+                     "fixture-ask", "fixture-shell", "fixture-target", "fixture-toast", "fixture-scenario"):
             print(fixture.succeed(f"journalctl -u {unit} --no-pager -n 30", timeout=query))
         frame = f"{runtime}/failure.png"
         code, _ = fixture.execute(f"{guest_env} grim {frame}", timeout=query)

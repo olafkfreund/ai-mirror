@@ -690,6 +690,10 @@ def _finalize(pending: dict, fields: dict, unattended: tuple[Path, str] | None =
              'held_by': request.get('server')}
     if baseline is not None:
         grant['baseline_surfaces'] = baseline
+    try:
+        grant['baseline_windows'] = sorted(row['address'] for row in host.windows())
+    except _IPC_ERRORS:
+        pass  # An unavailable baseline cannot establish when a window opened.
     with locked('a11y'):
         try:
             with locked('control'):
@@ -1024,7 +1028,27 @@ class Helper:
 HELPER = Helper()
 
 
-def _require_focus(window: str) -> None:
+def _focus_refusal(window, focused):
+    try:
+        rows = host.windows()
+        row = next((r for r in rows if focused and r['address'] == focused), None)
+        if row and not privacy.of(row):
+            cls, workspace = row['class'], row['workspace']
+            target = next((r for r in rows if r['address'] == window), {})
+            baseline = read_state().get('baseline_windows')
+            detail = {'address': focused, 'class': cls, 'workspace': workspace,
+                      'same_pid': row.get('pid') is not None and row['pid'] == target.get('pid'),
+                      'opened_since_grant': None if baseline is None else focused not in baseline}
+            return MirrorError('wrong_target', f'focus moved to {cls} ({focused}) -- if it is a dialog '
+                               f'of this app, address it with window={focused}; input was NOT sent.',
+                               {'focused': detail})
+    except _IPC_ERRORS:
+        pass
+    return MirrorError('wrong_target', 'focus is on another window -- observe again; input was NOT sent.',
+                       {'focused': {'withheld': True}})
+
+
+def _require_focus(window: str, snapshot) -> None:
     """Refuse unless the focused window is exactly the one the caller named.
 
     Refuses with `wrong_target`, not `stale_generation` (#31): nothing has been
@@ -1044,10 +1068,8 @@ def _require_focus(window: str) -> None:
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         raise MirrorError('unavailable', f'could not read which window has focus: {exc}') from None
     if focused != window:
-        raise MirrorError('wrong_target',
-                          f'focus is {focused or "no window"}, not {window}; input was NOT sent. '
-                          'Observe again and target the window you mean.')
-    _refuse_new_surfaces(window)
+        raise _focus_refusal(window, focused)
+    _refuse_new_surfaces(window, snapshot)
 
 
 KEYBOARD_LEVEL = 2  # top and overlay; a surface below cannot take the keyboard from a window
@@ -1133,7 +1155,14 @@ def _furniture(mapped: list[dict]) -> tuple[set[str], list[str]] | None:
     return {address for address, _ in still}, departed
 
 
-def _refuse_new_surfaces(window: str) -> None:
+def _blocked_by(message, surfaces):
+    blocking = [{key: row.get(key) for key in ('namespace', 'address', 'interactivity')}
+                for row in surfaces]
+    return MirrorError('wrong_target', message + ' wait for it to close (`wait --layer <namespace> --absent`), '
+                       'or type into it with `--window <its address>`.', {'blocking': blocking})
+
+
+def _refuse_new_surfaces(window: str, snapshot) -> None:
     """Refuse a window-addressed keystroke while a surface mapped since the grant is up.
 
     The focused window is not the whole answer to "where will this land": an
@@ -1148,7 +1177,7 @@ def _refuse_new_surfaces(window: str) -> None:
     has up.
     """
     try:
-        mapped = host.layers()
+        mapped = host.layers() if snapshot is None else snapshot
     except (RuntimeError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
         state = read_state()
         if state.get('grant_generation', state.get('generation')) != state.get('generation'):
@@ -1159,7 +1188,8 @@ def _refuse_new_surfaces(window: str) -> None:
         return
     still, departed = furniture
     new = [one for one in mapped
-           if one.get('level', 0) >= KEYBOARD_LEVEL and one['address'] not in still]
+           if one.get('level', 0) >= KEYBOARD_LEVEL and one['address'] not in still
+           and one.get('interactivity') != 0]
     if new:
         # Two shapes, and the second is the more suspicious: something that was
         # part of the desktop when control was granted, went, and is back (#39).
@@ -1174,10 +1204,7 @@ def _refuse_new_surfaces(window: str) -> None:
             parts.append(f'{_names(returned)} went away and came back since control was granted, '
                          'so it no longer counts as part of the desktop')
         may = 'It may hold the keyboard' if len(new) == 1 else 'Any of them may hold the keyboard'
-        go = 'Wait for it to go' if len(new) == 1 else 'Wait for them to go'
-        raise MirrorError('wrong_target',
-                          f'{"; ".join(parts)}. {may}, so input for window {window} was NOT sent. '
-                          f'{go}, or pass an address above as the window to type into it.')
+        raise _blocked_by(f'{"; ".join(parts)}. {may}, so input for window {window} was NOT sent;', new)
 
 
 def _require_layer(layer: dict, layers: list[dict]) -> str | None:
@@ -1210,25 +1237,25 @@ def _require_layer(layer: dict, layers: list[dict]) -> str | None:
     furniture = _furniture(layers)
     rivals = [other for other in layers
               if other['address'] != layer['address']
+              and other.get('interactivity') != 0
               and (other['level'] > layer['level']
                    or (other['level'] == layer['level']
                        and (furniture is None
                             or other['address'] not in furniture[0])))]
     if rivals:
         names = ', '.join(f'{r["namespace"] or "?"} ({r["address"]})' for r in rivals)
-        raise MirrorError('wrong_target',
-                          f'another surface is open at the same level or above: {names}; '
-                          f'cannot tell which has the keyboard, so input was NOT sent. '
-                          'Close it, or wait for it to go, and observe again.')
+        raise _blocked_by(f'another surface is open at the same level or above: {names}; '
+                          'cannot tell which has the keyboard, so input was NOT sent;', rivals)
     return focused
 
 
-def _require_target(window: str, *, pointer_layers=None) -> dict | None:
+def _require_target(window: str, *, pointer_layers=None, keyboard=True) -> dict | None:
     """Verify a layer target, or require window focus for keyboard input.
 
     Pointer callers supply the layer snapshot used for their window hit-test.
     """
-    layers = pointer_layers
+    snapshot = host.layer_keyboard() if keyboard else None
+    layers = snapshot if pointer_layers is None else pointer_layers
     if layers is None:
         try:
             layers = host.layers()
@@ -1239,7 +1266,7 @@ def _require_target(window: str, *, pointer_layers=None) -> dict | None:
             focused = _require_layer(layer, layers)
             return dict(layer, focused_window=focused)
     if pointer_layers is None:
-        _require_focus(window)
+        _require_focus(window, snapshot)
     return None
 
 
@@ -1358,7 +1385,7 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
     layers = _pointer_query(host.layers) if pointer and window and prior_surface is None else None
     if window is not None:
         try:
-            surface = _require_target(window, pointer_layers=layers)
+            surface = _require_target(window, pointer_layers=layers, keyboard=not pointer)
         except MirrorError as exc:
             if release and exc.code == 'wrong_target':
                 try:
@@ -1392,6 +1419,20 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
             if window is not None and address != window:
                 closed = release and _pointer_query(_target_gone, window)
                 if not closed:
+                    target_row = next((w for w in rows if w.get('address') == window), None)
+                    # Only a hint: a private or pinned target, or an unreadable workspace list, keeps the plain miss.
+                    hidden = False
+                    if target_row is not None and not privacy.of(target_row) and not target_row.get('pinned'):
+                        try:
+                            hidden = target_row.get('workspace') not in _pointer_query(host.visible_workspaces)
+                        except MirrorError:
+                            hidden = False
+                    if hidden:
+                        raise MirrorError(
+                            'wrong_target',
+                            f'window {window} is on a hidden workspace; bring it up with `window focus {window}`',
+                            {'reason': 'hidden'},
+                        )
                     reason = 'other_window' if address is not None else reason
                     raise MirrorError('wrong_target', f'pointer does not hit {window}: {reason}', {'reason': reason})
             hit_window = next((w for w in rows if w.get('address') == address), None)
@@ -1479,6 +1520,7 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
             release = owners is not None and edge == '0' and head in pressed
             if clicked and window and line.startswith(('K ', 'P ', 'T ')):
                 deadline = time.monotonic() + 0.5
+                focused = None
                 while (remaining := deadline - time.monotonic()) > 0:
                     try:
                         focused = host.focused_address(timeout=remaining)
@@ -1493,7 +1535,7 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
                     require_agent(generation)
                     time.sleep(min(0.025, max(0, deadline - time.monotonic())))
                 else:
-                    raise MirrorError('wrong_target', 'clicked window did not gain focus')
+                    raise _focus_refusal(window, focused if focused != window else None)
                 clicked = False
             prior_surface = surface
             mark_address = (mark_targets or {}).get(owner)
@@ -1565,7 +1607,7 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
         # the keystrokes; whether the application took them, and whether the
         # task happened, are things only a fresh observation can say.
         if surface:
-            where = f'surface {surface["namespace"]} ({window}), the topmost surface on screen'
+            where = f'surface {surface["namespace"]} ({window})'
             if surface.get('focused_window'):
                 where += (f'; window {surface["focused_window"]} still holds focus, so if that '
                           'surface does not take the keyboard these keys landed in that window')

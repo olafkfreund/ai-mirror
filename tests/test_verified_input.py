@@ -118,11 +118,11 @@ class FocusIsVerified(Base):
         # Asserted on the helper, not the message: a guard that refused AFTER
         # typing would pass a message-level assertion with the keystroke landed.
         helper = FakeHelper()
-        with patch.object(host, 'focused_address', return_value=OTHER):
+        with patch.object(host, 'focused_address', return_value=OTHER), patch.object(host, 'windows', return_value=[]):
             with self.assertRaises(MirrorError) as caught:
                 control.run_batch(['T secret'], self.granted['generation'], helper, window=WINDOW)
         self.assertEqual(typed(helper), [])
-        self.assertIn('NOT sent', str(caught.exception))
+        self.assertEqual(caught.exception.details['focused'], {'withheld': True})
 
     def test_an_empty_workspace_refuses(self):
         helper = FakeHelper()

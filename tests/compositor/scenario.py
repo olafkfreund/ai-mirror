@@ -196,6 +196,115 @@ def exercise_stale(call):
           flush=True)
 
 
+def one_grant_task(call, grant, events, dialog_opens):
+    from ai_mirror import a11y, host
+
+    generation = grant["generation"]
+    target = next(row for row in call("windows")["windows"] if row["title"] == "ai-mirror fixture")
+    window = target["address"]
+
+    def input_at(address, *actions, error=False):
+        return call("input", generation=generation, window=address, actions=list(actions), error=error)
+
+    def key(*keys):
+        return {"type": "key", "keys": keys}
+
+    def typed_text(text):
+        return {"type": "type", "text": text}
+
+    def target_row():
+        return next(row for row in call("windows")["windows"] if row["address"] == window)
+
+    def copy_is(text):
+        input_at(window, key("CTRL", "A"), key("CTRL", "C"))
+        wait_for(lambda: call("clipboard", action="read")["text"] == text, f"fixture text {text!r}")
+
+    call("window", action="focus", address=window, generation=generation)
+    x, y = target["at"]
+    input_at(window, {"type": "click", "x": x + 40, "y": y + 40})
+
+    def popup_painted():
+        pixel = subprocess.check_output(
+            ["grim", "-t", "ppm", "-g", f"{x + 40},{y + 68} 1x1", "-"], timeout=3)
+        return pixel[-3:] == b"\xff\xff\xff"
+
+    wait_for(popup_painted, "painted popup item")
+    input_at(window, {"type": "click", "x": x + 40, "y": y + 68})
+    wait_for(lambda: target_row()["title"] == "popup-chosen", "popup selection")
+
+    with tempfile.TemporaryFile(mode="w+") as output:
+        chooser = subprocess.Popen(
+            ["zenity", "--file-selection", "--title=Fixture file chooser"],
+            stdin=subprocess.DEVNULL, stdout=output,
+        )
+        try:
+            chooser_window = wait_for(
+                lambda: next((row["address"] for row in call("windows")["windows"]
+                              if row["title"] == "Fixture file chooser"), None),
+                "mapped file chooser",
+            )
+            wait_for(lambda: active_window() == chooser_window, "focused file chooser")
+            error = input_at(window, typed_text("wrong target"), error=True)
+            assert error["code"] == "wrong_target", error
+            assert error["focused"]["address"] == chooser_window and error["focused"]["same_pid"] is False, error
+            assert error["focused"]["opened_since_grant"] is True, error
+            input_at(chooser_window, key("CTRL", "L"))
+            wait_for(lambda: (a11y.focused(chooser_window) or {}).get("role") in ("entry", "text"),
+                     "chooser location entry")
+            input_at(chooser_window, typed_text("/etc/hostname"))
+            input_at(chooser_window, key("ENTER"))
+            assert chooser.wait(timeout=10) == 0, "chooser did not accept the path"
+            output.seek(0)
+            assert output.read().strip() == "/etc/hostname"
+        finally:
+            if chooser.poll() is None:
+                chooser.terminate()
+                chooser.wait(timeout=5)
+
+    call("window", action="focus", address=window, generation=generation)
+    trigger = root / "toast"
+    trigger.touch()
+    try:
+        mapped = call("wait", layer="fixture-toast", timeout=5)
+        assert mapped["result"] == "confirmed", mapped
+        snapshot = host.layer_keyboard()
+        if snapshot is None:
+            error = input_at(window, typed_text("blocked"), error=True)
+            assert error["code"] == "wrong_target", error
+            assert any(row["namespace"] == "fixture-toast" for row in error["blocking"]), error
+        else:
+            assert any(row["namespace"] == "fixture-toast" and row["interactivity"] == 0
+                       for row in snapshot), snapshot
+            input_at(window, typed_text("toast passed"))
+            copy_is("toast passed")
+            input_at(window, key("BACKSPACE"))
+    finally:
+        trigger.unlink()
+    absent = call("wait", layer="fixture-toast", absent=True, timeout=5)
+    assert absent["result"] == "confirmed", absent
+    if snapshot is None:
+        input_at(window, typed_text("toast closed"))
+        copy_is("toast closed")
+        input_at(window, key("BACKSPACE"))
+
+    call("window", action="workspace", address=window, workspace="9", generation=generation)
+    second = next(row["id"] for row in host.monitors() if row["name"] == "FIXTURE2")
+    moved = target_row()
+    assert moved["monitor"] == second and moved["workspace"] == "9", moved
+    call("window", action="focus", address=window, generation=generation)
+    input_at(window, typed_text("moved"))
+    copy_is("moved")
+    input_at(window, key("BACKSPACE"))
+    # Restore the layout expected by the handoff and held-key scenarios.
+    call("window", action="workspace", address=window, workspace=target["workspace"], generation=generation)
+    call("window", action="focus", address=window, generation=generation)
+    current = owner("agent")
+    assert current and current["generation"] == generation and current["grant_id"] == grant["grant_id"], current
+    dialog_opens += approval_opens(events)
+    assert dialog_opens == 1 and dialog_closed(), dialog_opens
+    print(f"one-grant task verified (confirmation dialog opens: {dialog_opens})", flush=True)
+
+
 def exercise_ordinary(call, events):
     denied = call("control", mode="agent")
     assert denied["owner"] == "pending", denied
@@ -206,8 +315,9 @@ def exercise_ordinary(call, events):
     wait_for(dialog_closed, "dismissed dialog")
     allowed = call("control", mode="agent")
     assert allowed["owner"] == "pending", allowed
-    assert wait_for(lambda: not dialog_closed() and approval_opens(events),
-                    "mapped allow dialog and its socket2 open event") == 1
+    dialog_opens = wait_for(lambda: not dialog_closed() and approval_opens(events),
+                            "mapped allow dialog and its socket2 open event")
+    assert dialog_opens == 1
     (root / "allow-request").touch()
     grant = wait_for(lambda: owner("agent"), "dialog grant")
     assert grant["enabled_by"] == "human-confirmed", grant
@@ -216,6 +326,7 @@ def exercise_ordinary(call, events):
         wait_for(lambda: audit_has(decision, "dialog-key", request=request["request"]["id"]),
                  f"audited {decision} key")
     wait_for(dialog_closed, "dismissed allow dialog")
+    one_grant_task(call, grant, events, dialog_opens)
     paused = call("control", mode="handoff", reason="Review the fixture", limit=30)
     assert paused["owner"] == "handoff", paused
     def card_visible():
@@ -224,7 +335,7 @@ def exercise_ordinary(call, events):
     handoff_id = owner("handoff")["handoff"]["id"]
     resumed = json.loads(subprocess.check_output(["ai-mirror", "control", "resume", "--id", handoff_id], text=True))
     wait_for(lambda: not card_visible(), "dismissed handoff card")
-    window = next(row["address"] for row in call("windows")["windows"] if row["title"] == "ai-mirror fixture")
+    window = next(row["address"] for row in call("windows")["windows"] if row["title"] == "popup-chosen")
     generation = resumed["generation"]
     call("window", action="focus", address=window, generation=generation)
     call("input", generation=generation, window=window, actions=[
@@ -265,7 +376,7 @@ def request_unattended(call, events):
 
 def exercise_unattended(call, events):
     grant = request_unattended(call, events)
-    target = next(row for row in call("windows")["windows"] if row["title"] == "ai-mirror fixture")
+    target = next(row for row in call("windows")["windows"] if row["title"] == "popup-chosen")
     window = target["address"]
     generation = grant["generation"]
     call("window", action="focus", generation=generation, address=window)
