@@ -173,6 +173,7 @@ pkgs.testers.runNixOSTest {
       pkgs.hyprland
       pkgs.quickshell
       pkgs.python3
+      pkgs.zenity
       pkgs.valgrind
     ];
     environment.etc."ai-mirror-fixture/layout.lua".source = ./hyprland.lua;

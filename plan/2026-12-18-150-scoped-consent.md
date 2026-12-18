@@ -232,6 +232,7 @@ Revert the merge commit. `baseline_windows` is an extra key in the state file th
 - Prerequisites: on 2026-12-18 the owner chose to start before #147, #151 and #153 merge. `feat/150-scoped-consent` merges `feat/149b-mask-handoff` (#153), which carries origin/master (#144) through the stack. Its PR is stacked on #153.
 - Step 2: `run_batch`'s delivery note for a layer target no longer calls it "the topmost surface on screen". A surface that never takes the keyboard (interactivity 0) may now sit above it.
 - Step 3: both focus refusals end in "; input was NOT sent." (the plan's wording without it). A refusal says nothing was sent, and `_partial` strips that clause, so a partial-batch error keeps the hint.
+- Step 6: the second output is created by name, `hyprctl output create headless FIXTURE2`, like the existing `FIXTURE` output, and not as `HEADLESS-2`. In the guest an unnamed headless output is called `HEADLESS-1`, so the plan's name never appeared and the first run timed out waiting for it.
 
 ## Evidence
 
@@ -243,6 +244,8 @@ Revert the merge commit. `baseline_windows` is an extra key in the state file th
 - 3: `PYTHONPATH=tests python3 -B -m unittest test_focus_refusal test_verified_input test_hit_test test_handoff test_observation_policy` → OK; full suite OK (969)
 - 3 red: `PYTHONPATH=tests python3 -B -m unittest test_focus_refusal` at 4c06ae5 (test file from the step 3 worktree) → FAILED (failures=3, errors=3); the serialized MCP error exposed the synthetic private address
 - 4: `PYTHONPATH=tests python3 -B -m unittest test_moved_window test_hit_test` → OK (14 tests); full suite OK
+- 6: `env -i HOME="$HOME" USER="$USER" PATH="$PATH" TERM=dumb nix run .#compositor-check` → exit 0; `one-grant task verified (confirmation dialog opens: 1)`, with popup, zenity refusal and retarget, toast (None branch on 0.56.2) and workspace 9 on FIXTURE2 asserted inline
+- O5: `nix run .#compositor-check` → exit 0, `one-grant task verified (confirmation dialog opens: 1)`
 
 ## Review triage
 
