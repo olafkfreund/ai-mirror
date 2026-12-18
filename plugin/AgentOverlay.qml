@@ -75,6 +75,7 @@ Item {
     request: root.pending ? root.controlState.request
       : (root.currentAsk ? root.ask
       : (root.currentAudio && root.audio.phase === "pending" ? root.audio : null))
+    handoff: root.controlState && root.controlState.owner === "handoff" ? root.controlState.handoff : null
     command: dialogCommand
     appearance: root.appearance
     killKey: root.killKey

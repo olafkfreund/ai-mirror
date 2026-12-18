@@ -494,8 +494,12 @@ each step's red and green runs, writes the step's docs, and commits.
 - Manager: `docs/usage.md` for steps 2–5, 7 and 8 (Where a click lands, marks, `via`, compare fields, a11y fields, the highlight switch).
 - Step 6 (Codex): it also touched `control.py`, `host.py` and `ocr.py`, to pass the remaining deadline through the shared capture path (`check_display(timeout)`, `visible_workspaces(timeout)`), and `a11y.py`. Because `wait.poll` now re-raises `sensitive` and the other gate codes, `a11y_act` readbacks go through `_poll_readback`, which keeps a refused readback after a landed action as a delivery warning. All four files are in `files:`. The CLI takes `--element`, `--text` and `--settled` as JSON; the manager wrote the docs.
 - Live checks: the installed Nixarchy shell still runs the old overlay, so O3 used this branch's `ai-mirror-overlay` package for the session. Started from a shell, it needed `QT_QUICK_BACKEND=software` (no EGL). The first O1 attempt aimed at Chromium's address bar and was refused with `wrong_target: covered`, because the `nixi-companion` layer sits over that point. That is a correct refusal; the check then used the page's own field.
+- PR B: the owner asked on 2026-12-18 to start the next wave before PR A merges. `feat/149b-mask-handoff` is therefore cut from `feat/149-targeting-wait-privacy` (PR #151), and the PR is stacked on it. Steps 10 and 11 stay with Codex as `coders:` lists; agy does the `agy-diff-b` review.
+- Step 10 (Codex): every `openlayer` during a masked capture refuses, not only one over the area. The event carries only a namespace, so a transient layer's bounds cannot be checked. The CLI flag is `--no-mask-private`.
+- Step 11 (Codex): `tests/test_mcp_stdio.py` was also changed, because its discovery test pins the exact MCP `control` schema, which now has `handoff`, `reason` and `limit`. The grant records `grant_id` and `grant_generation`, so revocation cleanup finds the grant's accessibility record after a handoff has bumped the generation.
 - GitHub Codex review, after the PRs opened: on #151, an unobservable accessibility tree confirmed `wait element absent` → fixed in 25e8aad (agy). On #153, layer-departure history did not survive a handoff → fixed in 64f72c4 (Codex). Each had a failing regression test first.
 - GitHub review fix (2026-12-18): a matched button release whose target window closed after button-down takes the existing `closed` path, instead of failing the pointer hit test (Codex GitHub review on #151). Red: the new `test_hit_test` case failed with `wrong_target` after 2 of 3 lines. Green, and the full suite passes.
+- GitHub review fix (2026-12-18, PR B): the image helpers accept up to 3840 px on either side, capped at 3840² pixels, so a masked screenshot of a portrait output (1440x2560) works. Before, any height over 2160 was rejected. An oversized PPM header is still rejected before its pixels are copied (Codex GitHub review on #153). Red: the new 1440x2560 masking test raised `ValueError: invalid image dimensions`. Green, and the full suite passes.
 
 ## Evidence
 
@@ -532,6 +536,18 @@ each step's red and green runs, writes the step's docs, and commits.
 - O3: live, 2026-12-17, this branch's standalone overlay (`QT_QUICK_BACKEND=software`): grim of the window corner every ~33 ms during a mark click; the red outline is on screen at 64-98 ms while the title is still the old one, and the title reads `clicked` by 330 ms (the click landed after the outline)
 - O4: live, 2026-12-17: `screenshot window=<chromium> marks=true` → 18 marks with `frame f1`; `input frame=f1 [click mark=<Press me>]` → `ok: true`, `hit.reason: window`; the title became `clicked - Chromium`
 - O7: src/ai_mirror/measured.md (in-process medians: Chromium 18.1 → 15.1 ms, gnome-text-editor 65.3 → 56.5 ms with an unchanged walk; CLI wall time unchanged)
+- 10 red: `PYTHONPATH=tests python3 -B -m unittest test_masking test_privacy_hardening test_window_capture` with the new tests on 443ea1e → FAILED (failures=23, errors=2)
+- 10: same command → OK; `python3 -B -m unittest discover -s tests` → OK
+- O5: tests/test_masking.py
+- 11 red: `PYTHONPATH=tests python3 -B -m unittest test_handoff test_grant_ownership test_invariants` with the new tests on f7bfb24 → FAILED (failures=1, errors=10)
+- 11: same command → OK; `node --test tests/test_confirm_keys.mjs` → pass; `python3 -B -m unittest discover -s tests` → OK
+- O8: tests/test_handoff.py
+- review fix red: `PYTHONPATH=tests python3 -B -m unittest test_handoff test_masking test_events test_wait_events test_grant_ownership` with the new tests on 02cf5aa → FAILED (failures=1, errors=1)
+- review fix: same command → OK; `python3 -B -m unittest discover -s tests` → OK
+- PR B checks on 211f2a8: `nix flake check` → exit 0; `nix build .#ai-mirror .#ai-mirror-input .#plugin .#ai-mirror-overlay` → exit 0; `nix run .#compositor-check` (clean env) → exit 0, with the scenario's handoff → card → `control resume --id` → typed input
+- O8: tests/compositor/scenario.py
+- O5: live, 2026-12-18, owner-approved: a scratch Chromium and a tiled Chromium window titled "o5 private browsing check" (magenta page), with the scratch window focused and the pointer inside it. An MCP `screenshot` of both → `masked: [{class: "<withheld>", box: [1315, 41, 1225, 1384]}]`; every pixel sampled in the box is `000000`, no magenta appears anywhere in the image, and the public window is intact
+- O8: live, 2026-12-18, this branch's standalone overlay: `control mode=handoff reason="live check"` → `owner: handoff`; layer `omarchy-ai-mirror-handoff` mapped; `input` during the handoff → `not_owner`; `ai-mirror control resume --id <id>` → owner agent, card unmapped; `[click, type "B"]` → `ok`, title `typed:B - Chromium`
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage
@@ -564,3 +580,9 @@ each step's red and green runs, writes the step's docs, and commits.
 - agy-diff r1 A7 IPC errors in the recheck escaped without delivered counts => fixed (control fix: wrapped as unavailable)
 - agy-diff r1 A8 image bounds raised struct.error => fixed (220f848)
 - agy-diff r1 A9 marks with compare raised ValueError, not invalid => fixed (control fix)
+- agy-diff-b r1: 5 findings
+- agy-diff-b r1 F1 [blocker] PR B's live, compositor and Nix evidence was not recorded => fixed (recorded under Evidence before the PR)
+- agy-diff-b r1 F2 [blocker] the reviewer could not run the tests or git (no shell) => fixed (the manager's red, green and full runs are under Evidence)
+- agy-diff-b r1 F3 handoff signalled its own process under the state lock and cancelled its own reply => fixed (review fix commit: signal after the lock, never self; the caller's helper gets C directly)
+- agy-diff-b r1 F4 a masked screenshot on a quiet desktop refused until an event arrived => fixed (review fix commit: socket continuity and recorder epoch instead of the event-set generation)
+- agy-diff-b r1 F5 the doc summaries omitted handoff and --no-mask-private => fixed (02cf5aa)

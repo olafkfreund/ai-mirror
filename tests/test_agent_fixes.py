@@ -268,8 +268,8 @@ class ZoomAndFromFrameTests(Base):
 
         def fake_run(cmd, **kw):
             grim_cmds.append(cmd)
-            dest.write_bytes(_png_bytes(1280, 960))
-            return SimpleNamespace(returncode=0, stderr='')
+            self.assertEqual(cmd[-1], '-')
+            return SimpleNamespace(returncode=0, stdout=_png_bytes(1280, 960), stderr='')
 
         with patch.object(host, 'windows', return_value=[]), \
                 patch.object(host, 'visible_workspaces', return_value={'1'}), \
@@ -299,8 +299,8 @@ class ZoomAndFromFrameTests(Base):
         dest = root / 'nozoom.png'
 
         def fake_run(cmd, **kw):
-            dest.write_bytes(_png_bytes(1000, 500))
-            return SimpleNamespace(returncode=0, stderr='')
+            self.assertEqual(cmd[-1], '-')
+            return SimpleNamespace(returncode=0, stdout=_png_bytes(1000, 500), stderr='')
 
         with patch.object(host, 'windows', return_value=[]), \
                 patch.object(host, 'visible_workspaces', return_value={'1'}), \

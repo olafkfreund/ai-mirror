@@ -216,6 +216,23 @@ def exercise_ordinary(call, events):
         wait_for(lambda: audit_has(decision, "dialog-key", request=request["request"]["id"]),
                  f"audited {decision} key")
     wait_for(dialog_closed, "dismissed allow dialog")
+    paused = call("control", mode="handoff", reason="Review the fixture", limit=30)
+    assert paused["owner"] == "handoff", paused
+    def card_visible():
+        return "omarchy-ai-mirror-handoff" in subprocess.check_output(["hyprctl", "layers", "-j"], text=True)
+    wait_for(card_visible, "handoff card")
+    handoff_id = owner("handoff")["handoff"]["id"]
+    resumed = json.loads(subprocess.check_output(["ai-mirror", "control", "resume", "--id", handoff_id], text=True))
+    wait_for(lambda: not card_visible(), "dismissed handoff card")
+    window = next(row["address"] for row in call("windows")["windows"] if row["title"] == "ai-mirror fixture")
+    generation = resumed["generation"]
+    call("window", action="focus", address=window, generation=generation)
+    call("input", generation=generation, window=window, actions=[
+        {"type": "type", "text": "resumed"}, {"type": "key", "keys": ["CTRL", "A"]},
+        {"type": "key", "keys": ["CTRL", "C"]}])
+    wait_for(lambda: call("clipboard", action="read")["text"] == "resumed",
+             "resumed text copied from fixture")
+    call("input", generation=generation, window=window, actions=[{"type": "key", "keys": ["BACKSPACE"]}])
     assert call("control", mode="off")["owner"] == "off"
 
 

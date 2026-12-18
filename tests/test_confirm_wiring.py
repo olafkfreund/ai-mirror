@@ -111,7 +111,11 @@ class AskKind(unittest.TestCase):
 
     def test_deny_stays_the_default_for_an_ask(self):
         # One key handler and one grace timer serve all three kinds.
-        self.assertEqual(QML.count('Keys.onPressed'), 1)
+        dialog, card = QML.split('model: root.handoff ? Quickshell.screens : []')
+        self.assertEqual(dialog.count('Keys.onPressed'), 1)
+        self.assertEqual(card.count('Keys.onPressed'), 1)
+        self.assertNotIn('_ask-ui', card)
+        self.assertNotIn('root.answer(', card)
         self.assertEqual(QML.count('Timer { id: grace; interval: 1000'), 1)
 
     def test_the_overlay_watches_the_ask_file_and_a_grant_request_wins(self):

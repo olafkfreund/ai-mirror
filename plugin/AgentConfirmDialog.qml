@@ -16,6 +16,7 @@ Item {
   id: root
   property AgentAppearance appearance: AgentAppearance {}
   required property string killKey
+  property var handoff: null
   property var request: null        // {id, by, since, expires} from state.json, or null
   property var command: null        // the Widget's Command; one process at a time is plenty
   readonly property bool opened: request !== null
@@ -179,6 +180,50 @@ Item {
               MouseArea { anchors.fill: parent; onClicked: if (root.pointerArmed) root.answer("confirm", "dialog-click") }
             }
           }
+        }
+      }
+    }
+  }
+
+  Variants {
+    model: root.handoff ? Quickshell.screens : []
+    PanelWindow {
+      id: card
+      required property var modelData
+      property string clickedId: ""
+      screen: modelData
+      anchors { top: true; right: true }
+      implicitWidth: Math.min(root.appearance.width, modelData.width)
+      implicitHeight: message.implicitHeight
+      color: root.appearance.background
+      exclusionMode: ExclusionMode.Ignore
+      WlrLayershell.namespace: "omarchy-ai-mirror-handoff"
+      WlrLayershell.layer: WlrLayer.Overlay
+      WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
+
+      Text {
+        id: message
+        width: parent.width
+        padding: root.appearance.padding
+        wrapMode: Text.Wrap
+        color: root.appearance.urgent
+        text: "The agent asks you to: " + (root.handoff ? root.handoff.reason : "")
+              + ". Press A to give control back, Esc to end it"
+        textFormat: Text.PlainText
+        font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize }
+        MouseArea {
+          anchors.fill: parent
+          onClicked: if (root.handoff) {
+            card.clickedId = root.handoff.id
+            message.forceActiveFocus()
+          }
+        }
+        Keys.onPressed: function(event) {
+          if (!root.handoff || card.clickedId !== root.handoff.id) return
+          var answer = ConfirmKeys.decide({ ready: true }, event.key, event.modifiers, event.isAutoRepeat)
+          if (answer === "confirm") root.command.run(["control", "resume", "--id", card.clickedId])
+          else if (answer === "deny" && event.key === Qt.Key_Escape) root.command.run(["control", "off"])
+          event.accepted = true
         }
       }
     }

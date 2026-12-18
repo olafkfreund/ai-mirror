@@ -194,6 +194,24 @@ class InputGate(Base):
         self.assertEqual(self.sent(), ['T a', ENTER, 'T b'])
         self.assertEqual(control.read_state()['generation'], self.generation)
 
+    def test_handoff_invalidates_pending_risk_answer(self):
+        self.enterContext(patch.object(control, 'signal_helpers'))
+        control.register_server()
+        self.addCleanup(control.unregister_server)
+        for resume in (False, True):
+            with self.subTest(resume=resume):
+                self.generation = grant()['generation']
+
+                def handoff():
+                    state = control.set_owner('handoff', 'agent')
+                    if resume:
+                        control.resume_handoff(state['handoff']['id'])
+
+                self.send([typed('a\nb')], handoff)
+                self.assertEqual(self.code(), 'not_owner')
+                self.assertEqual((self.batches, self.sent()), ([], []))
+                control.set_owner('off', 'human')
+
     def test_a_query_and_enter_in_a_single_line_field_runs_at_once(self):
         self.send([{'type': 'type', 'text': 'query'}, key('ENTER')])
         self.assertEqual(self.sent(), ['T query', ENTER])

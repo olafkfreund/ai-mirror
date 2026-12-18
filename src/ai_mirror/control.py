@@ -308,7 +308,7 @@ def _cleanup_a11y(generation: int | None = None, legacy: dict | None = None) -> 
         state = _load()
         # A confirmation holds the a11y lock until it publishes or rolls back.
         # A delayed cleanup must never put back the settings of a new grant.
-        if state.get('owner') == 'agent':
+        if state.get('owner') in ('agent', 'handoff'):
             return
         if generation is not None and record and record.get('generation') != generation:
             return
@@ -379,7 +379,7 @@ def _key(state: dict) -> tuple:
 
 def _ended(state: dict) -> tuple[str, str] | None:
     owner, instance = state.get('owner'), state.get('instance')
-    if owner not in ('agent', 'pending'):
+    if owner not in ('agent', 'pending', 'handoff'):
         return None
     if instance and not _instance_running(instance):
         return 'instance-changed-revoke', RESTARTED
@@ -388,6 +388,10 @@ def _ended(state: dict) -> tuple[str, str] | None:
     holder = _holder(state)
     if holder is not None and not _holder_running(holder):
         return 'holder-exited', 'the requesting MCP server exited; ask again'
+    if owner == 'handoff':
+        until = (state.get('handoff') or {}).get('until')
+        if holder is None or not instance or type(until) not in (int, float) or not monotonic() < until:
+            return 'expired', 'the handoff has ended; ask again'
     if owner == 'agent':
         deadline = state.get('idle_deadline')
         if 'held_by' not in state or not instance or type(deadline) not in (int, float):
@@ -424,7 +428,9 @@ def _finish_revocation(state: dict, event: str, **fields) -> None:
     _audit_transition(event, holder=_holder_pid(_holder(state)), request=request.get('id'), **fields)
     generation = state.get('generation')
     owner = state.get('owner')
-    expected = (generation + 1 if owner == 'pending' else generation) if owner in ('agent', 'pending') else None
+    expected = state.get('grant_generation')
+    if expected is None:
+        expected = (generation + 1 if owner == 'pending' else generation) if owner in ('agent', 'pending') else None
     try:
         _cleanup_a11y(expected, state.get('a11y_before'))
     except OSError:
@@ -465,7 +471,7 @@ def release_if_held(server: dict | None, generation: int | None = None) -> bool:
         return False
     with locked('control'):
         state = _load()
-        if (_holder(state) != server or state.get('owner') not in ('agent', 'pending')
+        if (_holder(state) != server or state.get('owner') not in ('agent', 'pending', 'handoff')
                 or generation is not None and state.get('generation') != generation):
             return False
         _revoke_locked(state, expected=state)
@@ -499,8 +505,41 @@ def _check_unattended(state: dict, unattended: tuple[Path, str]) -> None:
         raise MirrorError('remote_policy', 'unattended control is not armed for this live Hyprland instance')
 
 
-def set_owner(mode: str, by: str, *, unattended: tuple[Path, str] | None = None) -> dict:
+def resume_handoff(handoff_id: str) -> dict:
+    cleanup = None
+    try:
+        with locked('control'):
+            state, cleanup = _effective_locked(_load())
+            if (state.get('owner') != 'handoff' or not handoff_id or state['handoff']['id'] != handoff_id
+                    or state.get('instance') != os.environ.get(host.SIG)):
+                raise MirrorError('stale_generation', 'this handoff is no longer current')
+            del state['handoff']
+            return _write(state | {'owner': 'agent', 'generation': state['generation'] + 1,
+                                   'idle_deadline': monotonic() + IDLE_LIMIT})
+    finally:
+        if cleanup:
+            _finish_revocation(*cleanup)
+
+
+def set_owner(mode: str, by: str, *, reason: str = '', limit: int = 120, unattended: tuple[Path, str] | None = None) -> dict:
     """Request control, optionally using the dedicated server's policy path and launch signature."""
+    if mode == 'handoff':
+        if by != 'agent':
+            raise MirrorError('not_owner', 'only the agent holding control can request a handoff')
+        if type(reason) is not str or len(reason) > 120 or type(limit) is not int or not 30 <= limit <= 300:
+            raise MirrorError('invalid', 'handoff needs a reason of at most 120 characters and a limit of 30–300 seconds')
+        with locked('control'):
+            old = _load()
+            if not holds_grant(old, mcp=True):
+                raise MirrorError('not_owner', 'handoff requires this server to hold control')
+            if old.get('enabled_by') == REMOTE_POLICY or not old.get('grant_id'):
+                raise MirrorError('invalid', 'handoff needs a fresh human-confirmed grant')
+            handoff = {'id': secrets.token_hex(8), 'reason': reason, 'until': monotonic() + limit}
+            state = _write(old | {'owner': 'handoff', 'generation': old['generation'] + 1, 'handoff': handoff})
+        signal_helpers(old, helpers_only=True)
+        if HELPER.generation == old['generation']:
+            HELPER.cancel()
+        return state
     if mode not in ('agent', 'off') or by not in ('agent', 'human'):
         raise ValueError('mode must be agent or off')
     if mode == 'off':
@@ -517,7 +556,7 @@ def set_owner(mode: str, by: str, *, unattended: tuple[Path, str] | None = None)
             if unattended is not None:
                 _check_unattended(old, unattended)
             state, cleanup = _effective_locked(old)
-            active = state.get('owner') in ('agent', 'pending')
+            active = state.get('owner') in ('agent', 'pending', 'handoff')
             if mode == 'agent':
                 if (unattended is None and state.get('owner') == 'pending' and _holder(state) == SERVER
                         and 'authorization' not in state['request']):
@@ -647,7 +686,7 @@ def _finalize(pending: dict, fields: dict, unattended: tuple[Path, str] | None =
     generation = int(pending.get('generation', 0)) + 1
     grant = {'owner': 'agent', 'generation': generation, 'since': stamp(), 'instance': instance,
              'enabled_by': REMOTE_POLICY if unattended is not None else 'human-confirmed',
-             'request_by': request.get('by'),
+             'request_by': request.get('by'), 'grant_id': request['id'], 'grant_generation': generation,
              'held_by': request.get('server')}
     if baseline is not None:
         grant['baseline_surfaces'] = baseline
@@ -749,19 +788,19 @@ def _bind_helper(generation: int) -> None:
                           'instance': state['instance'], 'holder': _holder(state)})
 
 
-def signal_helpers(state: dict) -> None:
+def signal_helpers(state: dict, *, helpers_only=False) -> None:
     """Release input and interrupt work owned by the revoked grant."""
     holder = _holder(state)
     records = list((root() / 'input.d').glob('*.json'))
     holder_pid = _holder_pid(holder)
-    if type(holder_pid) is int:
+    if type(holder_pid) is int and not helpers_only:
         records.insert(0, servers_dir() / f'{holder_pid}.json')
     signalled = set()
     for path in records:
         try:
             data = json.loads(path.read_text())
             pid = data['pid']
-            if pid in signalled:
+            if pid in signalled or (helpers_only and pid == os.getpid()):
                 continue
             if not _holder_running(data):
                 path.unlink(missing_ok=True)
@@ -831,8 +870,8 @@ def watchdog(ready_fd: int, generation: int, request_id: str) -> int:
     while True:
         with locked('control'):
             state = _load()
-            if not waiting(state) and not (state.get('owner') == 'agent'
-                    and state.get('generation') == generation and _holder(state) == expected_holder):
+            if not waiting(state) and not (state.get('owner') in ('agent', 'handoff')
+                    and state.get('grant_id') == request_id and _holder(state) == expected_holder):
                 return 0
             _, cleanup = _effective_locked(state)
         if cleanup:
@@ -1027,7 +1066,7 @@ def _forget_departed(departed: list, gone) -> list:
     return (kept + sorted(gone))[-DEPARTED_CAP:]
 
 
-def _closed_since_grant(generation) -> list:
+def _closed_since_grant(generation) -> list | None:
     from . import events  # here, not at the top: events imports control
     return events.RECORDER.closed_layers(generation)
 
@@ -1071,7 +1110,13 @@ def _furniture(mapped: list[dict]) -> tuple[set[str], list[str]] | None:
     # 0, and dropping it for being below the threshold this refusal uses would
     # make the wallpaper "new" on the first check and refuse everything after.
     present = {(one['address'], str(one.get('namespace') or '')) for one in mapped}
-    closed = _closed_surfaces(baseline | gone, _closed_since_grant(state.get('generation')))
+    grant_generation = state.get('grant_generation', state.get('generation'))
+    if grant_generation != state.get('generation'):
+        from . import events
+        if events.RUNNING and not events.caught_up():
+            raise MirrorError('wrong_target', 'layer events since handoff are still unknown')
+    records = _closed_since_grant(grant_generation)
+    closed = baseline if records is None else _closed_surfaces(baseline | gone, records)
     still = (baseline & present) - closed
     departed = state.get('baseline_departed') or []
     if still != baseline:
@@ -1105,6 +1150,9 @@ def _refuse_new_surfaces(window: str) -> None:
     try:
         mapped = host.layers()
     except (RuntimeError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
+        state = read_state()
+        if state.get('grant_generation', state.get('generation')) != state.get('generation'):
+            raise MirrorError('wrong_target', 'cannot verify mapped layers after handoff') from None
         return  # a failed query is not evidence of a surface; _require_focus already passed
     furniture = _furniture(mapped)
     if furniture is None:
@@ -1577,10 +1625,9 @@ def _marked_capture(ppm, rect, window, mode, excluded=()):
             raise
         marks = []
     def allowed(box):
-        x, y, w, h = box
-        return not any(x < a+c and a < x+w and y < b+d and b < y+h for a, b, c, d in excluded)
+        return not any(privacy.overlaps(box, mask) for mask in excluded)
 
-    marks = [m for m in marks if allowed(m['box'])]
+    marks = [mark for mark in marks if allowed(mark['box'])]
     if mode == 'ocr' and len(marks) < 200:
         rows = host.windows()
         covered = {m['address'] for m in marks}
@@ -1609,11 +1656,11 @@ def _marked_capture(ppm, rect, window, mode, excluded=()):
         right, bottom = min(pw, round((left+bw-x)*pw/w)), min(ph, round((top+bh-y)*ph/h))
         pixels = image.outline(pixels, [dx, dy, max(1, right-dx), max(1, bottom-dy)])
         pixels = image.label(pixels, dx, dy, key)
-    return image.to_png(pixels), indexed
+    return pixels, indexed
 
 
 def screenshot(dest: Path, output: str | None = None, region=None, max_size=None, window=None,
-               track_layout: bool = False, capture_watch=None, marks=None) -> dict:
+               track_layout: bool = False, capture_watch=None, marks=None, mask_private=True) -> dict:
     """Capture global layout pixels with grim, or one window; return frame metadata.
 
     `capture_watch()` starts watching for windows that open during the capture and
@@ -1649,13 +1696,33 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     # including the one mcp.py base64s. ocr.read captures with its own grim and
     # makes these same checks; change both together. The code is its own, so an agent can tell a
     # refusal that will never succeed from a capture that merely failed.
+    from . import events
+
+    area = [x, y, width, height]
+    state = read_state()
+    recorder = events.RECORDER
+    capture_socket = events.SOCKET
+    snapshot = recorder.snapshot()
+
     def check_area():
-        wins, visible = host.windows(), host.visible_workspaces()
-        refusal = privacy.refuse((x, y, width, height), wins, visible)
-        if refusal:
-            raise MirrorError('sensitive', refusal)
-        return wins, visible
-    wins, visible = check_area() if window is None else (None, None)
+        rows = host.windows()
+        visible = host.visible_workspaces()
+        private = [row for row in rows if privacy.of(row) and
+                   (row.get('pinned') or row.get('workspace') is None or str(row['workspace']) in visible)]
+        if not private:
+            return [], rows, visible
+        # A missing cursor makes every intersecting box refuse without a desktop probe.
+        if privacy.maskable(area, private, None, None) == []:
+            return [], rows, visible
+        if not (mask_private and events.RUNNING and events.held(state) and events.caught_up()):
+            raise MirrorError('sensitive', 'a private window is visible or its geometry is unknown')
+        boxes = privacy.maskable(area, private, host.focused_address(), host.cursor_position())
+        if isinstance(boxes, str):
+            raise MirrorError('sensitive', boxes)
+        return boxes, rows, visible
+
+    boxes, rows, visible = check_area() if window is None else ([], None, None)
+    padded = [[u-2, v-2, w+4, h+4] for u, v, w, h in boxes]
     options = target or ['-g', f'{x},{y} {width}x{height}']
     scale = 1.0
     if max_size is not None:
@@ -1664,21 +1731,50 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         scale = min(4.0 if region is not None and max(width, height) <= 960 else 1.0, max_size / max(width, height))
         options += ['-s', str(scale)]
     dest.parent.mkdir(parents=True, exist_ok=True)
-    state = read_state()
     from . import mask
-    rect = (x, y, width, height)
-    boxes, pw_status = mask.password_boxes(rect, windows=wins, visible=visible, window=window)
+    password, pw_status = mask.password_boxes(area, windows=rows, visible=visible, window=window)
+    buffered = bool(marks or boxes or password)
     host.check_display()
-    buffered = bool(marks or boxes)
-    sink = ['-t', 'ppm', '-'] if buffered else [str(dest)]
-    result = subprocess.run(['grim', *options, *sink], capture_output=True, text=not buffered, timeout=30,
-                            stdin=subprocess.DEVNULL)
-    if result.returncode:
-        raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
+    if boxes:
+        start = time.monotonic()
+        process = _grim_stdout(options=options)
+        try:
+            ppm, _ = process.communicate(timeout=.4)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise MirrorError('sensitive', 'masked capture took too long') from None
+        if time.monotonic() - start > .4:
+            raise MirrorError('sensitive', 'masked capture took too long')
+        if process.returncode:
+            raise MirrorError('unavailable', 'grim capture failed')
+    else:
+        sink = ['-t', 'ppm', '-'] if buffered else ['-']
+        result = subprocess.run(['grim', *options, *sink], capture_output=True, text=False, timeout=30,
+                                stdin=subprocess.DEVNULL)
+        if result.returncode:
+            raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
+        ppm = result.stdout
 
     def check_capture():
         if window is None:
-            check_area()
+            if check_area()[0] != boxes:
+                raise MirrorError('sensitive', 'private windows changed during capture')
+            if boxes:
+                if not events.caught_up():
+                    raise MirrorError('sensitive', 'capture events are still pending')
+                got = recorder.since(snapshot[0], events.SIZE)
+                # openlayer carries only a namespace. A transient layer has no recoverable box.
+                unsafe = {'openwindow', 'closewindow', 'movewindow', 'changefloatingmode', 'fullscreen',
+                          'activewindow', 'workspace', 'focusedmon', 'monitoradded', 'monitorremoved',
+                          'openlayer', 'gap'}
+                current = read_state()
+                if (not events.held(current) or current.get('generation') != state.get('generation')
+                        # A quiet grant has no recorder generation until its first event.
+                        or capture_socket is None or events.SOCKET is not capture_socket
+                        or recorder.snapshot()[1] != snapshot[1] or got['dropped']
+                        or any(e['event'].removesuffix('v2') in unsafe for e in got['events'])):
+                    raise MirrorError('sensitive', 'desktop changed during masked capture')
         else:
             after = _window_capture(window)
         if check_opened:
@@ -1686,22 +1782,23 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         if track_layout and (window is not None and after != prepared or _live_pointer_layout() != layout):
             raise MirrorError('stale_frame', 'desktop layout or window changed during capture')
 
-    try:
+    check_capture()
+    password_after, pw_status = mask.after_capture(area, password, pw_status, window=window)
+    if password_after and not buffered:
+        raise MirrorError('sensitive', 'a password field appeared during capture')
+    excluded = padded + password_after
+    if excluded:
+        ppm = mask.paint_ppm(ppm, excluded, area)
+    if boxes:
+        extra['masked'] = [{'class': '<withheld>', 'box': box} for box in boxes]
+    if marks:
+        pixels, extra['marks'] = _marked_capture(ppm, area, window, marks, excluded)
+        pw, ph = struct.unpack('>II', pixels[:8])
+        ppm = f'P6\n{pw} {ph}\n255\n'.encode() + pixels[8:]
+        if excluded:
+            ppm = mask.paint_ppm(ppm, excluded, area)
         check_capture()
-        all_boxes, pw_status = mask.after_capture(rect, boxes, pw_status, window=window)
-        if buffered:
-            ppm = mask.paint_ppm(result.stdout, all_boxes, rect) if all_boxes else result.stdout
-        elif all_boxes:
-            raise MirrorError('sensitive', 'a password field appeared during capture')
-        if marks:
-            png_data, extra['marks'] = _marked_capture(ppm, [x, y, width, height], window, marks, all_boxes)
-            check_capture()
-    except Exception:
-        if not buffered:
-            dest.unlink(missing_ok=True)
-        raise
-    if buffered:
-        dest.write_bytes(png_data if marks else mask.ppm_to_png(ppm))
+    dest.write_bytes(image.to_png(image.read_ppm(ppm)) if buffered else ppm)
     if track_layout:
         extra['_layout'] = layout
         if window is not None:
@@ -1713,10 +1810,12 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
             'output': name, 'scale': scale, 'password_fields': pw_status, **extra}
 
 
-def _grim_stdout(stable, scale):
+def _grim_stdout(stable=None, scale=None, *, options=None):
     guard.check('grim stdout capture', 'control._grim_stdout')
     host.check_display()
-    return subprocess.Popen(['grim', '-T', stable, '-s', str(scale), '-t', 'ppm', '-'],
+    if options is None:
+        options = ['-T', stable, '-s', str(scale)]
+    return subprocess.Popen(['grim', *options, '-t', 'ppm', '-'],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 

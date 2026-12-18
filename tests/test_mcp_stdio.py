@@ -154,7 +154,8 @@ class StdioTests(unittest.TestCase):
         spec = next(tool for tool in tools if tool['name'] == 'control')
         self.assertIn('dialog', spec['description'])
         self.assertEqual(spec['inputSchema'], {
-            'type': 'object', 'properties': {'mode': {'type': 'string', 'enum': ['agent', 'off']}},
+            'type': 'object', 'properties': {'mode': {'type': 'string', 'enum': ['agent', 'off', 'handoff']},
+                'reason': {'type': 'string', 'maxLength': 120}, 'limit': {'type': 'integer', 'minimum': 30, 'maximum': 300}},
             'required': ['mode'], 'additionalProperties': False})
         for args in ({'mode': 'arm'}, {'mode': 'agent', 'authorization': 'remote-policy'},
                      {'mode': 'agent', 'unattended': True}, {'mode': 'agent', 'policy_path': '/tmp/policy'}):

@@ -203,8 +203,8 @@ class CapturePasswordTests(Base):
                 on_call(argv)
             if '-t' in argv and 'ppm' in argv:
                 return subprocess.CompletedProcess(argv, 0, stdout=make_ppm(width, height), stderr=b'')
-            Path(argv[-1]).write_bytes(mask.ppm_to_png(make_ppm(width, height)))
-            return subprocess.CompletedProcess(argv, 0, stdout='', stderr='')
+            self.assertEqual(argv[-1], '-')
+            return subprocess.CompletedProcess(argv, 0, stdout=mask.ppm_to_png(make_ppm(width, height)), stderr='')
 
         return calls, run
 

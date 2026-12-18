@@ -32,8 +32,9 @@ class WindowCapture(Base):
         def grim(argv, **kw):
             self.calls.append((argv, kw))
             w, h = 800, 600
-            Path(argv[-1]).write_bytes(b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR' + struct.pack('>II', w, h))
-            return SimpleNamespace(returncode=0, stderr='')
+            self.assertEqual(argv[-1], '-')
+            png = (b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR' + struct.pack('>II', w, h))
+            return SimpleNamespace(returncode=0, stdout=png, stderr='')
 
         with patch.object(host, 'windows', return_value=windows), \
              patch.object(host, 'visible_workspaces', return_value=set(visible)), \

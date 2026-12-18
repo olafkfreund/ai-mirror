@@ -84,6 +84,8 @@ class Recorder:
         self.base = 0  # seq when this grant's recording started
         # (namespace, mapped_under) per layer close this grant; not in the ring, so overflow cannot lose one
         self.closed: list = []
+        self.layer_generation = None
+        self.layers_lost = False
 
     def add(self, name: str, data: str, policy=None, private: bool | None = None) -> None:
         current = control.read_observation_policy()
@@ -98,6 +100,8 @@ class Recorder:
             self._cond.notify_all()
 
     def gap(self, reason: str) -> None:
+        with self.lock:
+            self.layers_lost = True
         self.add('gap', reason)
         with self._cond:
             self._cond.notify_all()
@@ -113,19 +117,25 @@ class Recorder:
         with self._cond:
             return self._cond.wait_for(lambda: (self.seq, self.epoch) != snap, timeout=max(0.0, timeout))
 
-    def clear(self, generation) -> None:
+    def clear(self, generation, layer_generation=None) -> None:
         with self._cond:
             self.ring.clear()
             self.classes = {}
-            self.closed = []
+            layer_generation = generation if layer_generation is None else layer_generation
+            if self.layer_generation != layer_generation:
+                self.closed = []
+                self.layers_lost = False
+                self.layer_generation = layer_generation
             self.generation = generation
             self.base = self.seq
             self.epoch += 1
             self._cond.notify_all()
 
-    def closed_layers(self, generation) -> list:
+    def closed_layers(self, generation) -> list | None:
         with self.lock:
-            return list(self.closed) if generation is not None and generation == self.generation else []
+            if generation is None or generation != self.layer_generation:
+                return []
+            return None if self.layers_lost else list(self.closed)
 
     def since(self, cursor: int, limit: int) -> dict:
         with self.lock:
@@ -160,30 +170,49 @@ def mapped_under(namespace: str) -> frozenset | None:
         return None
 
 
+def _layer_generation(state, recording):
+    handoff = (state.get('owner') == 'handoff' and control.SERVER is not None
+               and state.get('held_by') == control.SERVER and state.get('instance') == os.environ.get(host.SIG))
+    if recording or handoff:
+        return state.get('grant_generation', state.get('generation'))
+
+
+def _sync(rec, state, recording):
+    generation = state.get('generation') if recording else None
+    # Layer continuity follows the original grant even while the public event ring is off.
+    layers = _layer_generation(state, recording)
+    if rec.generation != generation or rec.layer_generation != layers:
+        rec.clear(generation, layers)
+        if recording:
+            rec.classes = seed()
+
+
 def feed(line: str, state: dict, recorder: 'Recorder | None' = None) -> None:
     rec = recorder or RECORDER
     policy = control.read_observation_policy()
-    if not held(state):
-        if rec.generation is not None:
-            rec.clear(None)
+    recording = held(state)
+    _sync(rec, state, recording)
+    if not recording and rec.layer_generation is None:
         return
-    if state.get('generation') != rec.generation:
-        rec.clear(state.get('generation'))
-        rec.classes = seed()
     parsed = parse(line)
     if not parsed:
         return
     name, data = parsed
+    if not recording and (name != 'closelayer' or not any(
+            namespace == data for _, namespace in state.get('baseline_surfaces') or [])):
+        return
+    if name == 'closelayer':
+        mapped = mapped_under(data)  # outside the lock: it can take a second
+        with rec.lock:
+            rec.closed.append((data, mapped))
+    if not recording:
+        return
     if name == 'openwindow':
         parts = data.split(',', 3)
         if len(parts) == 4:
             rec.classes[_addr(parts[0])] = parts[2]
     elif name == 'closewindow':
         rec.classes.pop(_addr(data), None)
-    elif name == 'closelayer':
-        mapped = mapped_under(data)  # outside the lock: it can take a second
-        with rec.lock:
-            rec.closed.append((data, mapped))
     safe, private = _withhold(name, data, rec.classes)
     rec.add(name, safe, policy, private)
 
@@ -203,8 +232,8 @@ def pump(sock, recorder: Recorder) -> None:
     while True:
         if not select.select([sock], [], [], 1)[0]:
             state = control._load()
-            if not held(state) and recorder.generation is not None:
-                recorder.clear(None)
+            if not held(state):
+                _sync(recorder, state, False)
             continue
         BUSY = True  # before recv: caught_up() must never see the bytes in neither place
         chunk = sock.recv(4096)
@@ -249,14 +278,23 @@ def _connect():
 def _session(recorder: Recorder, connect=_connect) -> None:
     global CONNECTED, SOCKET, BUSY
     sock = connect()
-    SOCKET, BUSY, CONNECTED = sock, False, True
     try:
+        state = control._load()
+        layers = _layer_generation(state, held(state))
+        if layers is not None:
+            with recorder.lock:
+                recorder.layer_generation = layers
+                recorder.layers_lost = True
+        SOCKET, BUSY, CONNECTED = sock, False, True
         pump(sock, recorder)
     finally:
         SOCKET, BUSY, CONNECTED = None, False, False
         sock.close()
         if recorder.generation is not None:
             recorder.gap('Hyprland event socket lost')
+        else:
+            with recorder.lock:
+                recorder.layers_lost = True
 
 
 def _loop() -> None:

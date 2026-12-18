@@ -109,9 +109,10 @@ class Capture(Base):
 
         def grim(argv, **kw):
             grabbed()
-            Path(argv[-1]).write_bytes(b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR'
+            self.assertEqual(argv[-1], '-')
+            png = (b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR'
                                        + struct.pack('>II', 800, 600))
-            return SimpleNamespace(returncode=0, stderr='')
+            return SimpleNamespace(returncode=0, stdout=png, stderr='')
 
         def recognise(*args, windows, visible, window):
             grabbed()
