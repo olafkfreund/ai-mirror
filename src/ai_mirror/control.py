@@ -690,6 +690,10 @@ def _finalize(pending: dict, fields: dict, unattended: tuple[Path, str] | None =
              'held_by': request.get('server')}
     if baseline is not None:
         grant['baseline_surfaces'] = baseline
+    try:
+        grant['baseline_windows'] = sorted(row['address'] for row in host.windows())
+    except _IPC_ERRORS:
+        pass  # An unavailable baseline cannot establish when a window opened.
     with locked('a11y'):
         try:
             with locked('control'):
@@ -1024,6 +1028,26 @@ class Helper:
 HELPER = Helper()
 
 
+def _focus_refusal(window, focused):
+    try:
+        rows = host.windows()
+        row = next((r for r in rows if focused and r['address'] == focused), None)
+        if row and not privacy.of(row):
+            cls, workspace = row['class'], row['workspace']
+            target = next((r for r in rows if r['address'] == window), {})
+            baseline = read_state().get('baseline_windows')
+            detail = {'address': focused, 'class': cls, 'workspace': workspace,
+                      'same_pid': row.get('pid') is not None and row['pid'] == target.get('pid'),
+                      'opened_since_grant': None if baseline is None else focused not in baseline}
+            return MirrorError('wrong_target', f'focus moved to {cls} ({focused}) -- if it is a dialog '
+                               f'of this app, address it with window={focused}; input was NOT sent.',
+                               {'focused': detail})
+    except _IPC_ERRORS:
+        pass
+    return MirrorError('wrong_target', 'focus is on another window -- observe again; input was NOT sent.',
+                       {'focused': {'withheld': True}})
+
+
 def _require_focus(window: str, snapshot) -> None:
     """Refuse unless the focused window is exactly the one the caller named.
 
@@ -1044,9 +1068,7 @@ def _require_focus(window: str, snapshot) -> None:
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         raise MirrorError('unavailable', f'could not read which window has focus: {exc}') from None
     if focused != window:
-        raise MirrorError('wrong_target',
-                          f'focus is {focused or "no window"}, not {window}; input was NOT sent. '
-                          'Observe again and target the window you mean.')
+        raise _focus_refusal(window, focused)
     _refuse_new_surfaces(window, snapshot)
 
 
@@ -1482,6 +1504,7 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
             release = owners is not None and edge == '0' and head in pressed
             if clicked and window and line.startswith(('K ', 'P ', 'T ')):
                 deadline = time.monotonic() + 0.5
+                focused = None
                 while (remaining := deadline - time.monotonic()) > 0:
                     try:
                         focused = host.focused_address(timeout=remaining)
@@ -1496,7 +1519,7 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
                     require_agent(generation)
                     time.sleep(min(0.025, max(0, deadline - time.monotonic())))
                 else:
-                    raise MirrorError('wrong_target', 'clicked window did not gain focus')
+                    raise _focus_refusal(window, focused if focused != window else None)
                 clicked = False
             prior_surface = surface
             mark_address = (mark_targets or {}).get(owner)

@@ -17,6 +17,7 @@ class Handoff(Base):
     def setUp(self):
         super().setUp()
         self.enterContext(patch.object(host, 'layers', return_value=[]))
+        self.enterContext(patch.object(host, 'windows', return_value=[]))
         self.enterContext(patch.object(control, 'SERVER', {'pid': os.getpid(), 'start': control.proc_start(os.getpid())}))
         self.signals = self.enterContext(patch.object(control, 'signal_helpers'))
         self.clock = self.enterContext(patch.object(control, 'monotonic', return_value=1000))
