@@ -543,6 +543,8 @@ each step's red and green runs, writes the step's docs, and commits.
 - review fix: same command → OK; `python3 -B -m unittest discover -s tests` → OK
 - PR B checks on 211f2a8: `nix flake check` → exit 0; `nix build .#ai-mirror .#ai-mirror-input .#plugin .#ai-mirror-overlay` → exit 0; `nix run .#compositor-check` (clean env) → exit 0, with the scenario's handoff → card → `control resume --id` → typed input
 - O8: tests/compositor/scenario.py
+- O5: live, 2026-12-18, owner-approved: a scratch Chromium and a tiled Chromium window titled "o5 private browsing check" (magenta page), with the scratch window focused and the pointer inside it. An MCP `screenshot` of both → `masked: [{class: "<withheld>", box: [1315, 41, 1225, 1384]}]`; every pixel sampled in the box is `000000`, no magenta appears anywhere in the image, and the public window is intact
+- O8: live, 2026-12-18, this branch's standalone overlay: `control mode=handoff reason="live check"` → `owner: handoff`; layer `omarchy-ai-mirror-handoff` mapped; `input` during the handoff → `not_owner`; `ai-mirror control resume --id <id>` → owner agent, card unmapped; `[click, type "B"]` → `ok`, title `typed:B - Chromium`
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage
