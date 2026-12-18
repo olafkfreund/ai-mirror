@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_invariants import Base, FakeHelper, grant
-from ai_mirror import api, cli, control, host, mcp, wait
+from ai_mirror import api, cli, control, events, host, mcp, wait
 
 
 signal_helpers = control.signal_helpers
@@ -54,6 +54,36 @@ class Handoff(Base):
         self.assertFalse(cancel.is_set())
         self.assertEqual(helper.sent, ['K 30 1', 'C'])
         self.assertEqual(sent, [(peer, control.signal.SIGUSR1, 'handoff', False)])
+
+    def test_layer_continuity_across_handoff(self):
+        layer = dict(address='0xb1', namespace='bar', level=2, monitor='DP-1')
+        host.layers.return_value = [layer]
+        self.enterContext(patch.object(host, 'focused_address', return_value='0xa'))
+        self.enterContext(patch.object(events, 'seed', return_value={}))
+        self.enterContext(patch.object(events, 'mapped_under', return_value=frozenset({'0xb1'})))
+        for case in ('before', 'during', 'continuous', 'gap'):
+            with self.subTest(case=case), patch.object(events, 'RECORDER', events.Recorder()):
+                state = grant()
+                events.feed('workspace>>1', state)
+                if case == 'before':
+                    events.feed('closelayer>>bar', state)
+                paused = self.pause()
+                events.feed('closelayer>>bar' if case == 'during' else 'workspace>>2', paused)
+                self.assertFalse(events.RECORDER.since(0, events.SIZE)['events'])
+                if case == 'gap':
+                    events.RECORDER.gap('socket lost')
+                resumed = self.resume(paused['handoff']['id'])
+                events.feed('workspace>>3', resumed)
+                helper = FakeHelper()
+                def type_key():
+                    control.run_batch(['K 30 1'], resumed['generation'], helper, window='0xa')
+                if case == 'continuous':
+                    type_key()
+                    self.assertIn('K 30 1', helper.sent)
+                else:
+                    with self.assertRaisesRegex(control.MirrorError, 'wrong_target'):
+                        type_key()
+                    self.assertNotIn('K 30 1', helper.sent)
 
     def test_round_trip(self):
         self.signals.side_effect = lambda old, **kw: self.assertEqual(control._load()['owner'], 'handoff')

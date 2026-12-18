@@ -1038,7 +1038,7 @@ def _forget_departed(departed: list, gone) -> list:
     return (kept + sorted(gone))[-DEPARTED_CAP:]
 
 
-def _closed_since_grant(generation) -> list:
+def _closed_since_grant(generation) -> list | None:
     from . import events  # here, not at the top: events imports control
     return events.RECORDER.closed_layers(generation)
 
@@ -1082,7 +1082,13 @@ def _furniture(mapped: list[dict]) -> tuple[set[str], list[str]] | None:
     # 0, and dropping it for being below the threshold this refusal uses would
     # make the wallpaper "new" on the first check and refuse everything after.
     present = {(one['address'], str(one.get('namespace') or '')) for one in mapped}
-    closed = _closed_surfaces(baseline | gone, _closed_since_grant(state.get('generation')))
+    grant_generation = state.get('grant_generation', state.get('generation'))
+    if grant_generation != state.get('generation'):
+        from . import events
+        if events.RUNNING and not events.caught_up():
+            raise MirrorError('wrong_target', 'layer events since handoff are still unknown')
+    records = _closed_since_grant(grant_generation)
+    closed = baseline if records is None else _closed_surfaces(baseline | gone, records)
     still = (baseline & present) - closed
     departed = state.get('baseline_departed') or []
     if still != baseline:
@@ -1116,6 +1122,9 @@ def _refuse_new_surfaces(window: str) -> None:
     try:
         mapped = host.layers()
     except (RuntimeError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
+        state = read_state()
+        if state.get('grant_generation', state.get('generation')) != state.get('generation'):
+            raise MirrorError('wrong_target', 'cannot verify mapped layers after handoff') from None
         return  # a failed query is not evidence of a surface; _require_focus already passed
     furniture = _furniture(mapped)
     if furniture is None:
