@@ -541,6 +541,8 @@ each step's red and green runs, writes the step's docs, and commits.
 - O8: tests/test_handoff.py
 - review fix red: `PYTHONPATH=tests python3 -B -m unittest test_handoff test_masking test_events test_wait_events test_grant_ownership` with the new tests on 02cf5aa → FAILED (failures=1, errors=1)
 - review fix: same command → OK; `python3 -B -m unittest discover -s tests` → OK
+- PR B checks on 211f2a8: `nix flake check` → exit 0; `nix build .#ai-mirror .#ai-mirror-input .#plugin .#ai-mirror-overlay` → exit 0; `nix run .#compositor-check` (clean env) → exit 0, with the scenario's handoff → card → `control resume --id` → typed input
+- O8: tests/compositor/scenario.py
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage
