@@ -1,9 +1,11 @@
 """The ai-mirror command. Every operation prints JSON for humans, agents and the bar."""
 import argparse
 import json
+import os
 import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from . import a11y, api, control
@@ -160,7 +162,55 @@ def build_parser():
                    help='show this section instead of the default (repeatable; also apps, measured); default is state, keys, plugins, nav, gotchas')
     p.add_argument('--find', help='search the omarchy-* command summaries')
     p.add_argument('--json', action='store_true', help='JSON instead of Markdown')
+    p = commands.add_parser('preview', help='toggle, show or hide the live preview')
+    p.add_argument('action', choices=['toggle', 'show', 'hide'])
     return parser
+
+
+def _overlay_path() -> Path:
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    if not runtime:
+        raise MirrorError('unavailable', 'XDG_RUNTIME_DIR is not set')
+    return Path(runtime) / 'ai-mirror' / 'overlay.json'
+
+
+def _preview(action: str) -> int:
+    path = _overlay_path()
+    if action == 'show':
+        hidden = False
+    elif action == 'hide':
+        hidden = True
+    else:
+        hidden = False
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(data, dict):
+                hidden = bool(data.get('preview_hidden', False))
+        except (OSError, ValueError):
+            pass
+        hidden = not hidden
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            'w',
+            dir=path.parent,
+            prefix='.overlay.',
+            suffix='.tmp',
+            delete=False,
+            encoding='utf-8',
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            json.dump({'preview_hidden': hidden}, tmp)
+            tmp.write('\n')
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    print(json.dumps({'ok': True, 'preview_hidden': hidden}))
+    return 0
 
 
 def main(argv=None):
@@ -205,6 +255,8 @@ def main(argv=None):
     if op == 'mcp':
         from . import mcp
         return mcp.main()
+    if op == 'preview':
+        return _preview(args['action'])
     if op == 'observation' and args.get('highlight') is not None:
         args['highlight'] = args['highlight'] == 'on'
     if op == 'launch' and args['argv'][:1] == ['--']:
