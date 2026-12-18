@@ -1390,8 +1390,10 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
             if mark_address and address != mark_address:
                 raise MirrorError('stale_frame', 'mark no longer targets its window')
             if window is not None and address != window:
-                reason = 'other_window' if address is not None else reason
-                raise MirrorError('wrong_target', f'pointer does not hit {window}: {reason}', {'reason': reason})
+                closed = release and _pointer_query(_target_gone, window)
+                if not closed:
+                    reason = 'other_window' if address is not None else reason
+                    raise MirrorError('wrong_target', f'pointer does not hit {window}: {reason}', {'reason': reason})
             hit_window = next((w for w in rows if w.get('address') == address), None)
     if point is not None:
         box = _highlight_box(point, hit_window, surface)
