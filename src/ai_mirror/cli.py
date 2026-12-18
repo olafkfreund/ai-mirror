@@ -255,8 +255,6 @@ def main(argv=None):
     if op == 'mcp':
         from . import mcp
         return mcp.main()
-    if op == 'preview':
-        return _preview(args['action'])
     if op == 'observation' and args.get('highlight') is not None:
         args['highlight'] = args['highlight'] == 'on'
     if op == 'launch' and args['argv'][:1] == ['--']:
@@ -272,6 +270,8 @@ def main(argv=None):
     if op == 'input':
         previous = signal.signal(signal.SIGUSR1, lambda *_: control.HELPER.abort())
     try:
+        if op == 'preview':  # inside the try, so a failure prints the JSON error the widget shows
+            return _preview(args['action'])
         # `control agent` is an agent asking, whatever the transport: the person
         # at the keyboard answers it with confirm/deny, and the dialog tells them
         # who is asking (#34). `control off`, which the Super+Shift+Escape binding

@@ -6,6 +6,7 @@ black, and writes 8-bit RGB PNG with stdlib zlib and struct only.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import math
 import struct
@@ -26,8 +27,18 @@ def _a11y_enabled(deadline=None) -> bool:
                   for prop in a11y.A11Y_PROPS}
     except (MirrorError, OSError):
         return False
-    # at-spi2-core 2.62.1 has no ScreenReaderEnabled; enable_bus skips it, so its absence is not "off".
-    return values['IsEnabled'] is True and values['ScreenReaderEnabled'] in (True, None)
+    if values['IsEnabled'] is not True:
+        return False
+    if values['ScreenReaderEnabled'] is True:
+        return True
+    # at-spi2-core 2.62.1 has no ScreenReaderEnabled and enable_bus skips it; only that confirmed
+    # absence counts, never a failed read.
+    try:
+        result = a11y._busctl('get-property', 'ScreenReaderEnabled',
+                              **({'timeout': capture_budget(deadline, 5)} if deadline is not None else {}))
+    except (MirrorError, OSError):
+        return False
+    return values['ScreenReaderEnabled'] is None and result.returncode != 0 and 'No such property' in result.stderr
 
 
 def _win_key(win: dict):
@@ -109,7 +120,8 @@ def _place_box(acc, win: dict, rect: tuple[int, int, int, int], Atspi):
 def password_boxes(rect: tuple[int, int, int, int], *,
                    windows: list[dict] | None = None,
                    visible: set[str] | None = None,
-                   window: str | None = None, deadline=None) -> tuple[list[tuple[int, int, int, int]], str]:
+                   window: str | None = None, deadline=None,
+                   require_window: bool = False) -> tuple[list[tuple[int, int, int, int]], str]:
     """Return (boxes, status) for showing password fields inside `rect`.
 
     `status` is one of 'hidden', 'none', or 'not_checked'. Never enables AT-SPI.
@@ -146,6 +158,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
 
     skip_children = set()
     out_of_time = []
+    matched = []
 
     def stop():
         if time.monotonic() >= deadline:
@@ -176,6 +189,8 @@ def password_boxes(rect: tuple[int, int, int, int], *,
                 frame_state = _match_window(pid, app_name, frame_name, covered_keys, all_windows)
                 if frame_state[0] == 'outside':
                     skip_children.add(node_id)
+                elif frame_state[0] == 'match':
+                    matched.append(node_id)
                 continue
             role = a11y._call(acc.get_role_name, '')
             if not a11y._is_password(role):
@@ -192,6 +207,9 @@ def password_boxes(rect: tuple[int, int, int, int], *,
         return boxes, 'not_checked'
 
     if incomplete or unplaceable or out_of_time:
+        return boxes, 'not_checked'
+    # An app without an accessibility tree yields no frame to inspect: that is not "no password".
+    if require_window and not matched:
         return boxes, 'not_checked'
     return boxes, ('hidden' if boxes else 'none')
 
@@ -239,20 +257,25 @@ def parse_ppm(data: bytes) -> tuple[int, int, int, int]:
 
 
 def preview_footprints(state, monitors=None, *, deadline=None):
-    if state.get('owner') != 'agent':
+    # overlay.json and the owner say what was asked, not what is painted: the overlay repaints
+    # some 200 ms later. So mask whenever an agent holds control, hidden or not, and for 2 s
+    # after the owner last changed (stamp() has one-second resolution).
+    if state.get('owner') != 'agent' and not _recently_changed(state.get('since')):
         return []
-    try:
-        overlay = json.loads((control.root() / 'overlay.json').read_text())
-        if isinstance(overlay, dict) and overlay.get('preview_hidden') is True:
-            return []
-    except (OSError, ValueError):
-        pass
     if monitors is None:
         monitors = (host.pointer_layout()[1] if deadline is None
                     else host.monitors(timeout=capture_budget(deadline)))
     # Both monitor bounds and paint_ppm use logical layout coordinates.
     return [(m['x'], m['y'] + max(0, m['h'] - 336), min(336, m['w']), min(336, m['h']))
             for m in monitors]
+
+
+def _recently_changed(since) -> bool:
+    try:
+        changed = datetime.datetime.strptime(since, '%Y-%m-%dT%H:%M:%S%z').timestamp()
+    except (TypeError, ValueError):
+        return False
+    return -1 < time.time() - changed < 2
 
 
 def paint_ppm(data: bytes, boxes: list[tuple[int, int, int, int]],

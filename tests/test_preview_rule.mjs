@@ -108,39 +108,14 @@ test("title mismatch returns placeholder:title", () => {
   )
 })
 
-test("long titles are compared on their first 240 characters on both sides", () => {
+test("a title longer than the server can see fails closed", () => {
   const prefix240 = "a".repeat(240)
+  // host.windows truncates at 240; a private marker after that would go unseen.
   assert.equal(
-    decide(
-      baseState({ title: prefix240 }),
-      NOW,
-      false,
-      0,
-      baseToplevel({ title: prefix240 + " — trailing suffix" }),
-    ),
-    "live",
-  )
-  assert.equal(
-    decide(
-      baseState({ title: prefix240 + "X" }),
-      NOW,
-      false,
-      0,
-      baseToplevel({ title: prefix240 + "Y" }),
-    ),
-    "live",
-  )
-  const prefix239 = "a".repeat(239)
-  assert.equal(
-    decide(
-      baseState({ title: prefix239 + "X" }),
-      NOW,
-      false,
-      0,
-      baseToplevel({ title: prefix239 + "Y" }),
-    ),
+    decide(baseState({ title: prefix240 }), NOW, false, 0, baseToplevel({ title: prefix240 + " — Private" })),
     "placeholder:title",
   )
+  assert.equal(decide(baseState({ title: prefix240 }), NOW, false, 0, baseToplevel({ title: prefix240 })), "live")
 })
 
 test("address mismatch returns none", () => {

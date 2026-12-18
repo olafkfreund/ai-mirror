@@ -61,7 +61,9 @@ function decide(state, now, hidden, screencasts, toplevel) {
   if (tClass !== preview.class) return "placeholder:class"
 
   if (typeof preview.title !== "string" || typeof toplevel.title !== "string") return "placeholder:missing"
-  if (toplevel.title.slice(0, TITLE_LIMIT) !== preview.title.slice(0, TITLE_LIMIT)) return "placeholder:title"
+  // The server sees only the first TITLE_LIMIT characters; a private marker past them would go unseen.
+  if (toplevel.title.length > TITLE_LIMIT) return "placeholder:title"
+  if (toplevel.title !== preview.title) return "placeholder:title"
 
   return "live"
 }

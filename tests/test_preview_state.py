@@ -33,7 +33,7 @@ class PreviewState(Base):
             self.assertEqual(state['idle_deadline'], self.state['idle_deadline'])
             self.assertEqual(state['preview'], dict(address='0xa', title='shell', **{'class': 'foot'},
                                                     mask=expected, vetted_at=2000000000))
-        self.password.assert_called_with((100, 50, 800, 600), windows=[self.row], window='0xa')
+        self.password.assert_called_with((100, 50, 800, 600), windows=[self.row], window='0xa', require_window=True)
 
     def test_racing_off(self):
         entered, release = Event(), Event()

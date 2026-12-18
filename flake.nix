@@ -317,7 +317,7 @@
             };
             preview.key = lib.mkOption {
               type = lib.types.nullOr lib.types.str;
-              default = "SUPER SHIFT, P";
+              default = "SUPER + SHIFT + P";  # Lua hl.bind syntax, like killSwitch
               description = "Hyprland key combo that toggles the live preview, or null to disable.";
             };
             browser.enable = lib.mkEnableOption "the ai-mirror reader for a dedicated Chromium profile";

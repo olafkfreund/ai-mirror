@@ -78,3 +78,16 @@ class PreviewCliTest(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PreviewCliErrors(Base):
+    def test_missing_runtime_dir_prints_json_error(self):
+        import contextlib, io, json, os
+        from unittest.mock import patch
+        from ai_mirror import cli
+        out = io.StringIO()
+        with patch.dict(os.environ, {}, clear=False), contextlib.redirect_stdout(out):
+            os.environ.pop('XDG_RUNTIME_DIR', None)
+            code = cli.main(['preview', 'toggle'])
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out.getvalue())['error']['code'], 'unavailable')

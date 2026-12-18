@@ -439,8 +439,9 @@ def check_preview(call, generation, focused):
         wait_for(preview_ready, "renewed hidden preview")
         wait_for(rendered, "preview before hiding")
         set_visibility("hide")
-        unmasked = agent_pixels()
-        assert any(pixel != bytes(3) for pixel in unmasked), "hidden preview footprint was still masked"
+        # The overlay repaints after the file changes, so the footprint stays masked while control is held.
+        still = agent_pixels()
+        assert still and all(pixel == bytes(3) for pixel in still), "hidden preview footprint was not masked"
         wait_for(lambda: rendered() is None, "preview gone from the owner capture")
         assert control.read_state().get("preview", {}).get("address") == window["address"]
         assert call("control", mode="off")["owner"] == "off"

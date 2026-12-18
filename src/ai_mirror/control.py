@@ -498,7 +498,7 @@ def note_preview(window, generation, *, pid=None):
             width, height = row['size']
             rect = (x, y, width, height)
             if all(type(v) is int for v in rect) and width > 0 and height > 0:
-                boxes, status = mask.password_boxes(rect, windows=rows, window=address)
+                boxes, status = mask.password_boxes(rect, windows=rows, window=address, require_window=True)
                 if status == 'none' and not boxes:
                     verdict = 'none'
                 elif status == 'hidden' or (boxes and status == 'none'):
