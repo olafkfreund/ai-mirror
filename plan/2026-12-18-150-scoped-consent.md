@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 150
 spec: spec/2026-12-18-150-scoped-consent.md
 coders:
