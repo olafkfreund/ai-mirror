@@ -1,6 +1,7 @@
 """Run both guest SSH credentials against the private compositor."""
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import partial
 from itertools import count
@@ -10,6 +11,7 @@ import select
 import shlex
 import shutil
 import socket
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -29,8 +31,8 @@ state_path = root / "ai-mirror" / "state.json"
 audit_path = state_path.with_name("audit.jsonl")
 
 
-def wait_for(check, description):
-    deadline = time.monotonic() + 10
+def wait_for(check, description, timeout=10):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         result = check()
         if result:
@@ -137,20 +139,25 @@ def call(mcp, tool, error=False, **arguments):
 
 
 @contextmanager
-def connect(credential, *remote_command):
-    mcp = subprocess.Popen(
-        ["ssh", "-F", "/dev/null", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-         "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
-         "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={ssh_dir / 'known_hosts'}",
-         "-i", str(ssh_dir / credential), "fixture@127.0.0.1", *remote_command],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
-    )
+def connect(credential, *remote_command, atspi=None):
+    if credential is None:
+        command = ["ai-mirror", "mcp"]
+    else:
+        command = [
+            "ssh", "-F", "/dev/null", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+            "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={ssh_dir / 'known_hosts'}",
+            "-i", str(ssh_dir / credential), "fixture@127.0.0.1", *remote_command,
+        ]
+    env = dict(os.environ, AI_MIRROR_ATSPI=atspi) if atspi is not None else None
+    mcp = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           text=True, bufsize=1)
     try:
         info = rpc(mcp, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                                       "clientInfo": {"name": "compositor-fixture", "version": "1"}})
         assert info["serverInfo"]["name"] == "ai-mirror", info
         expected = {"ordinary": "ask the person at the keyboard", "unattended": "armed this live session"}
-        assert expected[credential] in info["instructions"], info
+        assert expected[credential or "ordinary"] in info["instructions"], info
         send(mcp, "notifications/initialized", {})
         yield partial(call, mcp)
     finally:
@@ -672,6 +679,206 @@ def check_ask(call):
             app.wait(timeout=5)
 
 
+# Issue #150: confirm toolkit events on the guest's private accessibility bus.
+def show_atspi():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+
+    window = Gtk.Window(title="Fixture accessibility")
+    window.set_default_size(470, 220)
+    window.set_border_width(16)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    checkbox = Gtk.CheckButton(label="Fixture checkbox", can_focus=False)
+    button = Gtk.Button(label="Fixture open dialog", can_focus=False)
+    entry = Gtk.Entry(text="Ready")
+    css = Gtk.CssProvider()
+    css.load_from_data(b"entry { font-size: 32px; }")
+    entry.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def open_dialog(_button):
+        popup = Gtk.Dialog(title="Fixture event dialog", transient_for=window, modal=True)
+        popup.add_button("Close", Gtk.ResponseType.CLOSE)
+        popup.connect("response", lambda widget, _response: widget.destroy())
+        popup.show_all()
+
+    button.connect("clicked", open_dialog)
+    for widget in (checkbox, button, entry):
+        box.pack_start(widget, False, False, 0)
+    window.add(box)
+    window.show_all()
+
+    def change(_fd, _condition):
+        line = sys.stdin.readline()
+        if not line:
+            Gtk.main_quit()
+            return False
+        token = line.strip()
+
+        def apply():
+            started = time.monotonic()
+            entry.set_text(token)
+            entry.get_accessible().set_name(token)
+            print(started, flush=True)
+            return False
+
+        # Let the wait subscribe and take its first sample before changing the fixture.
+        GLib.timeout_add(120, apply)
+        return True
+
+    GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, change)
+    Gtk.main()
+
+
+def fixture_grant(tool):
+    pending = tool("control", mode="agent")
+    assert pending["owner"] == "pending", pending
+    wait_for(lambda: not dialog_closed(), "AT-SPI approval dialog")
+    grant = json.loads(subprocess.check_output(
+        ["ai-mirror", "control", "confirm", pending["request"]["id"]], text=True, timeout=10))
+    assert grant["owner"] == "agent" and grant["enabled_by"] == "human-confirmed", grant
+    wait_for(dialog_closed, "dismissed AT-SPI approval dialog")
+    return grant
+
+
+def listener_pid(server):
+    children = Path(f"/proc/{server}/task/{server}/children").read_text().split()
+    for pid in children:
+        try:
+            args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        except FileNotFoundError:
+            continue
+        if args[1:3] == [b"-m", b"ai_mirror.atspi_events"]:
+            return int(pid)
+    return None
+
+
+def check_atspi_revoke(tool, window, child):
+    from ai_mirror.atspi_events import KINDS
+
+    address = shlex.split(subprocess.check_output(
+        ["busctl", "--user", "call", "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress"],
+        text=True, timeout=3))[1]
+    connections = subprocess.check_output(["busctl", f"--address={address}", "--no-pager", "--no-legend",
+                                           "list"], text=True, timeout=3)
+    sender, = [name for name, pid, *_ in map(str.split, connections.splitlines())
+               if name.startswith(":") and pid == str(child)]
+    match = f"type='method_call',sender='{sender}',interface='org.a11y.atspi.Registry'"
+    with tempfile.TemporaryFile() as log:
+        monitor = subprocess.Popen(["stdbuf", "-oL", "dbus-monitor", "--address", address,
+                                    *(match + f",member='{member}'"
+                                      for member in ("RegisterEvent", "DeregisterEvent"))],
+                                   stdin=subprocess.DEVNULL, stdout=log)
+        try:
+            def observed():
+                # pread leaves the monitor's shared file offset alone.
+                return os.pread(log.fileno(), os.fstat(log.fileno()).st_size, 0)
+
+            wait_for(lambda: b"member=NameLost" in observed(), "accessibility monitor ready")
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                waiting = worker.submit(tool, "wait", error=None, timeout=6,
+                                        text={"window": window, "query": "Never displayed"})
+                wait_for(lambda: observed().count(b"member=RegisterEvent") == len(KINDS),
+                         "child's active wait subscription", timeout=2)
+                assert not waiting.done(), "the wait ended before external revocation"
+                deadline = time.monotonic() + 2
+                off = json.loads(subprocess.check_output(["ai-mirror", "control", "off"],
+                                                         text=True, timeout=2))
+                assert off["owner"] == "off", off
+                while time.monotonic() < deadline:
+                    if observed().count(b"member=DeregisterEvent") == len(KINDS):
+                        break
+                    time.sleep(0.01)
+                else:
+                    raise AssertionError(f"Child {child} did not deregister within two seconds: {observed()!r}")
+                reply = waiting.result(timeout=7)
+                # Revocation may clear the Hyprland event ring during the OCR capture.
+                assert (reply.get("result") == "not_confirmed"
+                        or reply.get("code") == "sensitive"
+                        and "window events were lost during the capture" in reply["message"]), reply
+        finally:
+            monitor.terminate()
+            monitor.wait(timeout=5)
+
+
+def check_atspi():
+    from ai_mirror import a11y, host
+
+    a11y.ensure_enabled()
+    fixture = subprocess.Popen(["fixture-form", "show-atspi"], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, text=True)
+    try:
+        def measure(tool, window):
+            samples = {"element": [], "text": []}
+            for i in range(20):
+                for name, times in samples.items():
+                    token = f"{'Green' if name == 'element' else 'Amber'} {i:02}"
+                    fixture.stdin.write(token + "\n")
+                    fixture.stdin.flush()
+                    predicate = ({"name": token} if name == "element"
+                                 else {"query": token, "window": window})
+                    reply = tool("wait", **{name: predicate}, timeout=10)
+                    finished = time.monotonic()
+                    assert select.select([fixture.stdout], [], [], 2)[0], token
+                    started = float(fixture.stdout.readline())
+                    assert started <= finished, (token, started, finished)
+                    print(f"latency sample {name} {token}: {reply['result']} "
+                          f"{(finished - started) * 1000:.0f} ms, {reply.get('polls')} polls", flush=True)
+                    # OCR in the guest misreads the odd token; a sample is latency, not the feature.
+                    if reply["result"] == "confirmed":
+                        times.append((finished - started) * 1000)
+            assert all(len(times) >= 15 for times in samples.values()), {k: len(v) for k, v in samples.items()}
+            return {name: round(median(times), 1) for name, times in samples.items()}
+
+        def click(tool, grant, label, where):
+            row, = tool("a11y_find", name=label)["nodes"]
+            reply = tool("a11y_act", node=row["id"], action="click", generation=grant["generation"],
+                         expect={"name": row["name"], "role": row["role"]}, timeout=1)
+            assert reply.get("verified") is True and reply["observed"]["where"] == where, reply
+
+        def find_window(title):
+            return next((row for row in host.windows() if row["title"] == title), None)
+
+        target = wait_for(lambda: find_window("Fixture accessibility"), "mapped AT-SPI fixture")
+        window = target["address"]
+        with connect(None, atspi="1") as tool:
+            grant = fixture_grant(tool)
+            server = grant["held_by"]["pid"]
+            child = wait_for(lambda: listener_pid(server), "AT-SPI child of the ordinary server")
+            tool("window", action="workspace", address=window, workspace="9", generation=grant["generation"])
+            tool("window", action="focus", address=window, generation=grant["generation"])
+            output = next(row["id"] for row in host.monitors() if row["name"] == "FIXTURE2")
+            assert find_window("Fixture accessibility")["monitor"] == output
+            click(tool, grant, "Fixture checkbox", "element")
+            click(tool, grant, "Fixture open dialog", "new-window")
+            popup = wait_for(lambda: find_window("Fixture event dialog"), "mapped AT-SPI dialog")
+            tool("window", action="close", address=popup["address"], generation=grant["generation"])
+            check_atspi_revoke(tool, window, child)
+            renewed = fixture_grant(tool)
+            assert renewed["held_by"] == grant["held_by"] and listener_pid(server) == child, renewed
+            click(tool, renewed, "Fixture checkbox", "element")
+            with_events = measure(tool, window)
+        wait_for(lambda: not Path(f"/proc/{child}").exists(), f"AT-SPI child {child} exit after MCP EOF")
+        with connect(None, atspi="0") as tool:
+            grant = fixture_grant(tool)
+            assert listener_pid(grant["held_by"]["pid"]) is None, grant
+            polling = measure(tool, window)
+        print(f"AT-SPI latency medians (ms, 20 trials): events={with_events}, polling={polling}", flush=True)
+    finally:
+        fixture.stdin.close()
+        try:
+            fixture.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            fixture.terminate()
+            fixture.wait(timeout=5)
+        finally:
+            fixture.stdout.close()
+            a11y.release_bus()
+
+
+if sys.argv[1:] == ["show-atspi"]:
+    show_atspi()
+    sys.exit(0)
 if sys.argv[1:2] == ["show-text"]:
     show_text(sys.argv[2])
     sys.exit(0)
@@ -729,5 +936,6 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             request_unattended(tool, events)
         off = wait_for(lambda: owner("off"), "release on SSH disconnect")
         assert off["armed_instance"] == signature, off
+check_atspi()
 check_keymaps()
 (root / "scenario-passed").touch()

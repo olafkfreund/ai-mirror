@@ -57,8 +57,11 @@ def _event_line(Atspi, event, pid, epoch):
     row = dict(kind=kind, pid=pid, epoch=epoch)
     if source_password:
         return row
-    index = app.get_index_in_parent()
-    if index < 0:
+    # GTK applications can report no parent. a11y node IDs use the registry's desktop order.
+    desktop = Atspi.get_desktop(0)
+    index = next((i for i in range(desktop.get_child_count())
+                  if desktop.get_child_at_index(i) == app), None)
+    if index is None:
         return None
     row.update(t=int(time.monotonic() * 1000), window=f'{index}.{parts[-1]}',
                element=[pid, '.'.join([str(index), *reversed(parts)]), source_role])

@@ -35,6 +35,9 @@ class Child(Base):
         self.source = node('button', self.frame, 4)
         self.spi, self.glib = Mock(), Mock()
         self.spi.init.return_value = 0
+        desktop = self.spi.get_desktop.return_value
+        desktop.get_child_count.return_value = 2
+        desktop.get_child_at_index.side_effect = [Mock(), self.app].__getitem__
         self.glib.IO_IN, self.glib.IO_HUP, self.glib.IO_ERR = 1, 16, 8
         self.spi.Role.get_name.side_effect = lambda role: role
         self.listener = self.spi.EventListener.new.return_value
@@ -87,6 +90,20 @@ class Child(Base):
                 self.assertEqual(row.pop('detail'), 1)
             self.assertEqual(row, dict(kind=kind, pid=7, epoch=17,
                                        element=[7, '1.2.4', 'button'], window='1.2'))
+
+    def test_application_index_comes_from_desktop(self):
+        self.app.get_index_in_parent.return_value = -1
+
+        def script():
+            self.command('watch 7 1')
+            self.emit('object:state-changed:checked')
+
+        self.run_loop(script)
+        ready, *events = self.out.getvalue().splitlines()
+        self.assertEqual(ready, 'ready 1')
+        self.assertEqual(len(events), 1)
+        row = json.loads(events[0])
+        self.assertEqual((row['element'], row['window']), ([7, '1.2.4', 'button'], '1.2'))
 
     def test_privacy_and_depth(self):
         def script():

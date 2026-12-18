@@ -337,7 +337,8 @@ def until(args: dict | None = None, *, cancel=None, recorder=None, can_observe=N
         probe = _read_probe(name, value, cancel, can_observe, args.get('_capture_watch'))
     else:
         probe = lambda budget: PREDICATES[name](value, budget)
-    window = value.get('window') if name in ('element', 'text') and isinstance(value, dict) else None
+    # An element wait names no window (role, name, app), so only text can wake on its window's events.
+    window = value.get('window') if name == 'text' and isinstance(value, dict) else None
     with _atspi_wake(window) as wake:
         result = poll(lambda budget: probe(budget) is not absent, timeout, cancel=cancel,
                       recorder=rec if name in EVENT_PREDICATES else None,
