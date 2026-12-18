@@ -1,52 +1,54 @@
 ---
-status: approved
+status: draft
 issue: 150
 author: olafkfreund
 ---
 
-# Intent: consent scoped to one window or workspace
+# Intent: one grant covers the whole desktop, without mid-task stops
+
+Reopened 2026-12-18. The first version proposed consent scoped to one window
+or workspace. The owner rejected it: a scope breaks real work, because
+pop-ups, file choosers and windows moved to another monitor fall outside it.
+And asking again midway defeats an autonomous agent. The scoped-consent spec
+draft is withdrawn.
 
 ## Problem
 
-When you approve a control request, the agent can drive the whole desktop:
-every window on every workspace and monitor, the bar, the launcher and the
-clipboard. Most requests are about one thing ("fill in this form", "rename
-these files in the file manager"), but the grant covers everything. A
-mis-aimed click, a stale coordinate or a confused agent can land in your
-mail, a terminal or a chat, and the red frame around the whole screen says
-nothing about where the agent is meant to be.
+ai-mirror exists so an agent can do a task on the real desktop by itself,
+after one human approval. A grant already covers every monitor, window and
+layer. But some gate refusals can stop a task partway, with no way forward
+except waiting or a human:
 
-The gate already checks owner, holder, generation and compositor instance on
-every action, and PR A (#151) hit-tests every pointer line. What the gate
-cannot express is *where* the agent may act.
+- typing refused because a surface appeared after the grant (`_refuse_new_surfaces`): a notification toast, an OSD, a pop-up;
+- an app's pop-up or file chooser that opens as a new window or layer, which the agent does not know how to address;
+- a window that moves to another monitor or workspace mid-task.
+
+Nobody has checked end to end that a normal multi-window task finishes under
+one grant without a stall. Where it does not, the refusal either tells the
+agent nothing it can act on, or blocks it on something unrelated to the task.
 
 ## Proposed outcome
 
-- **O1.** An agent can ask for control of one window or one workspace instead of the whole desktop. The confirm dialog names the scope (the window's class, or the workspace number) before you press A.
-- **O2.** While a scoped grant is held, pointer and keyboard input aimed anywhere outside the scope is refused with a distinct error, before anything is delivered. A click that would land on another window, a layer or another workspace counts as outside.
-- **O3.** Under a scoped grant, `window` dispatches, `launch` and clipboard writes are refused unless the scope allows them; read-only tools see only the scope (screenshots, OCR and accessibility are limited to the scoped window or workspace).
-- **O4.** The red frame borders only the scoped window or workspace, so you can see at a glance what the agent may touch.
-- **O5.** If the scoped window closes, or moves to another workspace for a window scope, the grant ends (owner `off`) rather than following it somewhere unexpected.
-- **O6.** A whole-desktop grant still works exactly as today, and the dialog says so.
+- **O1.** One approved grant covers the whole desktop: every monitor treated as one desktop, every window, pop-up, file chooser and layer. No action within a grant ever asks the human again. The grant ends only through `control off`, a handoff the agent asked for, holder exit, inactivity expiry or a compositor restart.
+- **O2.** An app's pop-up menu, dialog or file chooser, opened during a grant, can be found, typed into and clicked by the agent with the same tools as any window.
+- **O3.** A window that moves to another monitor or workspace during a grant stays reachable by its address, and input follows it.
+- **O4.** A surface that appears during a grant and cannot take the keyboard (a notification toast, an OSD, the frame) never blocks typing. A surface that may hold the keyboard still refuses. The refusal names a way forward the agent can take by itself: wait for it to close, or address it directly.
+- **O5.** A scripted task in the compositor check runs from start to end under one grant, with no human input after the approval. It opens an app's file chooser, types a path into it, and moves a window to a second output then types into it.
 
 ## Affected users and systems
 
-- Everyone who approves control requests: the dialog text changes, and the frame can be smaller than the screen.
-- MCP agents: `control` gains an optional scope; some tools refuse more often under a scoped grant.
-- `control.py` (grant record, gate checks), `api.py` (per-tool scope checks), `mcp.py` and `cli.py` (arguments), `host.py` (window and workspace lookups), the QML dialog and frame, the unattended SSH path, and the audit log.
-- The compositor check scenario.
+- Agents using MCP: fewer stalls, and refusals that say what to do next.
+- `control.py`: `_refuse_new_surfaces`, `_furniture`, target and focus checks.
+- `host.py`: window and layer lookups. `docs/usage.md`.
+- The compositor check, which needs a second virtual output and a test app with a file chooser.
 
 ## Constraints
 
-- The scope is part of the grant the human approved: it can never be widened without a new confirmation.
-- Fail closed: if the scope cannot be resolved (window gone, geometry unknown, compositor restarted), refuse and end the grant.
-- No change to the whole-desktop path's safety properties; the existing invariants in AGENTS.md all still hold.
-- The frame stays a single always-mapped surface (#78): scoping changes only what it draws.
+- No safety regression. A surface that may hold the keyboard still refuses typing, because typing into the wrong surface is the failure #29 and #39 fixed. Private windows keep their refusal or masking, and the ownership gate is unchanged.
+- No new human prompts during a grant.
+- Fail closed where a surface's keyboard behaviour cannot be established.
 - No new dependencies.
 
 ## Open questions
 
-1. Should a scoped window grant follow the window when *you* move it to another workspace, or end? This draft says end (O5).
-2. Do workspace grants include windows opened later on that workspace (for example a file dialog the app opens)? Without them, most real tasks break; with them, a new window an agent launches elsewhere and moves in would count too.
-3. Should `launch` be allowed under a workspace scope when the new window opens on that workspace?
-4. Is a monitor scope (one whole output) also wanted, or only window and workspace?
+1. Hyprland's `layers` output has no keyboard-interactivity field. Is a namespace allow-list (notifications, OSD, the frame) acceptable for O4, or must it be measured from the compositor (for example, which surface holds keyboard focus after it maps)?
