@@ -132,7 +132,7 @@ def rpc(mcp, method, params):
 def call(mcp, tool, error=False, **arguments):
     result = rpc(mcp, "tools/call", {"name": tool, "arguments": arguments})
     content = json.loads(result["content"][0]["text"])
-    assert result["isError"] == error, content
+    assert error is None or result["isError"] == error, content  # None: the caller judges the reply
     return content
 
 
@@ -350,14 +350,19 @@ def check_form_pixels(call, args, options, box):
 
     shot = call("screenshot", **args, image=False)
     image = GdkPixbuf.Pixbuf.new_from_file(shot["path"])
-    assert (image.get_width(), image.get_height()) == (baseline.get_width(), baseline.get_height())
+    # A small region is zoomed (#146), so map raw-capture pixels through the reported scale.
+    scale = image.get_width() / baseline.get_width()
+    assert scale >= 1 and image.get_height() == round(baseline.get_height() * scale), (shot, scale)
     after = pixels(image)
-    lit = sum(after(x, y) != bytes(3) for y in range(top, bottom + 1) for x in range(left, right + 1))
+
+    def at(x, y):  # the centre of raw pixel (x, y) in the screenshot
+        return after(int((x + 0.5) * scale), int((y + 0.5) * scale))
+    lit = sum(at(x, y) != bytes(3) for y in range(top, bottom + 1) for x in range(left, right + 1))
     detail = (f"{args}: entry at {(left, top)}, AT-SPI {box}, image {image.get_width()}x{image.get_height()}, "
-              f"password_fields={shot['password_fields']}")
+              f"scale {scale}, password_fields={shot['password_fields']}")
     assert not lit, f"{detail}: {lit} non-black entry pixels"
     for x, y in [(left - 1, top + 24), (right + 1, top + 24), (left + 110, top - 1), (left + 110, bottom + 1)]:
-        assert min(after(x, y)) > 180, f"{detail}: expected light pixel at {(x, y)}"
+        assert min(at(x, y)) > 180, f"{detail}: expected light pixel at {(x, y)}"
     assert shot["password_fields"] == "hidden", shot
     print(f"{detail}: entry black, four edges light")
 
@@ -523,20 +528,31 @@ def check_ask(call):
         wait_for(lambda: audit_has("ask-denied", "dialog-key", rule="input"), "audited no")
         print(f"(b) no: {reply['code']}, nothing arrived, grant kept", flush=True)
 
-        # (c) yes, but another window was brought to the front during the question and stays there.
+        # (c) yes, but another window is brought to the front during the question. Hyprland 0.56 ignores
+        # a focus dispatch while the dialog holds the keyboard, so focus cannot be stolen at all; a
+        # compositor that honours it must get wrong_target. Either way nothing reaches the other window.
         wait_for(lambda: active_window() == notes, "focus back on the notes window")
+        moved = {}
 
         def bring_other_forward():
             subprocess.run(["hyprctl", "dispatch", host.window_dispatch("focus", other)], check=True, timeout=5,
                            stdout=subprocess.DEVNULL)
+            time.sleep(0.5)
+            moved["other"] = active_window() == other
 
-        request, reply = ask_case(call, "ask-other-request", True, (TEXT, ""), bring_other_forward, **batch)
-        assert reply["code"] == "wrong_target", reply
-        time.sleep(0.7)
-        assert (typed("notes"), typed("other")) == (TEXT, ""), (typed("notes"), typed("other"))
-        assert active_window() == other, (active_window(), other)
-        print(f"(c) yes with another window in front: {reply['code']}, nothing arrived in either window",
-              flush=True)
+        request, reply = ask_case(call, "ask-other-request", None, (TEXT, ""), bring_other_forward, **batch)
+        if moved["other"]:
+            assert reply.get("code") == "wrong_target", reply
+            time.sleep(0.7)
+            assert (typed("notes"), typed("other")) == (TEXT, ""), (typed("notes"), typed("other"))
+            assert active_window() == other, (active_window(), other)
+            outcome = f"{reply['code']}, nothing arrived in either window"
+        else:
+            assert reply.get("acked") == 3 and reply.get("window") == notes, reply
+            wait_for(lambda: typed("notes") == TEXT * 2, f"the text again in the notes window, got {typed('notes')!r}")
+            assert typed("other") == "", typed("other")
+            outcome = "the focus change was refused while the question was open; the text arrived only in notes"
+        print(f"(c) yes with another window brought forward: {outcome}", flush=True)
         assert call("control", mode="off")["owner"] == "off"
     finally:
         for app in apps:

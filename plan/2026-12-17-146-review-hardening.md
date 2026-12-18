@@ -380,6 +380,7 @@ Revert the PR's merge commit. A grant live across a downgrade lacks `baseline_la
   - title events carry `private: true|false` (documented in `docs/usage.md` by the manager);
   - a clipboard that changes during a read returns `unavailable` ("try again"), even when the new content is harmless.
 - Manager (O6 live check): at-spi2-core 2.62.1 on the owner's host has no `ScreenReaderEnabled` on `org.a11y.Status`, so `a11y.enable_bus` (master too) failed every read. It now skips that property when it cannot be read; `IsEnabled` alone exposed GTK4 and Chromium trees here (measured). Apps started before the bus was enabled still expose nothing until restarted. Test: `test_a_bus_without_screen_reader_enabled_still_enables` in `tests/test_invariants.py`.
+- Manager (2026-12-18, master merge a7925e1): origin/master gained #144 (#148, #152), and #147 conflicted. Codex resolved the merge through agent-mcp, and the manager reviewed it. The compositor check then needed two scenario fixes, both in `tests/compositor/scenario.py`. First, #144's password-form check now maps raw-capture pixels through the zoom #146 gives small regions. Second, #144's ask case (c) failed on master too: Hyprland 0.56 ignores a focus dispatch while the confirm dialog holds the keyboard. The case now asserts `wrong_target` when focus does move, and otherwise asserts that the text reaches only the approved window.
 
 ## Evidence
 
