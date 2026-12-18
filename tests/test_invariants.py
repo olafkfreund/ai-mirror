@@ -65,6 +65,10 @@ class Base(unittest.TestCase):
         # The seams that would change the real desktop refuse from here. A test
         # that genuinely needs one calls guard.disarm().
         guard.arm()
+        # Preview vetting reads the desktop and AT-SPI after successful actions.
+        self.preview_probe = patch.object(control, 'note_preview_soon')
+        self.preview_probe.start()
+        self.addCleanup(self.preview_probe.stop)
         self.enterContext(patch.object(host, 'layer_keyboard', return_value=None))
         # Tests run under a temp XDG_RUNTIME_DIR, so no Hyprland lock exists to find.
         alive = patch.object(control, '_instance_running', lambda sig: True)

@@ -6,12 +6,13 @@ black, and writes 8-bit RGB PNG with stdlib zlib and struct only.
 """
 from __future__ import annotations
 
+import json
 import math
 import struct
 import time
 import zlib
 
-from . import a11y, host, privacy
+from . import a11y, control, host, privacy
 from .control import MirrorError, capture_budget
 
 MAX_NODES = 2000
@@ -232,6 +233,23 @@ def parse_ppm(data: bytes) -> tuple[int, int, int, int]:
     if len(data) - offset != width * height * 3:
         raise ValueError('PPM pixel length does not match dimensions')
     return width, height, maxval, offset
+
+
+def preview_footprints(state, monitors=None, *, deadline=None):
+    if state.get('owner') != 'agent':
+        return []
+    try:
+        overlay = json.loads((control.root() / 'overlay.json').read_text())
+        if isinstance(overlay, dict) and overlay.get('preview_hidden') is True:
+            return []
+    except (OSError, ValueError):
+        pass
+    if monitors is None:
+        monitors = (host.pointer_layout()[1] if deadline is None
+                    else host.monitors(timeout=capture_budget(deadline)))
+    # Both monitor bounds and paint_ppm use logical layout coordinates.
+    return [(m['x'], m['y'] + max(0, m['h'] - 336), min(336, m['w']), min(336, m['h']))
+            for m in monitors]
 
 
 def paint_ppm(data: bytes, boxes: list[tuple[int, int, int, int]],
