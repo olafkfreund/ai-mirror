@@ -233,6 +233,8 @@ Revert the merge commit. `baseline_windows` is an extra key in the state file th
 
 ## Evidence
 
+- 1: `PYTHONPATH=tests python3 -B -m unittest test_layer_keyboard` → OK (10 tests); full suite OK; live read-only `host.layer_keyboard()` on Hyprland 0.57 → bar, dock, frame, notifications at interactivity 0
+- 1 red: `PYTHONPATH=tests python3 -B -m unittest test_layer_keyboard` at 140ddb2 → FAILED (errors=10)
 ## Review triage
 
 - codex r1: 9 findings

@@ -391,6 +391,58 @@ def layers() -> list[dict]:
     return rows
 
 
+LAYER_KEYBOARD_LUA = (
+    'local o={} for _,l in ipairs(hl.get_layers()) do '
+    'if l.mapped then '
+    'o[#o+1]=tostring(l.address).."|"..tostring(l.namespace).."|"..tostring(l.layer).."|"..tostring(l.keyboard_interactivity) '
+    'end end return table.concat(o,"\\n")'
+)
+
+
+def layer_keyboard() -> list[dict] | None:
+    """Query Hyprland for mapped layer keyboard interactivity (0=none, 1=exclusive, 2=on_demand)."""
+    sig = os.environ.get(SIG)
+    if not sig:
+        return None
+    try:
+        result = subprocess.run(
+            ['hyprctl', '--instance', sig, 'repl', LAYER_KEYBOARD_LUA],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode:
+        return None
+    out = result.stdout.strip()
+    if not out:
+        return []
+    rows = []
+    for line in out.splitlines():
+        parts = line.split('|')
+        if len(parts) != 4:
+            return None
+        address, namespace, raw_level, raw_interactivity = parts
+        if raw_interactivity == 'nil':
+            return None
+        try:
+            level = int(raw_level)
+            interactivity = int(raw_interactivity)
+        except ValueError:
+            return None
+        if not 0 <= interactivity <= 2:
+            return None
+        rows.append({
+            'address': address,
+            'namespace': namespace,
+            'level': level,
+            'interactivity': interactivity,
+        })
+    return rows
+
+
 def _int(value, name, low, high):
     if type(value) is not int or not low <= value <= high:
         raise ValueError(f'{name} must be an integer {low}..{high}')
