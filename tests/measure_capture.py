@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Measure grim capture cost vs. total call time via `ai-mirror mcp`."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+GATE_THRESHOLD = 0.30
+ITERATIONS = 30
+
+
+def summarise(rows):
+    """Summarise timing rows per call kind.
+
+    Each row is a mapping with:
+      - kind: call kind label
+      - capture_ms: list[float] or float (capture ms for that call/probe)
+      - total_ms: float (total ms for that call; for wait --settled, one probe)
+
+    Gate statistic per call kind:
+      median(capture ms per call) / median(total ms per call), computed before rounding.
+    Decision: '>= 0.30' if any call kind reaches GATE_THRESHOLD, else 'keep grim'.
+    """
+    by_kind = {}
+    for row in rows:
+        kind = row['kind']
+        cap = row['capture_ms']
+        cap_ms = float(sum(cap)) if isinstance(cap, (list, tuple)) else float(cap)
+        tot_ms = float(row['total_ms'])
+        by_kind.setdefault(kind, []).append((cap_ms, tot_ms))
+
+    summary = []
+    for kind, pairs in by_kind.items():
+        caps = [p[0] for p in pairs]
+        tots = [p[1] for p in pairs]
+        med_cap = statistics.median(caps)
+        med_tot = statistics.median(tots)
+        share = (med_cap / med_tot) if med_tot > 0 else 0.0
+        summary.append({
+            'kind': kind,
+            'n': len(pairs),
+            'capture_median': med_cap,
+            'capture_min': min(caps),
+            'capture_max': max(caps),
+            'total_median': med_tot,
+            'total_min': min(tots),
+            'total_max': max(tots),
+            'share': share,
+        })
+
+    passed = any(item['share'] >= GATE_THRESHOLD for item in summary)
+    return {
+        'kinds': summary,
+        'decision': 'stage-2' if passed else 'keep grim',
+        'passed': passed,
+    }
+
+
+def format_markdown(result):
+    """Format summarise() output as a markdown table and decision line."""
+    lines = [
+        '| Call kind | n | capture_ms median (min-max) | total_ms median (min-max) | share |',
+        '|---|---:|---:|---:|---:|',
+    ]
+    for item in result['kinds']:
+        cap_s = f"{item['capture_median']:.1f} ({item['capture_min']:.1f}-{item['capture_max']:.1f})"
+        tot_s = f"{item['total_median']:.1f} ({item['total_min']:.1f}-{item['total_max']:.1f})"
+        lines.append(
+            f"| {item['kind']} | {item['n']} | {cap_s} | {tot_s} | {item['share']:.3f} |"
+        )
+    lines.append('')
+    lines.append(
+        f"Decision: **{result['decision']}** "
+        f"(gate: median(capture_ms) / median(total_ms) >= {GATE_THRESHOLD:.2f})"
+    )
+    return '\n'.join(lines)
+
+
+class _McpClient:
+    """Minimal newline-delimited JSON-RPC client for `ai-mirror mcp`."""
+
+    def __init__(self, env):
+        self.proc = subprocess.Popen(
+            ['ai-mirror', 'mcp'],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=sys.stderr,
+            text=True,
+            env=env,
+        )
+        self._next_id = 1
+        self._request('initialize', {
+            'protocolVersion': '2024-11-05',
+            'capabilities': {},
+            'clientInfo': {'name': 'measure_capture', 'version': '1.0'},
+        })
+        self._notify('notifications/initialized', {})
+
+    def _notify(self, method, params):
+        msg = {'jsonrpc': '2.0', 'method': method, 'params': params}
+        self.proc.stdin.write(json.dumps(msg) + '\n')
+        self.proc.stdin.flush()
+
+    def _request(self, method, params):
+        req_id = self._next_id
+        self._next_id += 1
+        msg = {'jsonrpc': '2.0', 'id': req_id, 'method': method, 'params': params}
+        self.proc.stdin.write(json.dumps(msg) + '\n')
+        self.proc.stdin.flush()
+        while True:
+            line = self.proc.stdout.readline()
+            if not line:
+                raise RuntimeError('MCP server closed stdout unexpectedly')
+            resp = json.loads(line)
+            if resp.get('id') == req_id:
+                if 'error' in resp:
+                    raise RuntimeError(f"MCP error: {resp['error']}")
+                return resp['result']
+
+    def call_tool(self, name, arguments=None):
+        res = self._request('tools/call', {'name': name, 'arguments': arguments or {}})
+        if res.get('isError'):
+            raise RuntimeError(f"Tool {name} failed: {res}")
+        return res.get('structuredContent') or {}
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.stdin.close()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.terminate()
+                self.proc.wait(timeout=5)
+
+
+def _unlink_if_exists(path_str):
+    if path_str:
+        Path(path_str).unlink(missing_ok=True)
+
+
+def main():
+    env = os.environ.copy()
+    env['AI_MIRROR_TIMINGS'] = '1'
+    client = _McpClient(env)
+    rows = []
+    created_files = []
+    try:
+        client.call_tool('control', {'mode': 'agent', 'reason': 'measure capture cost (#150)'})
+        generation = None
+        for _ in range(120):
+            st = client.call_tool('status')
+            if st.get('owner') == 'agent':
+                generation = st['generation']
+                break
+            if st.get('owner') == 'off':
+                raise RuntimeError('Control request was denied or turned off')
+            time.sleep(0.25)
+        if generation is None:
+            raise RuntimeError('Timed out waiting for agent control')
+
+        st = client.call_tool('status')
+        monitors = st.get('monitors') or []
+        focused = next((m for m in monitors if m.get('focused')), monitors[0])
+        out_name = focused['name']
+        mx, my, mw, mh = focused['at'][0], focused['at'][1], focused['size'][0], focused['size'][1]
+        region = [mx + max(0, (mw - 400) // 2), my + max(0, (mh - 300) // 2), 400, 300]
+
+        wins = client.call_tool('windows').get('windows') or []
+        if not wins:
+            raise RuntimeError('No fixture window found; open a scratch foot window first')
+        win_addr = wins[0]['address']
+
+        cases = [
+            ('screenshot output (image=true)', {'output': out_name}),
+            ('screenshot output (image=false)', {'output': out_name, 'image': False}),
+            ('screenshot region 400x300 (image=true)', {'region': region}),
+            ('screenshot region 400x300 (image=false)', {'region': region, 'image': False}),
+            ('screenshot window (image=true)', {'window': win_addr}),
+            ('screenshot window (image=false)', {'window': win_addr, 'image': False}),
+            ('screenshot window compare=true', {'window': win_addr, 'compare': True, 'generation': generation}),
+        ]
+
+        for kind, args in cases:
+            for _ in range(ITERATIONS):
+                reply = client.call_tool('screenshot', args)
+                if 'path' in reply:
+                    created_files.append(reply['path'])
+                timings = reply.get('timings')
+                if timings:
+                    rows.append({
+                        'kind': kind,
+                        'capture_ms': timings['capture_ms'],
+                        'total_ms': timings['total_ms'],
+                    })
+
+        for _ in range(30):
+            settled_reply = client.call_tool('wait', {
+                'settled': {'window': win_addr, 'quiet_ms': 200},
+                'timeout': 5,
+            })
+            timings = settled_reply.get('timings')
+            # One probe is the denominator (spec revision 4): pair each probe with its own capture.
+            if timings and timings.get('probe_ms'):
+                for cap, probe in zip(timings['capture_ms'], timings['probe_ms']):
+                    rows.append({'kind': 'wait --settled (1 probe)', 'capture_ms': [cap], 'total_ms': probe})
+
+        result = summarise(rows)
+        print(format_markdown(result))
+        return 0
+    finally:
+        for path_str in created_files:
+            _unlink_if_exists(path_str)
+        try:
+            client.call_tool('control', {'mode': 'off'})
+        except Exception:
+            pass
+        client.close()
+
+
+def _self_test():
+    # 1. Exact 0.30 boundary must pass the >= 0.30 gate.
+    exact = summarise([
+        {'kind': 'exact_boundary', 'capture_ms': [30.0], 'total_ms': 100.0},
+    ])
+    assert exact['passed'] is True, exact
+    assert exact['decision'] == 'stage-2', exact
+    assert abs(exact['kinds'][0]['share'] - 0.30) < 1e-12, exact
+
+    # 2. Median of per-call shares differs from ratio of medians.
+    #    Per-call shares: 0.10, 0.90, 1.00 -> median of shares = 0.90 (would pass).
+    #    Ratio of medians: median([10, 90, 10]) / median([100, 100, 10]) = 10 / 100 = 0.10 (must fail).
+    diff = summarise([
+        {'kind': 'ratio_of_medians', 'capture_ms': [10.0], 'total_ms': 100.0},
+        {'kind': 'ratio_of_medians', 'capture_ms': [90.0], 'total_ms': 100.0},
+        {'kind': 'ratio_of_medians', 'capture_ms': [10.0], 'total_ms': 10.0},
+    ])
+    assert diff['passed'] is False, diff
+    assert diff['decision'] == 'keep grim', diff
+    assert abs(diff['kinds'][0]['share'] - 0.10) < 1e-12, diff
+
+    # 3. Settled denominator is one probe (not the whole wait).
+    settled = summarise([
+        {'kind': 'wait --settled (1 probe)', 'capture_ms': [12.0], 'total_ms': 50.0},
+    ])
+    assert settled['passed'] is False, settled
+    assert abs(settled['kinds'][0]['share'] - 0.24) < 1e-12, settled
+
+    md = format_markdown(diff)
+    assert 'keep grim' in md
+    print('measure_capture.py --self-test: OK')
+    return 0
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--self-test', action='store_true', help='Run summarise() self-tests')
+    ns = parser.parse_args()
+    if ns.self_test:
+        raise SystemExit(_self_test())
+    raise SystemExit(main())

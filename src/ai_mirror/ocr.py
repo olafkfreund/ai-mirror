@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 from contextlib import contextmanager
 
-from . import host, mask, privacy
+from . import control, host, mask, privacy
 from .control import MirrorError, capture_budget
 
 SCALE = 2  # grim -s 2: tesseract reads small UI text better upscaled
@@ -108,9 +108,9 @@ def capture(region, stable=None, *, scale=SCALE, deadline=None):
         host.check_display()
     else:
         host.check_display(timeout=capture_budget(deadline, host.PROBE_TIMEOUT))
-    grim = subprocess.run(['grim', *target, '-s', str(scale), '-t', 'ppm', '-'],
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          timeout=capture_budget(deadline, 30))
+    grim = control._capture_timed([*target, '-s', str(scale), '-t', 'ppm', '-'],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  timeout=capture_budget(deadline, 30))
     if grim.returncode:
         raise MirrorError('unavailable', 'grim failed to capture the region')
     return grim.stdout
