@@ -1,0 +1,243 @@
+"""Word rules for deciding whether a control press needs the owner's confirmation."""
+
+import re
+from unicodedata import category, normalize
+
+from .input import KEYS, encode, key_code
+
+# RISKY, BACKS_OUT, _RISKY_WORDS, RISKY_I18N and RISKY_I18N_PLAIN are
+# from Freefall's src/freefall/decide/local.py (MIT, see NOTICE).
+RISKY = re.compile(
+    r"\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|"
+    r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|"
+    r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?trash|permanently|"
+    r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|"
+    r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|"
+    r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
+    r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|resend(?:s|ing)?|"
+    r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order))\b",
+    re.I,
+)
+BACKS_OUT = re.compile(
+    r"^(cancel|no|not now|don['’]?t\b.*|keep\b.*|close|back|dismiss|never mind|"
+    r"cancelar|cerrar|no|annuler|fermer|non|abbrechen|schließen|nein|fechar|não|"
+    r"отмена|отменить|закрыть|нет|إلغاء|الغاء|إغلاق|اغلاق|لا|रद्द करें|रद्द|बंद करें|नहीं|"
+    r"取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$",
+    re.I,
+)
+_RISKY_WORDS = (
+    "envía|enviar|envia|manda|mandar|borra|borrar|elimina|eliminar|compra|comprar|paga|pagar|publica|publicar|"
+    "transfiere|transferir|suprimir|pago|contraseña|iniciar sesión|darse de baja|darme de baja|"
+    "cancelar (?:la )?suscripción|realizar pedido|enviando|envío|envíos|eliminando|eliminación|borrando|"
+    "pagando|pagos|comprando|contraseñas|suprime|suprimiendo|"  # es
+    "envoie|envoyer|supprime|supprimer|efface|effacer|achète|acheter|paie|paye|payer|publie|publier|transfère|"
+    "transférer|virement|soumettre|retirer|paiement|mot de passe|se connecter|connexion|se désabonner|"
+    "désabonner|se désinscrire|désinscrire|commander|valider la commande|envoyez|envoyant|envoi|supprimez|"
+    "supprimant|suppression|payez|payant|paiements|achetez|achat|effacez|publiez|soumettez|mots de passe|"
+    "connectez-vous|désabonnez-vous|"  # fr
+    "sende|senden|schick|schicke|schicken|lösche|löschen|kaufe|kaufen|bezahle|bezahlen|zahle|zahlen|"
+    "veröffentliche|veröffentlichen|überweise|überweisen|absenden|abschicken|einreichen|entfernen|"
+    "zahlung|passwort|kennwort|anmelden|einloggen|abbestellen|bestellen|zahlungspflichtig bestellen|"
+    "sendet|versenden|versende|verschicken|löscht|löschung|kauft|kauf|bezahlung|zahlungen|passwörter|"
+    "kennwörter|entferne|anmeldung|"  # de
+    "envie|apague|apagar|exclua|excluir|compre|pague|publique|transfira|senha|pagamento|"
+    "finalizar compra|cancelar inscrição|enviando|envio|excluindo|exclusão|apagando|pagando|pagamentos|"
+    "comprando|senhas|remover|removendo|"  # pt
+    "отправь|отправить|удали|удалить|купи|купить|оплати|оплатить|опубликуй|опубликовать|переведи|перевести|"
+    "отправка|удаление|стереть|оплата|пароль|войти|вход|отписаться|заказать|оформить заказ|"
+    "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|"
+    "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка"  # ru
+)
+RISKY_I18N = re.compile(rf"\b({_RISKY_WORDS})\b", re.I)
+RISKY_I18N_PLAIN = re.compile(
+    "أرسل|ارسل|احذف|امسح|اشتر|ادفع|انشر|حذف|إرسال|ارسال|دفع|شراء|نشر|إزالة|ازالة|حوالة|"
+    "تحويل الأموال|تحويل الاموال|تحويل المبلغ|تحويل مالي|"
+    "كلمة المرور|كلمات المرور|كلمة السر|تسجيل الدخول|إلغاء الاشتراك|الغاء الاشتراك|يرسل|ترسل|"  # ar
+    "भेज|हटा|मिटा|डिलीट|खरीद|भुगतान|सबमिट|जमा करें|पासवर्ड|"
+    "लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|ऑर्डर करें|"  # hi
+    "发送|删除|购买|付款|支付|发布|转账|提交|登录|登入|密码|退订|取消订阅|下单|移除|清空回收站|清空废纸篓|"
+    "發送|刪除|購買|轉帳|密碼|取消訂閱|"  # zh (simplified, traditional)
+    "送信|送って|削除|購入|支払|投稿|送金|提出|ログイン|サインイン|パスワード|配信停止|購読解除|登録解除|"
+    "注文する|注文を確定|注文確定|消去|"  # ja
+    "보내|전송|삭제|구매|결제|게시|송금|제출|로그인|비밀번호|암호(?!화)|구독 취소|구독취소|수신 거부|수신거부|"
+    "주문하|주문 확정|지우기|제거|탈퇴|보냈|보낼|삭제하|구입|송신"  # ko
+)
+
+# Norwegian Bokmål and Polish terms written for ai-mirror.
+_RISKY_NB_PL = re.compile(
+    r"\b(?:send|sende|sender|sending|innsending|sendt|svar|svare|svarer|videresend|videresende|videresending|"
+    r"publiser|publisere|publiserer|publisering|legg ut|slett|slette|sletter|sletting|fjern|fjerne|fjerning|"
+    r"tøm papirkurven|permanent|avinstaller|avinstallere|avinstallering|formater|formatering|"
+    r"kjøp|kjøpe|kjøper|innkjøp|betal|betale|betaler|betaling|betalinger|bestill|bestille|bestilling|"
+    r"gå til kassen|overfør|overføre|overfører|overføring|passord|passkode|passfrase|påloggingsinformasjon|"
+    r"api-nøkkel|privat nøkkel|hemmelig nøkkel|logg inn|logger inn|innlogging|pålogging|meld av|"
+    r"avslutt abonnementet|si opp abonnementet|avbestill|avbestilling|"
+    r"wyślij|wysyłaj|wysłać|wysyłać|wysyła|wysyłanie|wysłanie|wysyłka|prześlij|przesyłanie|"
+    r"zatwierdź|odpowiedz|odpowiadanie|przekaż dalej|opublikuj|publikuj|publikowanie|publikacja|"
+    r"usuń|usunąć|usuwaj|usuwanie|usunięcie|skasuj|kasowanie|wymaż|wymazywanie|opróżnij kosz|"
+    r"trwale|odinstaluj|odinstalowanie|formatuj|formatowanie|kup|kupować|kupowanie|zakup|zakupy|"
+    r"zapłać|opłać|płać|płacenie|płatność|płatności|zamów|zamawiać|zamawianie|zamówienie|"
+    r"przelej|przelew|przelewanie|hasło|hasła|kod dostępu|dane logowania|klucz (?:api|prywatny|tajny)|"
+    r"zaloguj|logowanie|wypisz się|anuluj (?:subskrypcję|członkostwo|plan|konto|zamówienie))\b",
+    re.I,
+)
+_BACKS_OUT_NB_PL = re.compile(r"avbryt|nei|ikke nå|lukk|tilbake|anuluj|nie|nie teraz|zamknij|wstecz", re.I)
+
+
+_INVISIBLE = re.compile(
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
+    "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]"
+)
+_LOOKALIKES = str.maketrans(
+    {
+        "а": "a",
+        "в": "b",
+        "е": "e",
+        "ё": "e",
+        "з": "3",
+        "і": "i",
+        "ї": "i",
+        "ј": "j",
+        "к": "k",
+        "м": "m",
+        "н": "h",
+        "о": "o",
+        "р": "p",
+        "с": "c",
+        "т": "t",
+        "у": "y",
+        "х": "x",
+        "ѕ": "s",
+        "ԁ": "d",
+        "ԛ": "q",
+        "ԝ": "w",
+        "һ": "h",
+        "ӏ": "l",
+        "α": "a",
+        "β": "b",
+        "ε": "e",
+        "η": "n",
+        "ι": "i",
+        "κ": "k",
+        "ν": "v",
+        "ο": "o",
+        "ρ": "p",
+        "τ": "t",
+        "υ": "u",
+        "χ": "x",
+        "ϲ": "c",
+        "ϳ": "j",
+    }
+)
+
+
+def _readings(text):
+    normalized = _INVISIBLE.sub('', normalize('NFKC', text))
+    yield normalized
+    plain = normalized.casefold()
+    stripped = normalize('NFC', ''.join(c for c in normalize('NFD', plain) if category(c) != 'Mn'))
+    for reading in (plain, stripped):
+        yield reading
+        yield reading.translate(_LOOKALIKES)
+
+
+def risky(text):
+    return any(pattern.search(reading) for reading in _readings(text)
+               for pattern in (RISKY, RISKY_I18N, RISKY_I18N_PLAIN, _RISKY_NB_PL))
+
+
+def backs_out(name):
+    return any(pattern.fullmatch(reading.strip()) for reading in _readings(name)
+               for pattern in (BACKS_OUT, _BACKS_OUT_NB_PL))
+
+
+def press_reason(names, dialog_text):
+    """names contains the control's name first, followed by its descriptions."""
+    if any(risky(name) for name in names):
+        return "The control's name or description mentions a risky action."
+    if risky(dialog_text[:500]) and not (names and backs_out(names[0])):
+        return "The dialog mentions a risky action."
+    return None
+
+
+_KEY_NAMES = {code: name for name, code in KEYS.items() if name != 'PRINT'}
+_MODS = {side + mod: mod for side in ('LEFT', 'RIGHT') for mod in ('CTRL', 'ALT', 'SHIFT', 'META')}
+_TEXT_ROLES = {'text', 'entry', 'password text'}
+
+
+def _key_reason(name, mods, focus, close):
+    combo = mods | {name}
+    if any(bind <= combo for bind in close):
+        return 'This shortcut can close a window or end the session.'
+    if name == 'KPENTER':
+        name = 'ENTER'
+    if (name == 'ENTER' and mods == {'CTRL'}) or (name == 'S' and mods == {'ALT'}):
+        return 'This shortcut can send a message.'
+    role = focus.get('role') if focus else None
+    if name in ('M', 'J') and 'CTRL' in mods:
+        name = 'ENTER'
+    if role == 'terminal' and name == 'D' and mods == {'CTRL'}:
+        return 'This shortcut can end the shell and close the window.'
+    if name == 'DELETE' and ('SHIFT' in mods or (not mods and role not in _TEXT_ROLES)):
+        return 'This key can delete an item.'
+    if name == 'ENTER' or (name == 'SPACE' and mods <= {'SHIFT'}):
+        if role in ('button', 'push button', 'toggle button', 'push button menu'):
+            return press_reason(focus['names'], focus['dialog_text'])
+        if name == 'ENTER' and (not role or role in ('terminal', 'unknown', 'password text')
+                                or focus['multi_line'] or any(risky(n) for n in focus['names'])):
+            return 'Enter may submit or execute input here.'
+    return None
+
+
+def input_reasons(actions, focus, held, close_binds):
+    """Return reasons and physically held key names. close_binds contains index keys strings."""
+    close = [{'CTRL', 'W'}, {'CTRL', 'Q'}, {'CTRL', 'F4'}, {'ALT', 'F4'}]
+    for bind in close_binds:
+        try:
+            names = [_KEY_NAMES[key_code(part.strip())] for part in bind.split('+')]
+        except ValueError:
+            continue  # This bind contains a key the input encoder cannot name.
+        close.append({_MODS.get(n, n) for n in names})
+
+    down = {_KEY_NAMES[key_code(n)] for n in held}
+    reasons = []
+    moved = False
+
+    def add(reason):
+        if reason and reason not in reasons and len(reasons) < 3:
+            reasons.append(reason)
+
+    lines, owners = encode(actions, with_owners=True)
+    previous = None
+    for line, owner in zip(lines, owners):
+        if previous is not None and previous != owner and actions[previous]['type'] in ('key', 'key_down'):
+            focus, moved = None, True
+        previous = owner
+        kind = actions[owner]['type']
+        if kind == 'type' and focus and focus['role'] == 'password text':
+            add('Typing into a password field.')
+        if line.startswith('T '):
+            if any(_MODS.get(n) in ('CTRL', 'ALT', 'META') for n in down):
+                add('Typing while a modifier key is held can trigger a shortcut.')
+            if moved:
+                add('Focus may have changed. Send typing in a separate batch to check the field.')
+        elif line.startswith('B '):
+            focus, moved = None, True
+        elif line.startswith(('P ', 'K ')):
+            parts = line.split()
+            tap = parts[0] == 'P'
+            names = [_KEY_NAMES[int(code)] for code in (parts[1:] if tap else parts[1:2])]
+            if not tap and parts[2] == '0':
+                down.discard(names[0])
+                continue
+            for name in names:
+                mods = frozenset(_MODS[n] for n in down if n in _MODS)
+                add(_key_reason(name, mods, focus, close))
+                down.add(name)
+                if kind == 'type' and name == 'ENTER':
+                    add('Typed text contains a line break.')
+                if name not in _MODS:
+                    focus, moved = None, True
+            if tap:
+                down.difference_update(names)
+    return reasons, down

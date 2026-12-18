@@ -398,6 +398,85 @@ def resolve(node_id: str):
     return acc, Atspi
 
 
+def _has(acc, Atspi, state: str) -> bool:
+    state_set = _call(lambda: acc.get_state_set())
+    flag = getattr(getattr(Atspi, 'StateType', None), state, None)
+    return bool(state_set is not None and flag is not None and _call(lambda: state_set.contains(flag), False))
+
+
+DIALOG_PARENTS = 12     # how far up a control looks for its dialog
+DIALOG_NODES = 200      # how much of that dialog is read for its labels
+DIALOG_TEXT = 500
+
+
+def risk_facts(acc, Atspi) -> dict:
+    """What the risk rules (#144) read about one control: role, names, its dialog's text.
+
+    For the rules and for the owner's question only. Read even while observation
+    is paused, and never returned to the agent.
+    """
+    # (lambdas: an object that lacks a method reads as empty, like one whose application has died)
+    name, description = _call(lambda: acc.get_name(), '') or '', _call(lambda: acc.get_description(), '') or ''
+    text, parent = '', acc
+    for _ in range(DIALOG_PARENTS):
+        parent = _call(lambda: parent.get_parent())
+        if parent is None:
+            break
+        if (_call(lambda: parent.get_role_name(), '') or '') in ('dialog', 'alert'):
+            # Toolkits nest a dialog's labels under fillers, so its labels are read at any depth.
+            parts, stack, seen = [_call(parent.get_name, '') or ''], [parent], 0
+            while stack and seen < DIALOG_NODES:
+                node = stack.pop()
+                seen += 1
+                if node is not parent and (_call(node.get_role_name, '') or '') == 'label':
+                    parts.append(_call(node.get_name, '') or '')
+                stack.extend(reversed([c for c in (_call(lambda i=i: node.get_child_at_index(i))
+                                                   for i in range(min(_call(node.get_child_count, 0), 50)))
+                                       if c is not None]))
+            text = ' '.join(p for p in parts if p)[:DIALOG_TEXT]
+            break
+    role = _call(lambda: acc.get_role_name(), '') or ''
+    return {'role': role, 'names': [name] + ([description] if description else []),
+            'dialog_text': text, 'multi_line': _has(acc, Atspi, 'MULTI_LINE')}
+
+
+def focused(window: str) -> dict | None:
+    """The focused element of the application that owns `window`, for the risk rules; None when unknown.
+
+    Unknown is an answer, and the careful one: the rules ask more with it. So
+    every doubt ends in None -- no such window, accessibility off, a sensitive
+    application, no focused element, or more than one.
+    """
+    from . import host
+    try:
+        pid = next((w.get('pid') for w in host.windows() if w.get('address') == window), None)
+        if type(pid) is not int:
+            return None
+        skip, frames, found = set(), {}, []
+        for node_id, acc, level, Atspi, withheld in _walk(None, 64, enable=False, skip_children=skip):
+            if level == 0:
+                if withheld or _call(acc.get_process_id) != pid:
+                    skip.add(node_id)
+            elif withheld:
+                continue
+            elif level == 1:
+                frames[node_id] = _has(acc, Atspi, 'ACTIVE')
+            elif _has(acc, Atspi, 'FOCUSED'):
+                found.append((node_id, acc, Atspi))
+        # A toolkit that marks its active frame narrows the choice; one that does not must have one focus.
+        if any(frames.values()):
+            found = [f for f in found if frames.get('.'.join(f[0].split('.')[:2]))]
+        if len(found) != 1:
+            return None
+        node_id, acc, Atspi = found[0]
+        # The identity is the application and the index path, so twins with one name are still two,
+        # plus role and name, so an element swapped in at the same place is not taken for the old one.
+        facts = risk_facts(acc, Atspi)
+        return {**facts, 'identity': (pid, node_id, facts['role'], facts['names'][0])}
+    except (MirrorError, RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+
+
 def _full_text(acc):
     """The whole text, or None when it cannot be read (never '' by default)."""
     text = _call(acc.get_text_iface)
@@ -411,8 +490,9 @@ def _states(acc, node_id: str, Atspi) -> list:
 
 
 def act(node_id: str, action: str, text: str | None = None, expect: dict | None = None,
-        timeout: float | None = None, value=None, *, recheck=None, can_observe=None) -> dict:
-    from . import wait
+        timeout: float | None = None, value=None, *, recheck=None, can_observe=None, confirm=None) -> dict:
+    """`confirm(what)` asks the owner before a risky write (#144); it returns on yes and raises on no."""
+    from . import risk, wait
 
     def write(seam, call):
         if recheck is not None:
@@ -429,6 +509,23 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
         for key, getter in (('role', acc.get_role_name), ('name', acc.get_name)):
             if key in expect and (_call(getter, '') or '')[:120] != expect[key]:
                 raise MirrorError('stale_node', f'{key} changed; read the tree again')
+    # The gate, before the first write. `focus` changes nothing, so it never asks.
+    if confirm is not None and action != 'focus':
+        facts = risk_facts(acc, Atspi)
+        if action == 'set_text' and _is_password(facts['role']):
+            rule, reason = 'password', 'This sets the text of a password field.'
+        else:
+            reason = risk.press_reason(facts['names'], facts['dialog_text'])
+            rule = 'name' if any(risk.risky(n) for n in facts['names']) else 'dialog'
+        if reason:
+            confirm({'rule': rule, 'role': facts['role'], 'name': facts['names'][0], 'reason': reason})
+            # The answer took time: act on what is there now, and only if it is still the same control.
+            acc, Atspi = resolve(node_id)
+            again = risk_facts(acc, Atspi)
+            if (again['role'], again['names'][0]) != (facts['role'], facts['names'][0]):
+                raise MirrorError('stale_node', 'the element changed while the question was open; '
+                                                'read the tree again')
+
     def observe():
         return can_observe is None or can_observe()
 

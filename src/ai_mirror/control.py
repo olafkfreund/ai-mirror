@@ -834,6 +834,33 @@ def helper_binary() -> str:
     raise MirrorError('unavailable', 'ai-mirror-input helper not found (install the flake package or build src/ai_mirror_input)')
 
 
+# Keys an earlier batch left down (#144): the next batch is judged with them, so key_down CTRL in
+# one call and ENTER in the next is still Ctrl+Enter. They are only as real as the helper process
+# that holds them, so they are remembered for one generation AND one process: a helper that died or
+# was replaced holds nothing, whatever was recorded.
+_HELD: tuple[int | None, object, frozenset[str]] = (None, None, frozenset())
+
+
+def held_keys(generation: int) -> set[str]:
+    held_generation, process, keys = _HELD
+    if held_generation != generation or HELPER.proc is not process:
+        return set()
+    if process is not None and (process.poll() is not None or process.stdin.closed):
+        return set()
+    return set(keys)
+
+
+def commit_held(generation: int, keys) -> None:
+    """Remember what a batch left down. Only for a batch that was delivered in full."""
+    global _HELD
+    _HELD = (generation, HELPER.proc, frozenset(keys))
+
+
+def clear_held() -> None:
+    global _HELD
+    _HELD = (None, None, frozenset())
+
+
 class Helper:
     """One ai-mirror-input process. Closing its stdin makes it release everything and exit."""
 
@@ -900,6 +927,7 @@ class Helper:
         return ack.decode('utf-8', 'replace')
 
     def cancel(self) -> None:
+        clear_held()  # the helper releases every key here: a question, a failed batch, a cancelled one
         if self.running:
             try:
                 self.cmd('C')
@@ -908,6 +936,7 @@ class Helper:
 
     def abort(self) -> None:
         """Signal-safe: close stdin; the helper releases held input on EOF and exits."""
+        clear_held()
         # The unbuffered pipe can be closed by a signal during a write.
         proc = self.proc
         if proc is not None and proc.stdin and not proc.stdin.closed:
@@ -1199,8 +1228,12 @@ def _frame_target(frame, x, y):
 
 def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
               window: str | None = None, owners: list[int] | None = None,
-              frame: dict | None = None, *, cancel=None) -> dict:
+              frame: dict | None = None, *, cancel=None, held=None) -> dict:
     """Run encoded input; recheck ownership and focus before every line, release on any failure.
+
+    `held` is what the caller assumed is held down when it judged these lines
+    (#144). If the helper that will deliver them holds something else -- it
+    had to be started again -- nothing is sent and `held_changed` is raised.
 
     `window` follows `helper` rather than preceding it because callers already
     pass the helper positionally. `owners` (from `encode(..., with_owners=True)`)
@@ -1231,6 +1264,9 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
         else:
             helper.start(box)
         helper.bind(generation)
+        if held is not None and held_keys(generation) != set(held):
+            raise MirrorError('held_changed', 'the input helper was restarted and released the keys held '
+                                              'from an earlier batch; nothing was sent')
         ox, oy = box[:2] if box else helper.origin
         for line in lines:
             require_agent(generation)

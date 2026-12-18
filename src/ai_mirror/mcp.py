@@ -432,7 +432,9 @@ def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
         settings = {'can_observe': observation.allowed} if name in ACTION_READBACK | {'status', 'browser_read'} else {}
         if cancel:
             settings['cancel'] = cancel
-        if unattended is not None and name == 'control' and run_args['mode'] == 'agent':
+        # `control agent` arms through the policy; a risky write has nobody to ask and is refused (#144).
+        if unattended is not None and (name in ('input', 'a11y_act')
+                                       or name == 'control' and run_args['mode'] == 'agent'):
             settings['unattended'] = unattended
         result = api.run(name, run_args, by='agent', **settings)
         if reading:
@@ -472,7 +474,8 @@ def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
                 return _tool_result({'code': code, 'message': 'Unattended control requires an enabled policy '
                                                              'and owner arming for this session.'}, error=True)
             safe_codes = {'not_owner', 'stale_generation', 'stale_node', 'wrong_target', 'no_such_window',
-                          'not_confirmed', 'unsupported', 'invalid', 'unavailable', 'sensitive', 'ValueError'}
+                          'not_confirmed', 'unsupported', 'invalid', 'unavailable', 'sensitive', 'ValueError',
+                          'declined', 'busy'}
             failure = _action_ack(name, args, details)
             delivered = failure.get('delivered')
             if delivered:
