@@ -8,15 +8,11 @@ from test_invariants import Base, grant
 import test_window_capture as fixtures
 from ai_mirror import api, control, host, mask
 
-REAL_SOON = control.note_preview_soon  # setUp replaces it with the inline call
-
 
 class PreviewState(Base):
     def setUp(self):
         super().setUp()
         self.preview_probe.stop()
-        # Run the vetting inline so the callers' effect is visible when they return.
-        self.enterContext(patch.object(control, 'note_preview_soon', control.note_preview))
         self.row = fixtures.win('0xa', workspace='hidden', pid=10)
         self.windows = self.enterContext(patch.object(host, 'windows', return_value=[self.row]))
         self.enterContext(patch.object(host, 'layers', return_value=[]))
@@ -29,6 +25,7 @@ class PreviewState(Base):
         for private, status, expected in [(None, 'none', 'none'), (None, 'hidden', 'password'),
                                           (None, 'not_checked', 'unknown'), ('prompt', 'none', 'private')]:
             self.row['private'] = private
+            control._write({k: v for k, v in control.read_state().items() if k != 'preview'})
             self.password.return_value = ([(1, 2, 3, 4)] if status == 'hidden' else [], status)
             with patch.object(control, 'now', return_value=2000000000):
                 control.note_preview('0xa', self.gen)
@@ -104,15 +101,33 @@ class PreviewState(Base):
             api.run('a11y_act', args, can_observe=lambda: False)
             self.assertEqual(control.read_state()['preview'], preview)
 
-    def test_vetting_does_not_delay_the_reply(self):
-        # The real note_preview_soon: a blocked window list must not hold up the caller.
-        release = Event()
-        self.windows.side_effect = lambda *a, **k: (release.wait(5), [self.row])[1]
-        REAL_SOON('0xa', self.gen)
-        self.assertNotIn('preview', control.read_state())
-        release.set()
-        for _ in range(100):
-            if 'preview' in control.read_state():
-                break
-            release.wait(0.02)
-        self.assertEqual(control.read_state()['preview']['address'], '0xa')
+    def test_delivered_but_unconfirmed_act_still_previews(self):
+        from ai_mirror import a11y
+        from ai_mirror.control import MirrorError
+        args = dict(generation=self.gen, node='0.1', action='set_text', text='x')
+        for code, expected in (('unsupported', False), ('not_confirmed', True)):
+            control._write({k: v for k, v in control.read_state().items() if k != 'preview'})
+
+            def act(*_a, on_target_pid, **_k):
+                on_target_pid(10)
+                raise MirrorError(code, 'fixture', {'delivered': True})
+
+            with patch.object(a11y, 'act', side_effect=act), self.assertRaises(MirrorError):
+                api.run('a11y_act', args, can_observe=lambda: False)
+            self.assertEqual('preview' in control.read_state(), expected, code)
+
+    def test_same_window_is_revetted_at_most_every_two_seconds(self):
+        control.note_preview('0xa', self.gen)
+        first = control.read_state()['preview']['vetted_at']
+        self.password.reset_mock()
+        control.note_preview('0xa', self.gen)
+        self.password.assert_not_called()
+        self.assertEqual(control.read_state()['preview']['vetted_at'], first)
+        self.row['title'] = 'changed'
+        control.note_preview('0xa', self.gen)
+        self.password.assert_called_once()
+        self.assertEqual(control.read_state()['preview']['title'], 'changed')
+        self.row['title'] = 'shell'
+        with patch.object(control, 'now', return_value=first + 2.5):
+            control.note_preview('0xa', self.gen)
+        self.assertEqual(control.read_state()['preview']['vetted_at'], first + 2.5)

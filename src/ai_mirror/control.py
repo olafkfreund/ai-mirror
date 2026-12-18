@@ -465,12 +465,6 @@ def holds_grant(state: dict, *, mcp: bool | None = None) -> bool:
     return (SERVER is not None and holder == SERVER) if mcp else (SERVER is None and holder is None)
 
 
-def note_preview_soon(window, generation, *, pid=None):
-    # Vetting walks the window's accessibility tree; an action's reply must not wait for it.
-    threading.Thread(target=note_preview, args=(window, generation), kwargs={'pid': pid},
-                     daemon=True, name='ai-mirror-preview').start()
-
-
 def note_preview(window, generation, *, pid=None):
     from . import mask
 
@@ -490,6 +484,12 @@ def note_preview(window, generation, *, pid=None):
         return
     row = matches[0]
     address = row['address']
+    # Runs on the request thread (libatspi is not thread-safe), so a typing stream skips the
+    # password walk for an unchanged window vetted under 2 s ago; the overlay treats 5 s as fresh.
+    last = before.get('preview') or {}
+    if ((last.get('address'), last.get('title'), last.get('class')) == (address, row.get('title'), row.get('class'))
+            and 0 <= vetted_at - last.get('vetted_at', 0) < 2):
+        return
     verdict = 'private'
     if not privacy.of(row):
         verdict = 'unknown'
@@ -1643,7 +1643,7 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
         raise
     addressed = window or (last_hit or {}).get('address')
     if addressed:
-        note_preview_soon(addressed, generation)
+        note_preview(addressed, generation)
     result = {'ok': True, 'acked': len(lines), 'generation': generation}
     if window is None and last_hit:
         result['hit'] = last_hit
@@ -1910,7 +1910,7 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     with dest.open('rb') as png:
         image_width, image_height = struct.unpack('>II', png.read(24)[16:24])
     if window is not None and holds_grant(state):
-        note_preview_soon(window, state['generation'])
+        note_preview(window, state['generation'])
     return {'path': str(dest), 'generation': state.get('generation', 0), 'owner': state.get('owner', 'off'),
             'width': image_width, 'height': image_height, 'region': [x, y, width, height],
             'output': name, 'scale': scale, 'password_fields': pw_status, **extra}

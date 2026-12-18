@@ -928,7 +928,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
             return {**out, 'confirm': finish(b0)} if _readback_allowed(can_observe) else out
         if op == 'window':
             result = _window(args, cancel=cancel, can_observe=can_observe)
-            control.note_preview_soon(args['address'], generation)
+            control.note_preview(args['address'], generation)
             return result
         if op == 'launch':
             return _launch(args, by, generation, cancel=cancel, can_observe=can_observe)
@@ -942,12 +942,22 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
                 return control.require_agent(generation, refresh=True)
 
             target_pids = []
-            result = a11y.act(
-                args.get('node'), args.get('action'), args.get('text'), args.get('expect'),
-                args.get('timeout'), args.get('value'), recheck=recheck, can_observe=can_observe,
-                on_target_pid=target_pids.append,
-                confirm=lambda what: ask.action(what, generation, cancel, unattended=unattended is not None))
-            if target_pids and type(target_pids[0]) is int and target_pids[0] > 0:
-                control.note_preview_soon(None, generation, pid=target_pids[0])
+
+            def preview():
+                if target_pids and type(target_pids[0]) is int and target_pids[0] > 0:
+                    control.note_preview(None, generation, pid=target_pids[0])
+
+            try:
+                result = a11y.act(
+                    args.get('node'), args.get('action'), args.get('text'), args.get('expect'),
+                    args.get('timeout'), args.get('value'), recheck=recheck, can_observe=can_observe,
+                    on_target_pid=target_pids.append,
+                    confirm=lambda what: ask.action(what, generation, cancel, unattended=unattended is not None))
+            except MirrorError as exc:
+                # Delivered but not read back still addressed that window.
+                if exc.code == 'not_confirmed':
+                    preview()
+                raise
+            preview()
             return result
     raise ValueError(f'Unknown operation: {op}')
