@@ -61,3 +61,35 @@ class MovedWindowTest(Base):
         self.assertEqual(err.exception.details['reason'], 'no_window')
         self.assertEqual(str(err.exception), 'wrong_target: pointer does not hit 0xaa: no_window')
         self.assertEqual(self.helper.sent, ['C'])
+
+    def _miss(self, row, **stubs):
+        with patch.object(host, 'windows', return_value=[row]):
+            for name, value in stubs.items():
+                self.enterContext(patch.object(host, name, **value))
+            with self.assertRaises(control.MirrorError) as err:
+                control.run_batch(['M 80 80'], self.gen, self.helper, window='0xaa')
+        return err.exception
+
+    def test_private_hidden_target_reads_like_an_absent_one(self):
+        # The hint would confirm that a private window exists and where; it must look like any miss.
+        private = self._miss(dict(self.win_out1, workspace='2', private='password'))
+        absent = self._miss(dict(self.win_out1, address='0xbb'))
+        self.assertEqual((private.code, str(private), private.details),
+                         (absent.code, str(absent), absent.details))
+        self.assertNotIn('hidden', str(private))
+
+    def test_pinned_target_keeps_the_plain_miss(self):
+        error = self._miss(dict(self.win_out1, workspace='2', pinned=True))
+        self.assertEqual(error.details['reason'], 'no_window')
+
+    def test_unreadable_workspaces_keep_wrong_target(self):
+        calls = []
+
+        def visible():
+            calls.append(1)
+            if len(calls) > 1:  # the hit test reads it first; the hint's own read fails
+                raise TimeoutError('slow')
+            return {'1'}
+        error = self._miss(dict(self.win_out1, workspace='2'), visible_workspaces={'side_effect': visible})
+        self.assertEqual(error.code, 'wrong_target')
+        self.assertEqual(self.helper.sent, ['C'])

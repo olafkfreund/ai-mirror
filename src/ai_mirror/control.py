@@ -1418,7 +1418,14 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
                 raise MirrorError('stale_frame', 'mark no longer targets its window')
             if window is not None and address != window:
                 target_row = next((w for w in rows if w.get('address') == window), None)
-                if target_row is not None and target_row.get('workspace') not in _pointer_query(host.visible_workspaces):
+                # Only a hint: a private or pinned target, or an unreadable workspace list, keeps the plain miss.
+                hidden = False
+                if target_row is not None and not privacy.of(target_row) and not target_row.get('pinned'):
+                    try:
+                        hidden = target_row.get('workspace') not in _pointer_query(host.visible_workspaces)
+                    except MirrorError:
+                        hidden = False
+                if hidden:
                     raise MirrorError(
                         'wrong_target',
                         f'window {window} is on a hidden workspace; bring it up with `window focus {window}`',

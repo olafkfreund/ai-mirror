@@ -251,6 +251,7 @@ Revert the merge commit. `baseline_windows` is an extra key in the state file th
 - O1: tests/test_grant_scope.py; compositor `one-grant task verified (confirmation dialog opens: 1)`
 - O2: tests/test_focus_refusal.py; compositor popup and zenity sub-steps (4cc2a47)
 - O3: tests/test_moved_window.py; compositor workspace 9 on FIXTURE2 (4cc2a47)
+- 4 (review fixes): `PYTHONPATH=tests python3 -B -m unittest test_moved_window` → FAILED (failures=3) without the fix, OK with it (17 tests with test_hit_test); full suite OK
 
 ## Review triage
 
@@ -275,3 +276,7 @@ Revert the merge commit. `baseline_windows` is an extra key in the state file th
 - agy-diff r1: 2 findings
 - agy-diff r1 F1 an unplanned wording change in run_batch's delivery note => fixed (recorded under Deviations)
 - agy-diff r1 F2 test_new_surfaces checked only half of the hint and not the rival refusal's hint => fixed (both hints asserted on both refusals)
+- codex-diff r2: 3 findings
+- codex-diff r2 F1 [blocker] the hidden-workspace hint confirmed that a private target exists and that its workspace is hidden => fixed (manager: hint skipped for private rows; test_moved_window asserts the miss reads exactly like a miss on an absent address)
+- codex-diff r2 F2 a failed visible-workspace read during the hint changed the refusal's code to unavailable => fixed (the hint's read is optional; the refusal stays wrong_target)
+- codex-diff r2 F3 a pinned window outside the click got the hidden hint => fixed (pinned rows keep the plain miss)
