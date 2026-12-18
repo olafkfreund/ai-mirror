@@ -3,18 +3,18 @@ status: draft
 issue: 150
 spec: spec/2026-12-18-150-scoped-consent.md
 coders:
-  1: agy      # independent: host.py and its own test file only
-  2: codex    # heavy and long: the keyboard gate; Codex has the #149 gate context
-  3: codex    # same Codex session as 2, after 2 is integrated: same function family in control.py
-  4: agy      # independent: tests only, no production change expected
-  5: agy      # same agy session as 4: tests only
-  6: codex    # independent once 2 and 3 are integrated: the compositor fixture Codex extended in #149
+  1: agy      # independent: host.py and its own test file, passes its own check alone
+  2: codex    # heavy and long: the keyboard gate in control.py (#29, #39)
+  3: codex    # heavy: the focus refusal and the grant window baseline; Deps 2 (same file), so the same Codex session
+  4: agy      # independent once 2 is integrated: moved-window and hidden-workspace tests plus the hint in control.py
+  5: agy      # independent: one new test file
+  6: codex    # heavy fixture work, independent once 2 and 3 are integrated
 tiers:
   1: "standard — new parser around a fixed hyprctl repl snippet, with unit tests"
   2: "heavy — security: decides when a keystroke may be sent past a new surface (#29, #39)"
   3: "heavy — privacy: the refusal names the focused window, so private windows must stay withheld"
-  4: "standard — regression tests for moved-window geometry and the hidden-workspace message"
-  5: "standard — invariant tests on the revocation paths and on pending requests"
+  4: "standard — regression tests for moved windows and a one-line hint, with a regression check"
+  5: "standard — invariant test over the revocation paths, with its own check"
   6: "standard — compositor fixture and scenario; the check is the compositor run itself"
   7: "light — documentation and measured.md only, with an existing check"
 reviewers:
@@ -24,8 +24,7 @@ reviewers:
 files:
   - src/ai_mirror/host.py
   - src/ai_mirror/control.py
-  - src/ai_mirror/api.py          # passes the new refusal fields through
-  - src/ai_mirror/mcp.py          # only if the error shape needs the new fields
+  - src/ai_mirror/mcp.py          # only the observation-denied filter for the new fields
   - src/ai_mirror/measured.md
   - docs/usage.md
   - tests/**
@@ -39,115 +38,176 @@ dependencies:
 These are the approved spec's decisions, so this plan can be implemented on its own.
 
 - **A grant covers everything.** One grant covers every output, window, pop-up, file chooser and layer. Nothing during a grant asks the human again.
-- **Typing is refused only for surfaces that can take the keyboard.** The test is the layer's `keyboard_interactivity`, read with one fixed `hyprctl repl` Lua snippet (Hyprland 0.57 `hl.get_layers()`; 0 none, 1 exclusive, 2 on-demand).
+- **Typing is refused only for surfaces that can take the keyboard.** The test is the layer's `keyboard_interactivity` (Hyprland 0.57 Lua `hl.get_layers()`: 0 none, 1 exclusive, 2 on-demand).
   - Interactivity 0 never blocks.
-  - 1, 2, or unmeasurable (0.56, an error, a missing field) refuses as today.
-- **Refusals say how to continue.** They carry `blocking: [{namespace, address, interactivity}]` and the next step: `wait --layer <ns> --absent`, or `input --layer <ns>`.
-- **A dialog or file chooser that takes focus is named, never followed.** `wrong_target` carries `focused: {address, class, workspace, same_pid, opened_since_grant}` for a non-private window, and withholds it for a private one. Typing never follows focus automatically (#29).
-- **Moved windows are already reachable.** Geometry is re-read every line. This work adds proof.
-- **End-to-end in the VM.** The compositor check gets a second headless output, zenity's file chooser and a keyboard-less toast layer, and runs one task under a single grant.
-- **Measured.** `hyprctl repl` takes a median of 17 ms on this host (15 runs, 2026-12-18). It is queried only when the new-surface set is non-empty.
+  - 1, 2, or unmeasurable (0.56.2, an error, a missing field) refuses as today. Fail closed.
+- **Refusals say how to continue.** They carry `blocking: [{namespace, address, interactivity}]` and the next step.
+- **A dialog that takes focus is named, never followed** (#29). A private window stays withheld everywhere in the error.
+- **Moved windows are reachable.** Geometry is re-read every line, and coordinates are global.
+- **End-to-end in the VM.** The compositor check runs one task under a single confirm: a second output, a pop-up menu, zenity's file chooser, a keyboard-less toast.
+
+**Measured,** 2026-12-18 on Hyprland 0.57.0. The Lua `hl.get_layers()` snippet, run 15 times as `hyprctl repl '<snippet>'`, had a median of 17 ms. The bar, dock, ai-mirror frame, notifications and background read 0, and `nixi-companion` reads 2. The VM's 0.56.2 binary has `hl.get_layers` and `hyprctl repl` but no `keyboard_interactivity` string.
+
+**Correction of the spec's wording.** The spec's hint "address it with `input --layer <namespace>`" names a flag that does not exist. `--layer` belongs to `wait`, and `input` addresses a layer with `--window <layer address>` (`cli.py:93`). The plan uses the real flags. The decision is unchanged.
+
+## Prerequisites
+
+- **Before step 1:** #147, #151 and #153 are merged and `feat/150-scoped-consent` is rebased onto `master`. If the owner asks to start earlier, cut the implementation from `feat/149b-mask-handoff` and record that under Deviations.
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 One grant covers the whole desktop; nothing asks again; it ends only by the listed paths | tests/test_grant_scope.py; compositor scenario under one confirm | pre-merge |
-| O2 Pop-ups, dialogs and file choosers are reachable with the same tools | tests/test_focus_refusal.py; compositor steps 1–2 | pre-merge |
-| O3 A window moved to another output or workspace stays reachable | tests/test_moved_window.py; compositor step 4 | pre-merge |
-| O4 A surface that cannot take the keyboard never blocks typing; others refuse with a way forward | tests/test_layer_keyboard.py; tests/test_new_surfaces.py; compositor step 3; live toast check on 0.57 | pre-merge |
+| O1 One grant covers the whole desktop; nothing asks again; it ends only by the listed paths | tests/test_grant_scope.py; compositor scenario with exactly one confirmation dialog | pre-merge |
+| O2 Pop-ups, dialogs and file choosers are reachable with the same tools | tests/test_focus_refusal.py; compositor steps 2–3 | pre-merge |
+| O3 A window moved to another output or workspace stays reachable | tests/test_moved_window.py; compositor step 5 | pre-merge |
+| O4 A surface that cannot take the keyboard never blocks typing; others refuse with a way forward | tests/test_layer_keyboard.py; tests/test_new_surfaces.py; compositor step 4; live toast check on 0.57 | pre-merge |
 | O5 A scripted task runs end to end in the compositor check under one grant | `nix run .#compositor-check` | pre-merge |
 
 ## Steps
 
-0. **Branch.** After #147, #151 and #153 merge, rebase `feat/150-scoped-consent` onto `master`. If the owner asks to start earlier, cut the implementation from `feat/149b-mask-handoff` instead and record the deviation, as #149 PR B did.
-   Deps: none (manager)
-
-1. **`src/ai_mirror/host.py`: `layer_keyboard(timeout=1.0) -> dict[str, int] | None`.**
-   - A module constant `LAYER_KEYBOARD_LUA`, with no interpolation:
+1. **`src/ai_mirror/host.py`: `layer_keyboard() -> list[dict] | None`, next to `layers()`.**
+   - A module constant `LAYER_KEYBOARD_LUA`, with no interpolation. For each mapped layer (`l.mapped`) it emits `address|namespace|layer|keyboard_interactivity`, one per line:
      ```lua
-     local o={} for _,l in ipairs(hl.get_layers()) do o[#o+1]=tostring(l.address).."="..tostring(l.keyboard_interactivity) end return table.concat(o," ")
+     local o={} for _,l in ipairs(hl.get_layers()) do if l.mapped then o[#o+1]=tostring(l.address).."|"..tostring(l.namespace).."|"..tostring(l.layer).."|"..tostring(l.keyboard_interactivity) end end return table.concat(o,"\n")
      ```
-   - Run it through the existing `ctl` helper as `hyprctl repl <constant>`, with `stdin=DEVNULL`.
-   - Parse it into `{address: int}`.
+   - Run it with its own `subprocess.run(['hyprctl', '--instance', <sig>, 'repl', LAYER_KEYBOARD_LUA], stdin=DEVNULL, capture_output=True, timeout=1.0)`. Do not use `ctl`, which inherits stdin and can retry on reconnect, so it cannot hold a single 1 s deadline. Take the instance the same way `ctl` does.
+   - Parse each line to `{address, namespace, level: int, interactivity: int}`.
    - Return `None` when:
-     - the call fails or times out;
-     - any token does not parse;
-     - any value is `nil`, which is how 0.56.2 reports the missing field;
-     - any value is outside 0–2.
+     - the call fails, times out or exits non-zero;
+     - any line does not split into 4 fields;
+     - a level is not an int;
+     - any interactivity is `nil` (0.56.2) or outside 0–2.
    - Reads are not guarded.
 
-   → verify by `PYTHONPATH=tests python3 -B -m unittest test_layer_keyboard` (new): 0/1/2 parse, `nil` gives `None`, garbage gives `None`, a timeout gives `None`, and the argv is exactly the constant.
-   Deps: 0
+   → verify by `PYTHONPATH=tests python3 -B -m unittest test_layer_keyboard` (new). The test stubs `subprocess.run` and asserts:
+   - argv ends in exactly `['repl', LAYER_KEYBOARD_LUA]`, with `stdin=DEVNULL` and `timeout=1.0`;
+   - values 0, 1 and 2 parse;
+   - `nil`, garbage, a 3-field line, a non-zero exit and `TimeoutExpired` each give `None`;
+   - unmapped layers are absent, because the snippet filters them.
+
+   Deps: none
    Traps: no free-form string reaches hyprctl; nothing inherits the MCP stdout.
    Skills: none
 
-2. **`src/ai_mirror/control.py`: `_refuse_new_surfaces` (~1108) filters by interactivity.**
-   - Keep the existing new-or-returned computation (`_furniture`, `KEYBOARD_LEVEL`, and the grant-keyed departure history from #153).
-   - When `new` is non-empty, call `host.layer_keyboard()` once:
-     - drop the surfaces whose measured value is 0;
-     - refuse for 1, 2, a surface missing from the map, or a `None` result.
-   - The refusal (`wrong_target`) gains `blocking: [{namespace, address, interactivity (int or null)}]` and the next-step text from the spec. `MirrorError` carries the extra fields through `api.py` and `mcp.py`, the way `delivered`/`of` already do.
-   - The handoff path's "cannot verify mapped layers after handoff" refusal is unchanged.
+2. **`src/ai_mirror/control.py`: keyboard-capable rivals only, from one snapshot.**
+   - **`_refuse_new_surfaces` (~1108).** When `host.layer_keyboard()` returns a list, it is the single snapshot for identity, level and interactivity: `new` and the departure check (`_furniture`, `KEYBOARD_LEVEL`, the #153 grant-keyed history) are computed from it, not from a second `host.layers()` read.
+     - Surfaces with interactivity 0 are dropped from `new`.
+     - Any other value refuses.
+     - When it returns `None`, keep today's `host.layers()` path unchanged: every new or returned surface at `KEYBOARD_LEVEL` or above refuses.
+   - **The two early returns stay as they are,** for reasons that do not bypass the check:
+     - a failed `host.layers()` read on an ordinary grant: `_require_focus` already passed, and the hit-test still runs;
+     - `furniture is None` when no baseline exists.
 
-   → verify by `PYTHONPATH=tests python3 -B -m unittest test_new_surfaces test_handoff test_layer_typing test_verified_input` (`test_new_surfaces` new): a toast with 0 lets typing through; 1, 2, missing or `None` refuse with `blocking`; a returned surface with 0 passes; the query runs only when `new` is non-empty.
+     Do not add new early returns.
+   - **`_require_layer` rivals (~1182)** use the same snapshot when it is available. A rival with interactivity 0 is not a rival. A rival with 1, 2 or an unknown value still refuses, and `None` keeps today's rule.
+   - **Both refusals** (`wrong_target`) gain the detail `blocking: [{namespace, address, interactivity (int or null)}]` and the message "wait for it to close (`wait --layer <namespace> --absent`), or type into it with `--window <its address>`".
+   - **Observation-denied filtering.** Under the observation-denied response (`mcp.py` ~455–465, `control.py` ~1240–1251), `blocking` is filtered the way the existing detail fields are: namespace and address are withheld when observation is not allowed.
+
+   → verify by `PYTHONPATH=tests python3 -B -m unittest test_new_surfaces test_handoff test_layer_typing test_verified_input test_observation_policy` (`test_new_surfaces` new). With `host.layer_keyboard` and the helper stubbed:
+   - a toast with 0 lets typing through, and the helper gets the line;
+   - 1, 2, an address missing from the snapshot, and `None` with a new surface each refuse with `blocking` and zero helper lines;
+   - a returned surface with 0 passes;
+   - a layer-addressed line with a 0-interactivity toast above passes, and one with a 1 above refuses;
+   - the snapshot is read once per line;
+   - observation-denied responses carry no namespace or address.
+
    Deps: 1
-   Traps: #29 and #39 must still refuse for surfaces that can take the keyboard; fail closed; tests cannot reach the desktop (stub `host.layer_keyboard`).
+   Traps: #29 and #39 still refuse for capable surfaces; fail closed; tests cannot reach the desktop.
    Skills: none
 
-3. **`src/ai_mirror/control.py`: the `_require_focus` (~1014) refusal names the focused window.**
-   - On `focused != window`, read `host.windows()` once.
-   - For a non-private focused row (`privacy.of` is falsy), add `focused: {address, class, workspace, same_pid (pid equal to the target's), opened_since_grant (address not in the grant's window baseline, or `null` if no baseline exists)}`.
-   - A private row gives `focused: {withheld: true}` with no class or title.
-   - The message: "focus moved to <class> (<address>); if it is a dialog of this app, address it with window=<address>". It names only the class, never the title.
-   - Nothing is sent, as today.
+3. **`src/ai_mirror/control.py`: the focus refusal names the focused window, from a grant window baseline.**
+   - **`_finalize` (~666)** records `baseline_windows`: the sorted addresses of all windows from `host.windows()` at grant time. A failed read records nothing, and the key stays absent.
+     - Handoff and resume keep it, because they copy the state.
+     - `set_owner` does not touch it.
+   - **`_require_focus` (~1014)**, on `focused != window`, reads `host.windows()` once.
+     - **A non-private focused row** (`privacy.of` falsy) gives the detail `focused: {address, class, workspace, same_pid, opened_since_grant}`:
+       - `same_pid` is the row's pid equal to the target row's pid;
+       - `opened_since_grant` is `address not in baseline_windows`, or `null` when the baseline is absent.
+     - **A private, missing or unreadable row** gives `focused: {withheld: true}`.
+   - **The message** is chosen after the refusal:
+     - "focus moved to <class> (<address>); if it is a dialog of this app, address it with window=<address>";
+     - for withheld rows, "focus is on another window; observe again". It carries no address, class, title or workspace.
 
-   → verify by `PYTHONPATH=tests python3 -B -m unittest test_focus_refusal test_verified_input test_hit_test` (`test_focus_refusal` new): a same-pid dialog, another app, a private focused window (withheld), and a failed lookup (the refusal still has no `focused`).
-   Deps: 2 (same session and file)
-   Traps: private windows withheld; the reason is chosen after the refusal, never as part of deciding it (`_require_focus` docstring).
+     Replace the existing message that interpolates the raw focused address.
+   - **The click-then-type focus timeout (~1443–1464)** raises the same refusal through the same function, so it carries `focused` too.
+   - **Partial-batch errors** (`_partial`) keep the details. The observation-denied filter withholds `focused` like `blocking`.
+
+   → verify by `PYTHONPATH=tests python3 -B -m unittest test_focus_refusal test_verified_input test_hit_test test_handoff test_observation_policy` (`test_focus_refusal` new). Cases:
+   - a same-pid dialog opened after the grant;
+   - another app's window that existed at the grant;
+   - no baseline (`null`);
+   - a private focused window: the entire serialized MCP error, including a partial-batch error after one delivered line, contains none of its address, class, title or workspace;
+   - a failed lookup;
+   - the click-then-type timeout path;
+   - the baseline survives handoff and resume.
+
+   Deps: 2 (same file and session)
+   Traps: private windows withheld; the reason is chosen after the refusal (the `_require_focus` docstring).
    Skills: none
 
-4. **`tests/test_moved_window.py` (new): moved-window proof.**
-   - Within one `run_batch`, a window-addressed click, then a move of that window between lines (stubbed `host.windows` returning new `at` on another output), then a second click. The second line's hit-test uses the new geometry, and both lines are delivered to the right global points.
-   - A window on a hidden workspace refuses pointer input, and the message names `window focus <address>`. If that text is missing, add it in `control.py` (one line) and record it under Deviations.
+4. **Moved windows: `tests/test_moved_window.py` (new), plus a hint in `control.py` `_recheck_line` (~1344–1366).**
+   - **Within one `run_batch`:**
+     - a window-addressed click at a point inside the window on output 1 is delivered;
+     - between lines, the stubbed `host.windows` moves the window to output 2;
+     - a click at a point inside its new box is delivered;
+     - a click at the old point refuses with zero button lines, because nothing translates old points.
+   - **Hidden workspace.** When the pointer target window exists but its workspace is not visible, `_recheck_line` raises `wrong_target` with reason `hidden` and the message "window <address> is on a hidden workspace; bring it up with `window focus <address>`". It is selected only when the target row exists and its workspace is not in `host.visible_workspaces()`; an ordinary miss keeps its current message. The test covers both.
 
-   → verify by `PYTHONPATH=tests python3 -B -m unittest test_moved_window`.
-   Deps: 0
-   Traps: tests cannot reach the desktop.
+   → verify by `PYTHONPATH=tests python3 -B -m unittest test_moved_window test_hit_test`.
+   Deps: 2 (integrated first, because both touch `control.py`)
+   Traps: tests cannot reach the desktop; the hint never changes whether a line is sent.
    Skills: none
 
 5. **`tests/test_grant_scope.py` (new): one grant, fixed endings.**
-   - The ending reasons from `_ended` and `set_owner`/`_finish_revocation` are collected by driving each path against stubs. They must equal the documented list: human off, handoff expiry, holder exit, inactivity, instance change. If the code has another legitimate ending, add it to the list and to the docs in step 7, and record it under Deviations.
-   - No tool in `mcp.SPECS`, called under a held grant, writes `owner: pending`. `control agent` during a grant raises `not_owner`.
+   - **The invariant.** A valid live grant (owner `agent` or `handoff`) ends only through the revocation path (`_revoke_locked` / `_finish_revocation`) with one of the documented reasons. Handoff is a pause of the same grant, not an ending.
+     - From `_ended`: `instance-changed-revoke`, `holder-exited`, `expired` (inactivity deadline, or handoff limit), `legacy` (a pre-#146 grant that must be renewed), `idle`.
+     - From `set_owner('off')`: release by the human or by the holder itself.
+     - Pending-request expiry and denial end a request, not a grant, and are listed separately.
+   - **A static check** parses `control.py` with `ast`. It collects every string literal returned from `_ended` and every event name passed to `_audit_transition` on a revocation path, and asserts the set equals the documented list. An ending added later fails this test until the list and the docs change, which needs a plan of its own.
+   - **Driven checks:** each `_ended` reason, with stubs, revokes to `off`. No tool in `mcp.SPECS`, called under a held grant, writes `owner: pending`. `control agent` during a grant raises `not_owner`.
 
    → verify by `PYTHONPATH=tests python3 -B -m unittest test_grant_scope`.
-   Deps: 0
+   Deps: none
    Traps: none
    Skills: none
 
-6. **`tests/compositor/`: the end-to-end task.**
-   - `guest.nix`: add `pkgs.zenity` to the guest only.
-   - Fixture setup: `hyprctl output create headless`, then place the new output right of the first in `hyprland.lua` or with a setup dispatch.
-   - `qml/`: a toast layer with `WlrKeyboardFocus.None` at the overlay level, mapped and unmapped on a fixture trigger file, like the existing `start-batch` triggers.
-   - `scenario.py`, after the existing handoff part and under the same grant, with no confirm in between:
-     1. Start `zenity --file-selection`, then type with `window=<app>`. Expect `wrong_target` with `focused.address` equal to the dialog.
-     2. Retarget to the dialog, type a path, press Enter. zenity's stdout equals the path.
-     3. Map the toast and check `host.layer_keyboard()`. On `None` (0.56.2), typing gets `wrong_target` with a `blocking` entry; unmap the toast and typing lands. On a measured 0 it lands directly.
-     4. `window move` the target to the second output, type, and read the text back.
-     5. `control off`.
+6. **`tests/compositor/`: one task under one confirm.**
+   - **`guest.nix`:** add `pkgs.zenity` to the guest packages, next to `pkgs.python3` (~line 155).
+   - **Second output.** Fixture setup in `driver.py`, before the scenario starts:
+     - run `hyprctl output create headless` (it creates the output `HEADLESS-2`);
+     - add an `hl.monitor({ output = "HEADLESS-2", mode = "800x600@60", position = "800x0", scale = 1 })` line to `hyprland.lua`, next to the existing monitor lines (~8–9);
+     - add a workspace rule binding workspace 9 to it.
+   - **Pop-up menu.** In `qml/target.qml`, a button opens a Quickshell `PopupWindow` (an xdg_popup) with one item. Choosing it sets the window title to `popup-chosen`.
+   - **Toast.** A new `qml/toast.qml` layer with `WlrKeyboardFocus.None` at the overlay level, mapped while the trigger file `/run/ai-mirror-fixture/toast` exists. The trigger works like the existing `start-batch` files.
+   - **`scenario.py`: a new function `one_grant_task(mcp)`,** called right after the first `control agent` confirmation and before the existing handoff and resume part. It asserts the confirmation dialog opened exactly once from the request through the end of the task; the fixture log already prints dialog opens. Then:
+     1. Request is confirmed once.
+     2. Click the popup button, then click its item (the hit-test applies). The title becomes `popup-chosen`.
+     3. Start `zenity --file-selection` with `launch`, or with the fixture's spawn helper if `launch` needs a desktop entry. Type with `window=<target>` and expect `wrong_target` with `focused.address` equal to zenity's window and `same_pid: false`. Retarget with `window=<zenity>`, type `/etc/hostname`, then press Enter. zenity's stdout, captured by the fixture, equals `/etc/hostname`.
+     4. Create the toast trigger and read `host.layer_keyboard()` in the guest.
+        - On `None` (0.56.2): typing into the target gets `wrong_target` with a `blocking` entry for the toast namespace. Remove the trigger, wait for `--layer <toast> --absent`, and typing lands.
+        - On a list: typing lands with the toast up.
+     5. `window workspace 9` on the target. `windows` shows its monitor is `HEADLESS-2`. `window focus` it, type `moved`, and read it back with ctrl+A and ctrl+C plus `clipboard read`, the way the existing scenario reads text.
+     6. Continue into the existing scenario (handoff, resume, …).
 
-   → verify by `nix run .#compositor-check` (clean env) passing, with the scenario's new log lines.
+   → verify by `nix run .#compositor-check` from a clean environment, passing, with the new log lines `one-grant task verified` and the dialog-open count of 1.
    Deps: 2, 3
-   Traps: herdr env stripped; the manager runs the check (workers do not run `nix run`); a timeout under a host load above 20 is not a failure of the step, so rerun when the load is lower.
+   Traps: herdr env stripped; the manager runs the check (workers do not run `nix run`); a timeout while the host load is above 20 is environmental, so rerun when it is lower; nothing inherits the MCP stdout.
    Skills: none
 
 7. **`docs/usage.md` and `src/ai_mirror/measured.md`** (manager).
-   - A "What one grant covers" section: all outputs, all windows and layers, pop-ups, file choosers, moved windows. A table of each refusal (`wrong_target` new surface with `blocking`, `wrong_target` focus with `focused`, hidden workspace, `sensitive`) with the step that gets past it.
-   - The input row mentions `blocking` and `focused`.
-   - `measured.md`: the `hyprctl repl` median and the interactivity values seen on this host.
+   - A "What one grant covers" section: all outputs as one desktop, all windows and layers, pop-ups, file choosers, moved windows. It ends with the documented list of grant endings from step 5.
+   - A table of each refusal and the step past it:
+     - `wrong_target` from a new surface carries `blocking`: wait for it, or `--window <layer address>`;
+     - `wrong_target` from focus carries `focused`: retarget;
+     - `hidden`: `window focus`;
+     - `sensitive`: masking or a human.
+   - The guidance that untargeted input goes to whatever has focus, so prefer `window=` for anything that matters.
+   - The `input` row mentions `blocking` and `focused`.
+   - `measured.md`: the `hyprctl repl` median with its command, and the interactivity values seen on this host.
 
-   → verify by `python3 -B -m unittest discover -s tests` (the docs tests) and a read-through against the code.
-   Deps: 2, 3, 6
+   → verify by `python3 -B -m unittest discover -s tests` and a read-through against the code.
+   Deps: 2, 3, 4, 5, 6
    Traps: none
    Skills: none
 
@@ -161,11 +221,11 @@ None. The live check is pre-merge (O4).
 - `node --test tests/test_confirm_keys.mjs`: passes.
 - `nix flake check` and `nix build .#ai-mirror .#ai-mirror-input .#plugin .#ai-mirror-overlay`: exit 0.
 - `nix run .#compositor-check` from a clean environment: exit 0.
-- Live (owner-approved, pre-merge): a toast-like layer with interactivity 0 during typing on 0.57 does not refuse, and an on-demand layer does.
+- Live, owner-approved, on Hyprland 0.57: a layer with interactivity 0 mapped while the agent types into a scratch window does not refuse. A layer with 2 does, and carries `blocking`.
 
 ## Rollback
 
-Revert the merge commit. The change is local to the refusal logic and tests; no state format changes, so there is nothing to migrate.
+Revert the merge commit. `baseline_windows` is an extra key in the state file that older code ignores, so there is nothing to migrate.
 
 ## Deviations
 
@@ -174,3 +234,14 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex r1: 9 findings
+- codex r1 F1 [blocker] keyboard decision taken from two layer snapshots; the failed-read early returns => fixed (step 2: one Lua snapshot is authoritative; the early returns are kept for stated reasons and no new ones are added)
+- codex r1 F2 [blocker] the private focused window leaked through the message and serialized error => fixed (step 3: a generic message for withheld rows; the whole serialized error, partial batches included, is tested; observation-denied filtering)
+- codex r1 F3 layer-addressed typing kept refusing for keyboard-less rivals; wrong hint flag => fixed (step 2 covers `_require_layer`; hint uses `--window <layer address>`; spec wording corrected above)
+- codex r1 F4 the scenario lacked an xdg_popup, used a nonexistent `window move`, and ran after a resume => fixed (step 6: PopupWindow click, `window workspace 9` on a second output, a separate single-confirm task asserting one dialog open). Standalone zenity is kept: it is an app's file chooser in its own process, the case the spec chose.
+- codex r1 F5 no grant window baseline for `opened_since_grant`; the click-then-type timeout path => fixed (step 3: `baseline_windows` recorded at `_finalize`, kept across handoff; the timeout path tested)
+- codex r1 F6 the ending list omitted legacy and holder release and could not catch new endings => fixed (step 5: documented invariant, static `ast` check over `_ended` and `_audit_transition`, legacy and holder release listed)
+- codex r1 F7 the moved-window test assumed translated points; the hidden-workspace hint was undefined => fixed (step 4: explicit points on each output, old point refuses; `hidden` selected only for an existing target on a non-visible workspace)
+- codex r1 F8 `ctl` inherits stdin and retries; the snippet did not filter mapped => fixed (step 1: its own subprocess call with stdin DEVNULL and a 1 s timeout; the snippet filters `l.mapped`)
+- codex r1 F9 step 0 had no tier; coder reasons; step 4's control.py edit; step 7 deps => fixed (prerequisites section; coder reasons restated; step 4 depends on 2; step 7 depends on 2–6)
