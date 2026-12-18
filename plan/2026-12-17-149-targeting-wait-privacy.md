@@ -497,6 +497,7 @@ each step's red and green runs, writes the step's docs, and commits.
 - PR B: the owner asked on 2026-12-18 to start the next wave before PR A merges. `feat/149b-mask-handoff` is therefore cut from `feat/149-targeting-wait-privacy` (PR #151), and the PR is stacked on it. Steps 10 and 11 stay with Codex as `coders:` lists; agy does the `agy-diff-b` review.
 - Step 10 (Codex): every `openlayer` during a masked capture refuses, not only one over the area. The event carries only a namespace, so a transient layer's bounds cannot be checked. The CLI flag is `--no-mask-private`.
 - Step 11 (Codex): `tests/test_mcp_stdio.py` was also changed, because its discovery test pins the exact MCP `control` schema, which now has `handoff`, `reason` and `limit`. The grant records `grant_id` and `grant_generation`, so revocation cleanup finds the grant's accessibility record after a handoff has bumped the generation.
+- GitHub Codex review, after the PRs opened: on #151, an unobservable accessibility tree confirmed `wait element absent` → fixed in 25e8aad (agy). On #153, layer-departure history did not survive a handoff → fixed in 64f72c4 (Codex). Each had a failing regression test first.
 
 ## Evidence
 
