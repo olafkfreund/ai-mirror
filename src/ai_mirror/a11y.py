@@ -22,6 +22,7 @@ SELECTION_DEPTH = 2
 QUIET_ROLES = ('filler', 'panel', 'section', 'redundant object', 'unknown')
 PASSWORD_ROLE = 'password text'
 VISIT_CAP = 20000
+LABELLED_BY_LIMIT = 3
 A11Y_STATUS = ('org.a11y.Bus', '/org/a11y/bus', 'org.a11y.Status')
 A11Y_PROPS = ('IsEnabled', 'ScreenReaderEnabled')
 _enabled = False  # enable_bus is worth doing once, not once per walk
@@ -46,7 +47,7 @@ def _atspi():
     return Atspi
 
 
-def _busctl(verb: str, prop: str, *value: str) -> subprocess.CompletedProcess:
+def _busctl(verb: str, prop: str, *value: str, timeout=5) -> subprocess.CompletedProcess:
     if verb == 'set-property':
         # The guard belongs on the innermost real call -- the one a test stubs.
         # Above it, on set_bus_property, a correctly stubbed test is blocked
@@ -54,14 +55,14 @@ def _busctl(verb: str, prop: str, *value: str) -> subprocess.CompletedProcess:
         guard.check('a11y._busctl set-property', 'a11y._busctl')
     try:
         return subprocess.run(['busctl', '--user', verb, *A11Y_STATUS, prop, *value],
-                              capture_output=True, text=True, timeout=5)
+                              capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise MirrorError('unavailable', f'accessibility bus unreachable ({exc})') from None
 
 
-def bus_property(prop: str) -> bool | None:
+def bus_property(prop: str, *, timeout=None) -> bool | None:
     """What an org.a11y.Status property is set to now, or None if unreadable."""
-    result = _busctl('get-property', prop)
+    result = _busctl('get-property', prop, **({'timeout': timeout} if timeout is not None else {}))
     words = result.stdout.split()  # busctl prints `b true`
     return words[-1] == 'true' if result.returncode == 0 and words else None
 
@@ -166,6 +167,44 @@ def _finite(x):
     return type(x) in (int, float) and math.isfinite(x)
 
 
+_admitted_frames = ContextVar('a11y_admitted_frames', default=None)
+
+
+def _labelled_by(acc, Atspi) -> list[str]:
+    rel_type = getattr(getattr(Atspi, 'RelationType', None), 'LABELLED_BY', None)
+    admitted = _admitted_frames.get()
+    if rel_type is None or not admitted:
+        return []
+    rels = _call(lambda: acc.get_relation_set())
+    if not isinstance(rels, (list, tuple)):
+        return []
+    labels = []
+    for rel in rels:
+        if _call(rel.get_relation_type) != rel_type:
+            continue
+        n = _call(rel.get_n_targets, 0)
+        if not isinstance(n, int):
+            continue
+        for i in range(n):
+            target = _call(lambda i=i: rel.get_target(i))
+            ancestor = target
+            for _ in range(65):
+                if ancestor is None or ancestor in admitted:
+                    break
+                if _is_password(_call(lambda: ancestor.get_role_name(), '')):
+                    ancestor = None
+                    break
+                ancestor = _call(lambda: ancestor.get_parent())
+            if ancestor not in admitted:
+                continue
+            name = (_call(target.get_name, '') or '')[:120]
+            if name:
+                labels.append(name)
+                if len(labels) >= LABELLED_BY_LIMIT:
+                    return labels
+    return labels
+
+
 def _is_password(role: str | None) -> bool:
     return (role or '').lower() == PASSWORD_ROLE
 
@@ -197,6 +236,12 @@ def _node(acc, node_id: str, Atspi, value: bool = True, origin=None) -> dict:
         count = _call(text.get_character_count, 0)
         if count:
             row['text'] = _call(lambda: text.get_text(0, min(count, 120)), '')
+        caret = _call(lambda: text.get_caret_offset())
+        if type(caret) is int and caret >= 0:
+            row['caret'] = caret
+    labels = _labelled_by(acc, Atspi)
+    if labels:
+        row['labelled_by'] = labels
     if value and (v := _call(acc.get_value_iface)) is not None:
         current = _call(v.get_current_value)
         if _finite(current):
@@ -210,8 +255,149 @@ def _showing(acc, Atspi) -> bool:
     return state_set is None or _call(lambda: state_set.contains(Atspi.StateType.SHOWING), True)
 
 
+def _resolve_role(Atspi, role: str):
+    role_enum = getattr(Atspi, 'Role', None)
+    if role_enum is None:
+        return None
+    want = role.lower()
+    get_name = getattr(Atspi, 'role_get_name', None)
+    attr = want.upper().replace(' ', '_').replace('-', '_')
+    direct = getattr(role_enum, attr, None)
+    if direct is not None:
+        if callable(get_name):
+            rname = _call(lambda: get_name(direct))
+            if isinstance(rname, str) and rname.lower() == want:
+                return direct
+            if not isinstance(rname, str):
+                return None
+        else:
+            return direct
+    if not callable(get_name):
+        return None
+    for name in dir(role_enum):
+        if not name.isupper():
+            continue
+        val = getattr(role_enum, name, None)
+        if val is None:
+            continue
+        rname = _call(lambda v=val: get_name(v))
+        if isinstance(rname, str) and rname.lower() == want:
+            return val
+    return None
+
+
+def _build_match_rule(Atspi, role: str | None):
+    match_rule_cls = getattr(Atspi, 'MatchRule', None)
+    state_set_cls = getattr(Atspi, 'StateSet', None)
+    match_type = getattr(Atspi, 'CollectionMatchType', None)
+    sort_order = getattr(Atspi, 'CollectionSortOrder', None)
+    state_type = getattr(Atspi, 'StateType', None)
+    if not all((match_rule_cls, state_set_cls, match_type, sort_order, state_type)):
+        return None
+    showing = getattr(state_type, 'SHOWING', None)
+    match_all = getattr(match_type, 'ALL', None)
+    match_any = getattr(match_type, 'ANY', None)
+    if showing is None or match_all is None or match_any is None:
+        return None
+    if role is not None:
+        role_val = _resolve_role(Atspi, role)
+        if role_val is None:
+            return None
+        roles, role_match = [role_val], match_any
+    else:
+        roles, role_match = [], match_all
+    states = _call(lambda: state_set_cls.new([showing]))
+    if states is None:
+        return None
+    return _call(lambda: match_rule_cls.new(
+        states, match_all,
+        {}, match_all,
+        roles, role_match,
+        [], match_all,
+        False,
+    ))
+
+
+def _query_collection(container, rule, Atspi, count: int):
+    col = _call(container.get_collection_iface)
+    if col is None:
+        return None
+    sort_order = getattr(getattr(Atspi, 'CollectionSortOrder', None), 'CANONICAL', None)
+    if sort_order is None:
+        return None
+    found = _call(lambda: col.get_matches(rule, sort_order, count, True))
+    return found if isinstance(found, list) else None
+
+
+def _path_from(acc, stop, max_steps: int, Atspi):
+    parts = []
+    chain = []
+    cur = acc
+    while cur is not None and cur != stop:
+        if len(parts) >= max_steps:
+            return None
+        idx = _call(cur.get_index_in_parent, -1)
+        if not isinstance(idx, int) or idx < 0:
+            return None
+        parts.append(idx)
+        chain.append(cur)
+        cur = _call(cur.get_parent)
+    if any(_is_password(_call(lambda: parent.get_role_name(), '')) for parent in chain[1:]):
+        return None
+    if cur != stop:
+        return None
+    parts.reverse()
+    chain.reverse()
+    return parts, chain
+
+
+def _app_matches(raw, remaining, root, depth, Atspi, vetted):
+    for m in raw[:remaining]:
+        _check_budget()
+        path = _path_from(m, root, depth, Atspi)
+        if path is None:
+            continue
+        parts, chain = path
+        if len(parts) >= 2 and chain[0] == vetted.get(parts[0]) and all(
+                _showing(n, Atspi) for n in chain[1:]):
+            yield parts, m
+
+
+def _first_showing_child(acc, Atspi):
+    for i in range(_call(acc.get_child_count, 0)):
+        child = _call(lambda i=i: acc.get_child_at_index(i))
+        if child is not None and _showing(child, Atspi):
+            return i, child
+    return None
+
+
+def _walk_subtree(node_id: str, acc, level: int, origin, depth: int, Atspi, budget: list[int]):
+    if level >= depth:
+        return
+    children = []
+    for i in range(_call(acc.get_child_count, 0)):
+        child = _call(lambda i=i: acc.get_child_at_index(i))
+        if child is not None and _showing(child, Atspi):
+            children.append((f'{node_id}.{i}', child, level + 1, origin))
+    stack = list(reversed(children))
+    while stack:
+        _check_budget()
+        cid, cur, cur_level, cur_origin = stack.pop()
+        budget[0] += 1
+        if budget[0] > VISIT_CAP:
+            return
+        yield cid, cur, cur_level, Atspi, None, cur_origin
+        if cur_level < depth and not _is_password(_call(cur.get_role_name, '')):
+            sub = []
+            for i in range(_call(cur.get_child_count, 0)):
+                child = _call(lambda i=i: cur.get_child_at_index(i))
+                if child is not None and _showing(child, Atspi):
+                    sub.append((f'{cid}.{i}', child, cur_level + 1, cur_origin))
+            stack.extend(reversed(sub))
+
+
 def _walk(app: str | None, depth: int, enable: bool = True, deadline=None, cancel=None, *,
-          skip_children: set[str] | None = None, stop=None):
+          role: str | None = None, use_collection: bool = False, skip_children=None, stop=None):
     """Yield showing nodes depth-first with their privacy verdict and matched window."""
     deadline = time.monotonic() + 5 if deadline is None else deadline
     Atspi = _atspi()
@@ -222,22 +408,30 @@ def _walk(app: str | None, depth: int, enable: bool = True, deadline=None, cance
     # rather than one per walk.
     if enable:
         ensure_enabled()
+    admitted = set()
+    frame_token = _admitted_frames.set(admitted)
     token = _walk_budget.set((deadline, cancel))
     try:
-        Atspi.set_timeout(1000, -1)
         _check_budget()
+        Atspi.set_timeout(max(1, min(1000, int(1000 * (deadline - time.monotonic())))), -1)
         windows = _call(lambda: host.windows(timeout=deadline - time.monotonic()), [])
         desktop = Atspi.get_desktop(0)
-        yield from _walk_desktop(desktop, Atspi, windows, app, depth, skip_children, stop)
+        yield from _walk_desktop(desktop, Atspi, windows, app, depth,
+                                 role=role, use_collection=use_collection, admitted=admitted,
+                                 skip_children=skip_children, stop=stop)
     finally:
+        _admitted_frames.reset(frame_token)
         _walk_budget.reset(token)
         # libatspi exposes only a setter. These are its documented defaults.
         Atspi.set_timeout(800, 15000)
 
 
-def _walk_desktop(desktop, Atspi, windows, app, depth, skip_children, stop):
-    visited = 0
+def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
+                  role: str | None = None, use_collection: bool = False, skip_children=None, stop=None):
+    budget = [0]
+    rule = _build_match_rule(Atspi, role) if use_collection else None
     for index in range(_call(desktop.get_child_count, 0)):
+        admitted.clear()
         root = _call(lambda: desktop.get_child_at_index(index))
         if root is None:
             continue
@@ -250,36 +444,140 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, skip_children, stop):
         # node carries a frame per window, so refusing the application because
         # one window is a bank would remove every Chrome window from the tree.
         app_withheld = privacy.kind(root_name, '')
-        stack = [(str(index), root, 0, None)]
-        while stack:
-            if stop and stop():
-                return
-            _check_budget()
-            node_id, acc, level, origin = stack.pop()
-            visited += 1
-            if visited > VISIT_CAP:
-                return
-            withheld = app_withheld if level == 0 else None
-            if withheld is None and level == 1:
-                title = _call(acc.get_name, '') or ''
-                withheld = privacy.kind(root_name, title)
-                if not withheld:
+        if rule is None:
+            stack = [(str(index), root, 0, None)]
+            while stack:
+                if stop and stop():
+                    return
+                _check_budget()
+                node_id, acc, level, origin = stack.pop()
+                budget[0] += 1
+                if budget[0] > VISIT_CAP:
+                    return
+                withheld = app_withheld if level == 0 else None
+                if withheld is None and level == 1:
+                    title = _call(acc.get_name, '') or ''
+                    withheld = privacy.kind(root_name, title)
+                    if not withheld:
+                        admitted.add(acc)
+                        pid = _call(root.get_process_id)
+                        matches = [w for w in windows if pid and w.get('pid') == pid and
+                                   not w.get('private') and w.get('title') == title]
+                        origin = matches[0] if len(matches) == 1 else None
+                yield node_id, acc, level, Atspi, withheld, origin
+                if withheld or (skip_children and node_id in skip_children) or _is_password(_call(acc.get_role_name, '')):
+                    continue  # yielded as a fact, never descended into
+                if level < depth:
+                    children = []
+                    for i in range(_call(acc.get_child_count, 0)):
+                        if stop and stop():
+                            return
+                        child = _call(lambda i=i: acc.get_child_at_index(i))
+                        if child is not None and _showing(child, Atspi):
+                            children.append((f'{node_id}.{i}', child, level + 1, origin))
+                    stack.extend(reversed(children))
+            continue
+
+        _check_budget()
+        budget[0] += 1
+        if budget[0] > VISIT_CAP:
+            return
+        yield str(index), root, 0, Atspi, app_withheld, None
+        if app_withheld or depth < 1:
+            continue
+
+        frames = []
+        pid = None
+        pid_fetched = False
+        for i in range(_call(root.get_child_count, 0)):
+            frame = _call(lambda i=i: root.get_child_at_index(i))
+            if frame is None or not _showing(frame, Atspi):
+                continue
+            title = _call(frame.get_name, '') or ''
+            withheld = privacy.kind(root_name, title)
+            origin = None
+            if not withheld:
+                admitted.add(frame)
+                if not pid_fetched:
                     pid = _call(root.get_process_id)
-                    matches = [w for w in windows if pid and w.get('pid') == pid and
-                               not w.get('private') and w.get('title') == title]
-                    origin = matches[0] if len(matches) == 1 else None
-            yield node_id, acc, level, Atspi, withheld, origin
-            if withheld or (skip_children and node_id in skip_children):
-                continue  # yielded as a fact, never descended into
-            if level < depth:
-                children = []
-                for i in range(_call(acc.get_child_count, 0)):
-                    if stop and stop():
+                    pid_fetched = True
+                matches = [w for w in windows if pid and w.get('pid') == pid and
+                           not w.get('private') and w.get('title') == title]
+                origin = matches[0] if len(matches) == 1 else None
+            frames.append((i, frame, withheld, origin))
+
+        app_matches = None
+        if frames and depth >= 2 and not any(w for _, _, w, _ in frames):
+            remaining = VISIT_CAP - budget[0]
+            raw = _query_collection(root, rule, Atspi, remaining) if remaining > 0 else None
+            if raw is not None:
+                vetted = {fi: frame for fi, frame, _, _ in frames}
+                app_matches = _app_matches(raw, remaining, root, depth, Atspi, vetted)
+                candidate = None
+
+        for fi, frame, withheld, origin in frames:
+            _check_budget()
+            budget[0] += 1
+            if budget[0] > VISIT_CAP:
+                return
+            frame_id = f'{index}.{fi}'
+            yield frame_id, frame, 1, Atspi, withheld, origin
+            if withheld or depth < 2:
+                continue
+            if app_matches is not None:
+                yielded = False
+                while True:
+                    if candidate is None:
+                        candidate = next(app_matches, None)
+                    if candidate is None or candidate[0][0] > fi:
+                        break
+                    parts, m = candidate
+                    candidate = None
+                    if parts[0] != fi:
+                        continue
+                    budget[0] += 1
+                    if budget[0] > VISIT_CAP:
                         return
-                    child = _call(lambda i=i: acc.get_child_at_index(i))
-                    if child is not None and _showing(child, Atspi):
-                        children.append((f'{node_id}.{i}', child, level + 1, origin))
-                stack.extend(reversed(children))
+                    yielded = True
+                    nid = f'{index}.' + '.'.join(str(p) for p in parts)
+                    yield nid, m, len(parts), Atspi, None, origin
+                if not yielded:
+                    first = _first_showing_child(frame, Atspi)
+                    if first is not None:
+                        budget[0] += 1
+                        if budget[0] > VISIT_CAP:
+                            return
+                        yield f'{frame_id}.{first[0]}', first[1], 2, Atspi, None, origin
+            else:
+                remaining = VISIT_CAP - budget[0]
+                raw = _query_collection(frame, rule, Atspi, remaining) if remaining > 0 else None
+                if raw is not None:
+                    yielded = False
+                    for m in raw[:remaining]:
+                        _check_budget()
+                        res = _path_from(m, frame, depth - 1, Atspi)
+                        if res is None:
+                            continue
+                        parts, chain = res
+                        if not parts or not all(_showing(n, Atspi) for n in chain):
+                            continue
+                        budget[0] += 1
+                        if budget[0] > VISIT_CAP:
+                            return
+                        yielded = True
+                        nid = f'{frame_id}.' + '.'.join(str(p) for p in parts)
+                        yield nid, m, 1 + len(parts), Atspi, None, origin
+                    if not yielded:
+                        first = _first_showing_child(frame, Atspi)
+                        if first is not None:
+                            budget[0] += 1
+                            if budget[0] > VISIT_CAP:
+                                return
+                            yield f'{frame_id}.{first[0]}', first[1], 2, Atspi, None, origin
+                else:
+                    yield from _walk_subtree(frame_id, frame, 1, origin, depth, Atspi, budget)
+                    if budget[0] > VISIT_CAP:
+                        return
 
 
 CONTENT_DEPTH = 2  # an app holds a frame holds content; depth 2 is the first real node
@@ -352,6 +650,37 @@ def tree(app: str | None = None, depth: int = 12, max_nodes: int = 400,
             **_coverage(visited, deep, truncated, actionable)}
 
 
+INTERACTIVE_ROLES = {'push button', 'button', 'toggle button', 'check box', 'radio button', 'link',
+                     'entry', 'text', 'combo box', 'menu item', 'page tab', 'list item', 'slider', 'spin button'}
+
+
+def interactive_in(rect, deadline, *, window=None):
+    x, y, w, h = rect
+    visible = host.visible_workspaces()
+    marks = []
+    try:
+        for _, acc, _, Atspi, withheld, win in _walk(None, 64, enable=False, deadline=deadline):
+            if withheld or not win or privacy.of(win) or str(win.get('workspace')) not in visible:
+                continue
+            if window is not None and win['address'] != window:
+                continue
+            role = _call(acc.get_role_name, '')
+            if _is_password(role) or role not in INTERACTIVE_ROLES:
+                continue
+            bounds = _call(lambda: acc.get_component_iface().get_extents(Atspi.CoordType.WINDOW))
+            if not bounds or bounds.width <= 0 or bounds.height <= 0:
+                continue
+            left, top = win['at'][0] + bounds.x, win['at'][1] + bounds.y
+            bw, bh = bounds.width, bounds.height
+            inside = max(0, min(x+w, left+bw) - max(x, left)) * max(0, min(y+h, top+bh) - max(y, top))
+            if 2 * inside >= bw * bh:
+                marks.append(dict(box=[left, top, bw, bh], address=win['address'], role=role,
+                                  name=(_call(acc.get_name, '') or '')[:80]))
+    except _WalkStopped:
+        pass
+    return sorted(marks, key=lambda m: (m['box'][1], m['box'][0]))[:200]
+
+
 def find(name: str | None = None, role: str | None = None, app: str | None = None, limit: int = 20,
          *, deadline=None, cancel=None) -> dict:
     if not name and not role:
@@ -364,7 +693,8 @@ def find(name: str | None = None, role: str | None = None, app: str | None = Non
     apps: dict[str, list] = {}
     truncated = False
     try:
-        for node_id, acc, level, Atspi, withheld, origin in _walk(app, 64, deadline=deadline, cancel=cancel):
+        for node_id, acc, level, Atspi, withheld, origin in _walk(
+                app, 64, deadline=deadline, cancel=cancel, role=role, use_collection=True):
             visited += 1
             deep = deep or level >= CONTENT_DEPTH
             if withheld:
@@ -631,9 +961,18 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
     return _read_back(node_id, action, text, role, states_before, Atspi, timeout, observe)
 
 
+def _poll_readback(probe, timeout):
+    from . import wait
+
+    try:
+        return wait.poll(probe, timeout)
+    except MirrorError as exc:
+        # The write already landed, so a refused readback is a delivery warning.
+        return {'result': 'unavailable', 'reason': f'MirrorError: {exc}'[:200]}
+
+
 def _read_back(node_id, action, text, role, states_before, Atspi, timeout, observe) -> dict:
     """Look again after the write. Reads only: a probe must never call _write."""
-    from . import wait
     if not observe():
         return {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
     after = got = states_after = None
@@ -660,7 +999,7 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
             return states_after is not None and 'focused' in states_after
         return True
 
-    result = wait.poll(probe, timeout)
+    result = _poll_readback(probe, timeout)
     if not observe():
         return {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
     if result['result'] == 'unavailable':
@@ -693,7 +1032,6 @@ def _num(x):
 
 def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, observe) -> dict:
     """#70: write through the Value interface, then read the number back."""
-    from . import wait
     iface = acc.get_value_iface()
     if iface is None:
         raise MirrorError('unsupported', 'element does not expose AT-SPI Value')
@@ -732,7 +1070,7 @@ def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, 
             states_after = _states(node, node_id, Atspi)
         return _finite(seen) and abs(seen - value) <= tol
 
-    result = wait.poll(probe, timeout)
+    result = _poll_readback(probe, timeout)
     if not observe():
         return {'ok': True, 'node': node_id, 'action': 'set_value', 'delivered': True}
     if result['result'] == 'unavailable':
@@ -748,7 +1086,6 @@ def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, 
 
 def _select(node_id, Atspi, timeout, write, observe) -> dict:
     """#70: select the item through its container's Selection interface."""
-    from . import wait
     parts = node_id.split('.')
     for k in range(1, min(SELECTION_DEPTH, len(parts) - 1) + 1):
         container, _ = resolve('.'.join(parts[:-k]))
@@ -790,7 +1127,7 @@ def _select(node_id, Atspi, timeout, write, observe) -> dict:
         live = _call(box.get_selection_iface)
         return 'selected' in states_after or bool(live and _call(lambda: live.is_child_selected(index)))
 
-    result = wait.poll(probe, timeout)
+    result = _poll_readback(probe, timeout)
     if not observe():
         return {'ok': True, 'node': node_id, 'action': 'select', 'delivered': True}
     if result['result'] == 'unavailable':

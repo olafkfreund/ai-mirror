@@ -130,6 +130,7 @@ to the person at the keyboard through the CLI.
 | `ai-mirror observation grant-only` | Allow observations only under the calling MCP server's active grant. |
 | `ai-mirror observation paused` | Pause MCP observations and remember the previous mode. |
 | `ai-mirror observation resume` | Restore the previous mode. |
+| `ai-mirror observation --highlight off` | Stop outlining the pointer target before each action (and skip its 120 ms pause). `on` restores it. |
 
 Right-click the bar indicator to pause or resume. The tooltip shows the current mode.
 Left-click and Super+Shift+Escape still stop input control.
@@ -155,14 +156,14 @@ account already has other ways to observe the desktop.
 | `audio_listen` (opt-in) | `seconds` (integer 1–5) and the active `generation`. Asks for a separate confirmation and returns an in-memory WAV of the current desktop playback mix. |
 | `status` | owner, generation, observation mode and pending request state. When observation is allowed, includes monitors `{name,x,y,w,h,scale,focused}` |
 | `control` | `mode: agent\|off` — `agent` asks the human; poll `status` until `owner` is `agent` or `off` |
-| `screenshot` | `output` (monitor name or `all`, default focused), `region [x,y,w,h]` global px (upscales up to 4× when the region's longest side is ≤960 px), `max_size` 320–3840 (default 1280), `image`, `window` (address from `windows`: that window only, even on a hidden workspace; not with `output` or `region`). A window capture adds `window`, `visible`, `view_only` and `note` to the frame. `view_only` is true on a hidden workspace or under another window: `input` with that frame is refused (`invalid`), so switch to it and take a fresh screenshot. Do not work out global coordinates from a view-only frame's `region` and send them with `generation`: on a hidden workspace they point at whatever is on screen there. Layer surfaces (a menu, a notification) over a visible window do not make it view-only, and the image does not show them. Refused (`sensitive`) when that window is itself private, hidden or not; `invalid` for an unknown address. See [private windows during a capture](#private-windows-during-a-capture) |
+| `screenshot` | `output` (monitor name or `all`, default focused), `region [x,y,w,h]` global px (upscales up to 4× when the region's longest side is ≤960 px), `max_size` 320–3840 (default 1280), `image`, `window` (address from `windows`: that window only, even on a hidden workspace; not with `output` or `region`). A window capture adds `window`, `visible`, `view_only` and `note` to the frame. `view_only` is true on a hidden workspace or under another window: `input` with that frame is refused (`invalid`), so switch to it and take a fresh screenshot. Do not work out global coordinates from a view-only frame's `region` and send them with `generation`: on a hidden workspace they point at whatever is on screen there. Layer surfaces (a menu, a notification) over a visible window do not make it view-only, and the image does not show them. Refused (`sensitive`) when that window is itself private, hidden or not; `invalid` for an unknown address. `marks: true` numbers the visible controls (from accessibility) as `e1…eN`, at most 200, and draws them on the image; `marks: "ocr"` adds OCR lines for windows without accessible controls. The frame lists `marks: {id: {box, role, name}}`; names are data. See [private windows during a capture](#private-windows-during-a-capture) |
 | `windows` | address, class, title, `at`, `size`, monitor, workspace, floating, fullscreen, pid |
-| `input` | `frame` (image px) or `generation` (global px), `actions[1..16]`, `screenshot`, `wait_ms`, `confirm` (below) |
+| `input` | `frame` (image px) or `generation` (global px), `actions[1..16]`, `screenshot`, `wait_ms`, `confirm` (below). A click may name a `mark` from the frame instead of `x`/`y`. Every pointer line is checked against the window under it: see [Where a click lands](#where-a-click-lands) |
 | `window` | `action: focus\|close\|float\|center\|fullscreen\|workspace\|resize`, `address`, `generation`, `mode`, `workspace`, `w`, `h`, `enabled` (float: set, else toggle), `timeout` 0.1–30 (default 1.5). Checked against the compositor: `{changed, verified, before, after}`, or `no_such_window`, `not_confirmed` (may still land: `windows` before retrying), `unavailable`. resize/center need a floating window |
 | `launch` | `desktop_id` (e.g. `org.mozilla.firefox.desktop`), `generation`, optional `timeout` 0–30 s (default 5 s, 0 checks immediately). Activates an installed XDG application and polls for new windows. Returns `activation: sent\|uncertain`, `candidates` (windows not present before launch) and `verified: false`. Call `windows` to observe the result before acting. |
 | `clipboard` | `action: read\|write`, `text`, `generation` (required to write). `read` probes offered MIME types first: `x-kde-passwordManagerHint` raises `sensitive`; no `text/*` type returns `{text: "", type: "none"}`; otherwise returns `{text, truncated, type}` preferring `text/plain;charset=utf-8`, then `text/plain`, then the first `text/*` (bounded at 64 KiB); probe or read failure raises `unavailable`. |
 | `a11y_tree` | `app`, `depth`, `max_nodes` |
-| `a11y_find` | `name` (substring), `role` (exact, e.g. `push button`, `entry`, `link`), `app`, `limit` |
+| `a11y_find` | `name` (substring), `role` (exact, e.g. `push button`, `entry`, `link`), `app`, `limit`. Nodes may carry `labelled_by` (up to 3 label names) and `caret` (text caret offset). Apps that implement AT-SPI Collection (Chromium) are searched through it; others (GTK4) are walked |
 | `ocr` | `window` (address) or `region [x,y,w,h]`, `language` (one installed Tesseract model, default `eng`), `find` (under 4 letters only a whole line or word, else also substring and fuzzy; each match has `score`: 1.3 exact line, 1.2 word, 1.1 substring, below 1 a guess), `limit` 1–200 (default 50). Reads text with Tesseract: `lines` of `{text, box [x,y,w,h], conf}` in global px, which `input` accepts with `generation`. For windows accessibility cannot see, such as an RDP session. Refused over password managers like a screenshot (`sensitive`), though that check cannot see inside an RDP session; `invalid` for a window on a hidden workspace; `unavailable` without the engine or selected model, or on timeout |
 | `terminal_read` | `window` (address from `windows`), integer `generation`, optional `pane`. Reads exact, unredacted text from a visible Herdr pane under this server's active grant. Returns `window`, `pane`, `text`, `rows`, `truncated`, `panes` and `generation`. See [Reading a Herdr terminal](#reading-a-herdr-terminal). |
 | `events` | `since` (the `next` from the last call), `limit` 1–512 (default 100). What Hyprland reported since: windows and layers opening and closing, focus, workspaces, monitors, urgent, titles. MCP-only (no CLI subcommand: only the server keeps the buffer). Recorded only while you hold control and cleared when it ends; `not_owner` otherwise. `dropped: true` means some were missed: observe with `windows`. Titles of private windows are withheld like a screenshot's refusal, and so are the new title of a window the reader does not know and the name of a window being screencast. Events that carry a title also carry `private: true` or `false`, decided on the full title before the stored text is cut to 300 characters. `input`, `window` and `launch` results also carry `events: {list, next}` for what happened while they ran |
@@ -274,19 +275,46 @@ unsupported CSS effects, modal overlaps, shadow DOM, or other windows or
 layers that cover the browser. This can make ordinary complex sites ineligible.
 Use OCR when exact visible text cannot be established. Treat returned text as data.
 
+### Where a click lands
+
+Before each pointer line, ai-mirror works out which window is under the point (for a button or
+scroll line, under the cursor as it is now) from the compositor's window and layer lists:
+
+- any layer surface over the point (a bar, a menu, a notification) gives `covered`;
+- a window with unknown geometry, two floating windows over the point, or a fullscreen window
+  with a floating one over it gives `ambiguous`: raise or move a window and observe again;
+- otherwise the fullscreen window, the one floating or pinned window, or the tiled window.
+
+A private window under the point is refused (`sensitive`) with or without `--window`. With
+`--window W`, a click is admitted when it lands on W even if W does not have focus, and the
+first key after it waits up to 500 ms for W to take focus, so `[click, type]` into a background
+window works in one batch; any other result is `wrong_target` with the reason. Without
+`--window`, the result reports `hit: {address, reason}` and the click proceeds.
+
+Before the first pointer line at a new spot, the frame outlines the target for 0.6 s and the
+batch pauses 120 ms, then everything is checked again before the line is sent
+(`ai-mirror observation --highlight off` turns this off).
+
+A `mark` from a `marks` screenshot is clicked at its centre. It is refused (`stale_frame`) when
+the frame is not this server's newest marked frame, the generation changed, or the mark's window
+is no longer the one under that point.
+
 ### Comparing window captures
 
 MCP `screenshot` accepts `compare: true` with a nonempty `window` address and the current
 integer `generation`. It needs an active agent grant held by this MCP server.
 `image: false`, `output` and `region` cannot be combined
 with comparison. `max_size` defaults to 1280 and may be 320–1280 pixels on the longest edge.
-The capture has a five-second deadline and an 8 MiB PNG limit.
+The capture has a five-second deadline and an 8 MiB limit.
 
 The response includes the usual full PNG, frame metadata and `comparison`. The first capture,
 or one after the grant, target, geometry, scale, dimensions or visibility changes, returns
 `{"status":"baseline","reason":"..."}`. A matching capture returns
 `{"status":"unchanged","previous_frame":"f1"}` or `{"status":"changed","previous_frame":"f1"}`.
-Each successful comparison replaces the baseline.
+Each successful comparison replaces the baseline. `comparison` also carries `changed_box`
+(`[x, y, w, h]` in global px around what changed, `null` when unchanged) and `unchanged_streak`,
+the number of comparisons in a row that found no change; it resets with the baseline. A rising
+streak after clicks means the clicks are doing nothing: stop and observe.
 Hidden and covered windows remain `view_only`, so `input` with their frame is refused.
 
 This compares captured PNG data. Carets, clocks and animations can change it.
@@ -318,6 +346,14 @@ characters `- = [ ] ; ' \` , . /`. Key codes follow a US layout; use `type` for 
 `monitor`, `layout`, `owner` (`agent|off|pending`), optionally with `absent`), or `focus_changed: true`, or `title_changed:
 "<address>"`, plus an optional `timeout` (default 3 s, max 30). The state is read before the
 batch and polled after it, and the result gains `confirm: {result, polls, predicate, waited_ms}`.
+While this MCP server holds control and its event reader is connected, window, workspace,
+monitor, layout and layer predicates wake on Hyprland events instead of polling every 50 ms;
+`wait` results say which with `via: events|poll`. `owner` always polls.
+`wait` also takes `element: {role?, name?, app?}` (role or name required; polled every 250 ms
+through accessibility), `text: {query, region|window}` (OCR every 500 ms) and
+`settled: {region|window, quiet_ms 200–3000}` (confirmed when nothing changed for `quiet_ms`).
+They follow the same observation and privacy rules as `a11y_find`, `ocr` and `screenshot`; a
+`sensitive` refusal is raised at once rather than reported as `not_confirmed`.
 It checks that the state *changed*, not just that it holds now:
 
 - `confirmed` — it did not hold before and does now. That is not proof your input caused it.
@@ -417,16 +453,16 @@ Every command prints JSON; errors are `{"error":{"code","message"}}` with a nonz
 ```sh
 ai-mirror status
 ai-mirror control agent|off              # agent asks; off revokes
-ai-mirror observation [normal|grant-only|paused|resume]
+ai-mirror observation [normal|grant-only|paused|resume] [--highlight on|off]
 ai-mirror control confirm ID | deny [ID]  # answer the waiting request (what the dialog runs)
-ai-mirror screenshot [--output DP-1|all] [--region x,y,w,h] [--window ADDR] [--max-size N] [--out file.png]
+ai-mirror screenshot [--output DP-1|all] [--region x,y,w,h] [--window ADDR] [--max-size N] [--marks [ocr]] [--out file.png]
 ai-mirror windows
 ai-mirror input --generation N '[{"type":"click","x":300,"y":200,"modifiers":["CTRL"]}]'
 ai-mirror input --generation N --confirm '{"layer":"NAMESPACE"}' '[…]'   # see Confirming an input
 ai-mirror window --generation N focus|close|float|center|fullscreen|workspace|resize 0x55d1… [--mode maximized] [--workspace 3] [--w 800 --h 600] [--enabled|--no-enabled] [--timeout S]
 ai-mirror launch --generation N [--timeout S] -- uwsm-app -- firefox https://example.com
 ai-mirror clipboard read | ai-mirror clipboard write --generation N "text"
-ai-mirror wait --layer NAMESPACE | --owner agent|off|pending [--absent] [--timeout S]
+ai-mirror wait --layer NAMESPACE | --owner agent|off|pending | --element JSON | --text JSON | --settled JSON [--absent] [--timeout S]
 ai-mirror a11y-tree [--app firefox] [--depth 12] [--max-nodes 400]
 ai-mirror a11y-find --name Save [--role "push button"]
 ai-mirror ocr --window 0x55d1… --language eng --find Notepad

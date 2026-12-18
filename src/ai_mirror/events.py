@@ -75,8 +75,10 @@ def held(state: dict) -> bool:
 class Recorder:
     def __init__(self):
         self.lock = threading.Lock()
+        self._cond = threading.Condition(self.lock)
         self.ring: deque = deque(maxlen=SIZE)
         self.seq = 0
+        self.epoch = 0
         self.generation = None  # None = not recording
         self.classes: dict = {}
         self.base = 0  # seq when this grant's recording started
@@ -87,26 +89,39 @@ class Recorder:
         current = control.read_observation_policy()
         if current['mode'] == 'paused' or policy is not None and current != policy:
             return
-        with self.lock:
+        with self._cond:
             self.seq += 1
             entry = {'seq': self.seq, 'ms': int(time.time() * 1000), 'event': name, 'data': data[:CAP]}
             if private is not None:
                 entry['private'] = private  # the cap can cut the withheld marker out of data
             self.ring.append(entry)
+            self._cond.notify_all()
 
     def gap(self, reason: str) -> None:
         self.add('gap', reason)
+        with self._cond:
+            self._cond.notify_all()
 
     def cursor(self) -> int:
         return self.seq
 
-    def clear(self, generation) -> None:
+    def snapshot(self) -> tuple[int, int]:
         with self.lock:
+            return (self.seq, self.epoch)
+
+    def wait_for(self, snap: tuple[int, int], timeout: float) -> bool:
+        with self._cond:
+            return self._cond.wait_for(lambda: (self.seq, self.epoch) != snap, timeout=max(0.0, timeout))
+
+    def clear(self, generation) -> None:
+        with self._cond:
             self.ring.clear()
             self.classes = {}
             self.closed = []
             self.generation = generation
             self.base = self.seq
+            self.epoch += 1
+            self._cond.notify_all()
 
     def closed_layers(self, generation) -> list:
         with self.lock:

@@ -708,8 +708,10 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
     if op == 'observation':
         if by != 'human':
             raise MirrorError('not_owner', 'only the person at the keyboard can manage observation policy')
-        if 'mode' in args:
-            return control.set_observation_policy(args['mode'])
+        if 'mode' in args or 'highlight' in args:
+            if 'highlight' in args and not isinstance(args['highlight'], bool):
+                raise ValueError('highlight must be true or false')
+            return control.set_observation_policy(args.get('mode'), highlight=args.get('highlight'))
         return control.read_observation_policy()
     if op == 'doctor':
         return doctor()
@@ -767,7 +769,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         dest = Path(args.get('out') or control.root() / 'shot.png').absolute()
         return control.screenshot(dest, args.get('output'), args.get('region'), args.get('max_size'),
                                   args.get('window'), track_layout=args.get('_track_layout', False),
-                                  capture_watch=args.get('_capture_watch'))
+                                  capture_watch=args.get('_capture_watch'), marks=args.get('marks'))
     if op == 'shell_state':
         from . import shell
         return shell.state()
@@ -832,23 +834,33 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
     if op == 'terminal_read':
         from . import herdr
         return herdr.read(args.get('window'), _generation(args), args.get('pane'), mcp=by == 'agent')
-    if op == 'ocr':
-        from . import ocr
+    if op in ('ocr', '_wait_pixels'):
+        from . import image, ocr
+        deadline = args.get('_deadline')
+        budget = {'deadline': deadline} if deadline is not None else {}
         region, window = args.get('region'), args.get('window')
         if (region is None) == (window is None):
             raise ValueError('give exactly one of window or region')
         gen = control.read_state().get('generation')  # before the capture, as a11y_find does
         if window is not None:
-            prepared = control._window_capture(window)
+            prepared = control._window_capture(window, **budget)
             region = prepared['region']
         elif (not isinstance(region, list) or len(region) != 4 or any(type(v) is not int for v in region)
               or region[2] <= 0 or region[3] <= 0):
             raise ValueError('region must be [x, y, width, height] in layout pixels, width and height positive')
         options = {'stable': prepared['stable_id'], 'window': window} if window is not None else {}
-        result = ocr.read(region, args.get('find'), args.get('limit', 50), args.get('language'),
-                          capture_watch=args.get('_capture_watch'), **options)
+        capture_watch = args.get('_capture_watch')
+        if op == '_wait_pixels':
+            stable = options.get('stable')
+            with ocr.capture_guard(region, stable, capture_watch, deadline) as scene:
+                ppm, _ = ocr.masked_capture(region, stable, window, scene, scale=1, deadline=deadline)
+                pixels = image.read_ppm(ppm)
+            result = {'pixels': pixels, 'target': prepared if window is not None else region}
+        else:
+            result = ocr.read(region, args.get('find'), args.get('limit', 50), args.get('language'),
+                              capture_watch=capture_watch, **options, **budget)
         if window is not None:
-            after = control._window_capture(window)
+            after = control._window_capture(window, **budget)
             if after != prepared:
                 raise MirrorError('stale_frame', 'window changed during OCR')
             result.update(view_only=after['view_only'], note=after['note'])
@@ -858,7 +870,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         # index: observing is not acting. A caller whose control was revoked
         # already fails on its next input with not_owner.
         from . import wait
-        return wait.until(args, cancel=cancel)
+        return wait.until(args, cancel=cancel, can_observe=can_observe)
     if op == 'index':
         # Read-only, and deliberately outside the ownership gate: orienting
         # before asking for control is the point of having it.
@@ -890,6 +902,8 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
                                              'it with key ["CTRL","V"]; use key for Enter, Tab and shortcuts.')
             lines, owners = encode(actions, with_owners=True)
             pointer_frame = {'frame': args['_frame']} if '_frame' in args else {}
+            if '_mark_targets' in args:
+                pointer_frame['mark_targets'] = args['_mark_targets']
             if confirm is None or not _readback_allowed(can_observe):
                 return _send_input(actions, lines, owners, window, generation, cancel, unattended, None,
                                    pointer_frame)[0]

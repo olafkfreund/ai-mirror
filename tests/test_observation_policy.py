@@ -279,7 +279,7 @@ class ObservationDelivery(MCPFixtures):
             return original(content)
 
         args = {'compare': True, 'window': '0x1', 'generation': generation}
-        with patch.object(control, 'comparison_capture', return_value=(result, b'png')), \
+        with patch.object(control, 'comparison_capture', return_value=(result, b'png', b'\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00')), \
                 patch.object(mcp, 'text', serialize):
             self.assertEqual(self.result('screenshot', args, error=True)['code'], 'observation_denied')
         self.assertIsNone(mcp.COMPARISON)

@@ -165,7 +165,7 @@ def _socket_path(name, runtime):
     return path.resolve()
 
 
-def check_display() -> None:
+def check_display(timeout=PROBE_TIMEOUT) -> None:
     """Refuse a Wayland client on a display other than the selected instance's (#146).
 
     Called right before each child that connects to Wayland: windows and consent
@@ -175,7 +175,7 @@ def check_display() -> None:
     if 'WAYLAND_SOCKET' in os.environ:
         raise MirrorError('wrong_display', 'an inherited WAYLAND_SOCKET prevents verifying the Wayland display')
     display = os.environ.get('WAYLAND_DISPLAY') or 'wayland-0'
-    selected = _live_instances(PROBE_TIMEOUT).get(os.environ.get(SIG), {}).get('wl_socket')
+    selected = _live_instances(timeout).get(os.environ.get(SIG), {}).get('wl_socket')
     runtime = os.environ.get('XDG_RUNTIME_DIR')
     if not selected or _socket_path(display, runtime) != _socket_path(selected, runtime):
         raise MirrorError('wrong_display', f"WAYLAND_DISPLAY {display} is not the selected instance's "
@@ -247,14 +247,14 @@ def pointer_layout():
     return signature, sorted(outputs, key=lambda m: m['name'])
 
 
-def visible_workspaces() -> set[str]:
+def visible_workspaces(timeout=10) -> set[str]:
     """Workspace names currently on a screen, including special ones.
 
     monitors() deliberately returns only geometry, and changing that would
     change a contract other callers rely on, so this asks separately.
     """
     names = set()
-    for m in json.loads(ctl('monitors', '-j')):
+    for m in json.loads(ctl('monitors', '-j', timeout=timeout)):
         for key in ('activeWorkspace', 'specialWorkspace'):
             name = (m.get(key) or {}).get('name')
             if name:
@@ -279,7 +279,7 @@ def monitor(name=None) -> dict:
     return rows[0]
 
 
-def focused_address() -> str | None:
+def focused_address(timeout=10) -> str | None:
     """The focused window's address, or None when nothing holds focus.
 
     A failed query is NOT None. `ctl` raises, and that is left to propagate:
@@ -287,7 +287,7 @@ def focused_address() -> str | None:
     collapsing them is how a guard built on this would start failing open. The
     caller refuses on either, but it does not say the same thing about them.
     """
-    window = json.loads(ctl('activewindow', '-j'))
+    window = json.loads(ctl('activewindow', '-j', timeout=timeout))
     address = window.get('address')
     return address if isinstance(address, str) and ADDRESS_RE.fullmatch(address) else None
 
@@ -301,7 +301,7 @@ def cursor_position() -> tuple[int, int]:
 
 
 def windows(timeout=10, *, env=None) -> list[dict]:
-    keys = ('address', 'class', 'title', 'at', 'size', 'monitor', 'floating', 'fullscreen', 'focusHistoryID', 'pid', 'stableId', 'xwayland')
+    keys = ('address', 'class', 'title', 'at', 'size', 'monitor', 'floating', 'pinned', 'fullscreen', 'focusHistoryID', 'pid', 'stableId', 'xwayland')
     rows = []
     clients = json.loads(ctl('clients', '-j', timeout=timeout, env=env))
     if not isinstance(clients, list) or any(not isinstance(row, dict) for row in clients):
@@ -317,6 +317,53 @@ def windows(timeout=10, *, env=None) -> list[dict]:
             row['title'] = f'<withheld: {row["private"]}>'
         rows.append(row)
     return rows
+
+
+def window_at(x, y, windows, layers):
+    """Resolve a global point conservatively from Hyprland's reported stacking."""
+    def contains(rect):
+        left, top, width, height = rect
+        return left <= x < left + width and top <= y < top + height
+
+    def valid(rect):
+        return (len(rect) == 4 and all(type(v) is int for v in rect)
+                and rect[2] > 0 and rect[3] > 0)
+
+    monitor = next((m for m in monitors() if contains([m['x'], m['y'], m['w'], m['h']])), None)
+    if monitor is None:
+        return None, 'no_window'
+    for layer in layers:
+        if (layer['monitor'] != monitor['name'] or layer['level'] < 2
+                or layer['namespace'] == 'omarchy-ai-mirror-frame'):
+            continue
+        rect = layer.get('rect') or []
+        if not valid(rect) or contains(rect):
+            return None, 'covered'
+
+    visible = visible_workspaces()
+    floating, full, tiled = [], [], []
+    for win in windows:
+        same_monitor = win.get('monitor') == monitor['id']
+        if win.get('pinned') and not same_monitor:
+            continue
+        if not win.get('pinned') and win.get('workspace') not in visible:
+            continue
+        rect = [*(win.get('at') or []), *(win.get('size') or [])]
+        if not valid(rect):
+            if same_monitor:
+                return None, 'ambiguous'
+            continue
+        if not contains(rect):
+            continue
+        if win.get('fullscreen') and same_monitor:
+            full.append(win['address'])
+        else:
+            group = floating if win.get('floating') or win.get('pinned') else tiled
+            group.append(win['address'])
+    candidates = full + floating or tiled
+    if len(candidates) == 1:
+        return candidates[0], 'window'
+    return None, 'ambiguous' if candidates else 'no_window'
 
 
 def layers() -> list[dict]:

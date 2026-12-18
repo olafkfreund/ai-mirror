@@ -69,6 +69,7 @@ def build_parser():
         commands.add_parser(name)
     p = commands.add_parser('observation', help='show or change the local observation policy')
     p.add_argument('mode', nargs='?', choices=[*control.OBSERVATION_MODES, 'resume'])
+    p.add_argument('--highlight', choices=['on', 'off'], help='outline the pointer target before each action')
     p = commands.add_parser('control', help='agent: ask the human for control; arm: enable unattended requests for this session; '
                                             'off: revoke, disarm and release held keys; '
                                             'confirm/deny: answer the waiting request')
@@ -78,6 +79,7 @@ def build_parser():
     p.add_argument('--key', type=int, help='the key that answered, with --via dialog-key (audit only)')
     p.add_argument('--mods', type=int, help='its modifiers, with --via dialog-key (audit only)')
     p = commands.add_parser('screenshot')
+    p.add_argument('--marks', nargs='?', const=True, choices=['ocr'], help='label controls, optionally adding OCR lines')
     p.add_argument('--out')
     p.add_argument('--output', help="monitor name or 'all' (default: focused)")
     p.add_argument('--region', type=region)
@@ -146,6 +148,9 @@ def build_parser():
     p.add_argument('--monitor', help='this monitor is focused')
     p.add_argument('--layout', help='every keyboard reports this keymap')
     p.add_argument('--owner', choices=['agent', 'off', 'pending'], help='control owner state')
+    p.add_argument('--element', type=json.loads, help='JSON object with role or name and optional app')
+    p.add_argument('--text', type=json.loads, help='JSON object with query and region or window')
+    p.add_argument('--settled', type=json.loads, help='JSON object with quiet_ms and region or window')
     p.add_argument('--absent', action='store_true', help='wait for it to stop holding')
     p.add_argument('--timeout', type=float)
     p = commands.add_parser('index', help='what this host looks like: keys, plugins, gotchas')
@@ -198,6 +203,8 @@ def main(argv=None):
     if op == 'mcp':
         from . import mcp
         return mcp.main()
+    if op == 'observation' and args.get('highlight') is not None:
+        args['highlight'] = args['highlight'] == 'on'
     if op == 'launch' and args['argv'][:1] == ['--']:
         args['argv'] = args['argv'][1:]
     # The index is the one operation whose usual reader is a language model, so

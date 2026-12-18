@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from test_invariants import Base
 from test_a11y_password import FakeAccessible, FakeAtspi, FakeComponent
-from test_capture_comparison import ME, png as make_png
+from test_capture_comparison import ME
 from test_window_capture import win
 
 from ai_mirror import a11y, api, control, host, mask, mcp, ocr
@@ -112,7 +112,7 @@ def ppm_pixels(data: bytes) -> tuple[int, int, bytes]:
 
 
 class FakeGrimProcess:
-    """Small fake Popen yielding bytes over a real pipe for control._read_png."""
+    """Fake grim yielding its PPM over a real pipe."""
 
     def __init__(self, payload: bytes, returncode: int = 0):
         r_fd, w_fd = os.pipe()
@@ -203,7 +203,7 @@ class CapturePasswordTests(Base):
                 on_call(argv)
             if '-t' in argv and 'ppm' in argv:
                 return subprocess.CompletedProcess(argv, 0, stdout=make_ppm(width, height), stderr=b'')
-            Path(argv[-1]).write_bytes(make_png(width, height, pixel=b'\xc0'))
+            Path(argv[-1]).write_bytes(mask.ppm_to_png(make_ppm(width, height)))
             return subprocess.CompletedProcess(argv, 0, stdout='', stderr='')
 
         return calls, run
@@ -314,7 +314,7 @@ class CapturePasswordTests(Base):
             self.assertEqual(mask.password_boxes((0, 0, 640, 480)), ([], 'not_checked'))
         self.assertLess(fetched[0], 1000)                         # stopped near 150 ms, not after 100,000 calls
 
-    def test_password_appearing_during_fast_capture_is_not_checked(self):
+    def test_password_appearing_during_capture_is_withheld(self):
         _, grim = self._fake_grim_run()
 
         def run(argv, **kwargs):
@@ -323,9 +323,9 @@ class CapturePasswordTests(Base):
             return subprocess.CompletedProcess(argv, 0, stdout=b'')
 
         with patch.object(control.subprocess, 'run', run), \
-                patch.object(control, '_grim_stdout', side_effect=lambda *_: FakeGrimProcess(make_png(200, 120))), \
+                patch.object(control, '_grim_stdout', side_effect=lambda *_: FakeGrimProcess(make_ppm(200, 120))), \
                 patch.object(ocr, '_tesseract', return_value=['tesseract']), \
-                patch.object(mask, 'paint_ppm', side_effect=AssertionError('unexpected paint')):
+                patch.object(mask, 'paint_ppm', wraps=mask.paint_ppm) as paint:
             for name, capture in [
                 ('screenshot', lambda: control.screenshot(control.root() / 'shot.png', window='0xa')),
                 ('comparison', lambda: control.comparison_capture('0xa')[0]),
@@ -335,7 +335,13 @@ class CapturePasswordTests(Base):
                     with self.subTest(name=name, initial=initial), patch.object(mask, 'password_boxes', side_effect=[
                         ([], initial), ([(120, 80, 80, 20)], 'hidden'),
                     ]) as probe:
-                        self.assertEqual(capture()['password_fields'], 'not_checked')
+                        if name == 'screenshot':
+                            with self.assertRaisesRegex(control.MirrorError, 'sensitive'):
+                                capture()
+                            self.assertFalse((control.root() / 'shot.png').exists())
+                        else:
+                            self.assertEqual(capture()['password_fields'], 'not_checked')
+                            self.assertEqual(paint.call_args.args[1], [(120, 80, 80, 20)])
                         self.assertEqual(probe.call_count, 2)
 
     def test_screenshot_hides_password_field_and_tracks_movement(self):
@@ -364,6 +370,24 @@ class CapturePasswordTests(Base):
         # Area outside both boxes stays non-black.
         self.assertEqual(rgb_at(pixels, w, 5, 5), NON_BLACK)
         self.assertEqual(rgb_at(pixels, w, 150, 100), NON_BLACK)
+
+    def test_marked_capture_excludes_password_field_from_labels_and_ocr(self):
+        _, grim = self._fake_grim_run()
+        def run(argv, **kwargs):
+            if argv[0] == 'grim':
+                return grim(argv, **kwargs)
+            self.assertEqual(argv[0], 'tesseract')
+            w, _, _, offset = mask.parse_ppm(kwargs['input'])
+            self.assertEqual(rgb_at(kwargs['input'][offset:], w, 50, 40), (0, 0, 0))
+            tsv = b'header\n5\t1\t1\t1\t1\t1\t20\t30\t10\t5\t95\tsecret'
+            return subprocess.CompletedProcess(argv, 0, stdout=tsv)
+        mark = dict(box=[120, 80, 80, 20], role='entry', address='0xa', name='secret')
+        with patch.object(control.subprocess, 'run', side_effect=run) as calls, \
+             patch.object(a11y, 'interactive_in', return_value=[mark]), \
+             patch.object(ocr, '_tesseract', return_value=['tesseract']):
+            result = control.screenshot(control.root() / 'marks.png', window='0xa', marks='ocr')
+        self.assertEqual(result['marks'], {})
+        self.assertEqual([c.args[0][0] for c in calls.call_args_list], ['grim', 'tesseract'])
 
     def test_screenshot_scaled_output_maps_box_with_capture_scale(self):
         # 2x HiDPI output: layout region 200x120, grim yields 400x240 PPM.
@@ -409,37 +433,33 @@ class CapturePasswordTests(Base):
         self.assertEqual(calls, [])
 
     def test_comparison_capture_all_three_values_and_no_bus_enable(self):
-        seen_formats = []
-
-        def fake_grim_stdout(stable, scale, fmt='png'):
-            seen_formats.append(fmt)
-            if fmt == 'ppm':
-                return FakeGrimProcess(make_ppm(200, 120))
-            return FakeGrimProcess(make_png(200, 120, pixel=b'\xc0'))
+        def grim(argv, **kwargs):
+            self.assertEqual(argv[-3:], ['-t', 'ppm', '-'])
+            return FakeGrimProcess(make_ppm(200, 120))
+        self.enterContext(patch.object(control.subprocess, 'Popen', side_effect=grim))
+        self.enterContext(patch.object(host, 'check_display'))
+        # The real pipe launcher runs against the fake Popen above.
+        self.enterContext(patch.object(control.guard, 'check', side_effect=lambda seam, stub:
+                                      self.assertEqual(stub, 'control._grim_stdout')))
 
         # 1. hidden
-        with patch.object(control, '_grim_stdout', fake_grim_stdout):
-            meta, png_bytes = control.comparison_capture('0xa')
+        meta, png_bytes, pixels_for_compare = control.comparison_capture('0xa')
         self.assertEqual(meta['password_fields'], 'hidden')
-        self.assertEqual(seen_formats[-1], 'ppm')
         w, h, pixels = decode_png_rgb(png_bytes)
         self.assertEqual((w, h), (200, 120))
         self.assertEqual(rgb_at(pixels, w, 50, 40), (0, 0, 0))
         self.assertEqual(rgb_at(pixels, w, 5, 5), NON_BLACK)
+        self.assertEqual(pixels_for_compare[8:], pixels)
 
         # 2. none
         self._set_no_password()
-        with patch.object(control, '_grim_stdout', fake_grim_stdout):
-            meta_none, _ = control.comparison_capture('0xa')
+        meta_none, _, _ = control.comparison_capture('0xa')
         self.assertEqual(meta_none['password_fields'], 'none')
-        self.assertEqual(seen_formats[-1], 'png')
 
         # 3. not_checked (bus off)
         self._set_bus_off()
-        with patch.object(control, '_grim_stdout', fake_grim_stdout):
-            meta_off, _ = control.comparison_capture('0xa')
+        meta_off, _, _ = control.comparison_capture('0xa')
         self.assertEqual(meta_off['password_fields'], 'not_checked')
-        self.assertEqual(seen_formats[-1], 'png')
         self.assertEqual(self.bus_writes, [])
 
     def test_ocr_read_all_three_values_paints_ppm_and_never_enables_bus(self):
@@ -483,10 +503,8 @@ class CapturePasswordTests(Base):
             self.assertEqual(self.bus_writes, [])
 
     def test_mcp_call_tool_exposes_password_fields_on_screenshot_compare_and_ocr(self):
-        def fake_grim_stdout(stable, scale, fmt='png'):
-            if fmt == 'ppm':
-                return FakeGrimProcess(make_ppm(200, 120))
-            return FakeGrimProcess(make_png(200, 120, pixel=b'\xc0'))
+        def fake_grim_stdout(stable, scale):
+            return FakeGrimProcess(make_ppm(200, 120))
 
         def fake_ocr_run(argv, **kwargs):
             if argv[0] == 'grim':

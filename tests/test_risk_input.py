@@ -272,6 +272,7 @@ class InputGate(Base):
                 self.assertEqual(self.sent()[-1], ENTER)
 
     def test_a_pointer_only_batch_reads_no_focus_and_does_not_ask(self):
+        self.stub_pointer_scene()
         with patch.object(a11y, 'focused', side_effect=AssertionError('focus was read'), create=True):
             self.send([{'type': 'move', 'x': 5, 'y': 5}, {'type': 'scroll', 'dy': 1}], window=None)
         self.assertIsNone(self.error)
