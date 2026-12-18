@@ -86,9 +86,9 @@ def format_markdown(result):
 class _McpClient:
     """Minimal newline-delimited JSON-RPC client for `ai-mirror mcp`."""
 
-    def __init__(self, env):
+    def __init__(self, env, server='ai-mirror'):
         self.proc = subprocess.Popen(
-            ['ai-mirror', 'mcp'],
+            [server, 'mcp'],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=sys.stderr,
@@ -128,7 +128,12 @@ class _McpClient:
         res = self._request('tools/call', {'name': name, 'arguments': arguments or {}})
         if res.get('isError'):
             raise RuntimeError(f"Tool {name} failed: {res}")
-        return res.get('structuredContent') or {}
+        # The payload is the JSON text item; timings sit beside content (AI_MIRROR_TIMINGS=1).
+        out = next((json.loads(c['text']) for c in res.get('content', [])
+                    if c.get('type') == 'text' and c['text'].lstrip().startswith('{')), {})
+        if 'timings' in res:
+            out['timings'] = res['timings']
+        return out
 
     def close(self):
         if self.proc.poll() is None:
@@ -145,10 +150,10 @@ def _unlink_if_exists(path_str):
         Path(path_str).unlink(missing_ok=True)
 
 
-def main():
+def main(window, server='ai-mirror'):
     env = os.environ.copy()
     env['AI_MIRROR_TIMINGS'] = '1'
-    client = _McpClient(env)
+    client = _McpClient(env, server)
     rows = []
     created_files = []
     try:
@@ -169,13 +174,14 @@ def main():
         monitors = st.get('monitors') or []
         focused = next((m for m in monitors if m.get('focused')), monitors[0])
         out_name = focused['name']
-        mx, my, mw, mh = focused['at'][0], focused['at'][1], focused['size'][0], focused['size'][1]
+        mx, my, mw, mh = focused['x'], focused['y'], focused['w'], focused['h']
         region = [mx + max(0, (mw - 400) // 2), my + max(0, (mh - 300) // 2), 400, 300]
 
+        # Only the named scratch window is measured, never whichever window happens to be first.
         wins = client.call_tool('windows').get('windows') or []
-        if not wins:
-            raise RuntimeError('No fixture window found; open a scratch foot window first')
-        win_addr = wins[0]['address']
+        if not any(w.get('address') == window for w in wins):
+            raise RuntimeError(f'fixture window {window} not found; open a scratch foot window first')
+        win_addr = window
 
         cases = [
             ('screenshot output (image=true)', {'output': out_name}),
@@ -261,7 +267,11 @@ def _self_test():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--self-test', action='store_true', help='Run summarise() self-tests')
+    parser.add_argument('--window', help='address of the scratch fixture window to measure')
+    parser.add_argument('--server', default='ai-mirror', help='ai-mirror executable to run as the MCP server')
     ns = parser.parse_args()
     if ns.self_test:
         raise SystemExit(_self_test())
-    raise SystemExit(main())
+    if not ns.window:
+        parser.error('--window is required for a live run')
+    raise SystemExit(main(ns.window, ns.server))
