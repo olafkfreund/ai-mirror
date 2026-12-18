@@ -19,6 +19,28 @@ def typed(text):
 
 
 class RiskInput(unittest.TestCase):
+    def test_terminal_shortcuts(self):
+        for focus in (field('terminal'), field(multi_line=True)):
+            for keys in [('CTRL', 'M'), ('CTRL', 'J'), ('CTRL', 'SHIFT', 'ENTER'), ('ALT', 'ENTER')]:
+                with self.subTest(role=focus['role'], keys=keys):
+                    self.assertTrue(risk.input_reasons([key(*keys)], focus, set(), [])[0])
+        self.assertEqual(risk.input_reasons([key('CTRL', 'D')], field('terminal'), set(), [])[0],
+                         ['This shortcut can end the shell and close the window.'])
+
+    def test_modified_typing(self):
+        reason = 'Typing while a modifier key is held can trigger a shortcut.'
+        for held, mods, text, expected in [({'LEFTCTRL'}, [], 'w', [reason]), (set(), ['SUPER'], 'q', [reason]),
+                                          ({'LEFTSHIFT'}, [], 'W', [])]:
+            with self.subTest(held=held, mods=mods):
+                action = dict(typed(text), modifiers=mods)
+                self.assertEqual(risk.input_reasons([action], field(), held, ['SUPER + Q'])[0], expected)
+
+    def test_close_shortcut_subsets(self):
+        for keys in [('CTRL', 'SHIFT', 'W'), ('CTRL', 'SHIFT', 'Q'), ('CTRL', 'F4'),
+                     ('ALT', 'SHIFT', 'F4'), ('SUPER', 'ALT', 'X')]:
+            with self.subTest(keys=keys):
+                self.assertTrue(risk.input_reasons([key(*keys)], field(), set(), ['SUPER + X'])[0])
+
     def test_focus_rules(self):
         for action, focus, asks in [
             (typed('a\nb'), field(), True), (typed('secret'), field('password text'), True),

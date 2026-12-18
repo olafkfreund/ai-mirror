@@ -7,6 +7,13 @@ from ai_mirror.risk import backs_out, press_reason, risky
 
 
 class RiskWords(unittest.TestCase):
+    def test_disguised_names(self):
+        for word in ('Se\u200bnd', 'Ｓｅｎｄ', 'Dеlete', 'Súbmit', '𝐒𝐞𝐧𝐝', 'Sεnd', 'hasło', 'przelej'):
+            with self.subTest(word=word):
+                self.assertTrue(risky(word))
+        self.assertTrue(backs_out('Schließen'))
+        self.assertTrue(backs_out('Ｃаn\u200bcél'))
+
     def test_languages(self):
         examples = {
             'English': ('Posting', 'Cancel'),

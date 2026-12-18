@@ -1,7 +1,7 @@
 """Word rules for deciding whether a control press needs the owner's confirmation."""
 
 import re
-from unicodedata import normalize
+from unicodedata import category, normalize
 
 from .input import KEYS, encode, key_code
 
@@ -84,14 +84,71 @@ _RISKY_NB_PL = re.compile(
 _BACKS_OUT_NB_PL = re.compile(r"avbryt|nei|ikke nå|lukk|tilbake|anuluj|nie|nie teraz|zamknij|wstecz", re.I)
 
 
+_INVISIBLE = re.compile(
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
+    "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]"
+)
+_LOOKALIKES = str.maketrans(
+    {
+        "а": "a",
+        "в": "b",
+        "е": "e",
+        "ё": "e",
+        "з": "3",
+        "і": "i",
+        "ї": "i",
+        "ј": "j",
+        "к": "k",
+        "м": "m",
+        "н": "h",
+        "о": "o",
+        "р": "p",
+        "с": "c",
+        "т": "t",
+        "у": "y",
+        "х": "x",
+        "ѕ": "s",
+        "ԁ": "d",
+        "ԛ": "q",
+        "ԝ": "w",
+        "һ": "h",
+        "ӏ": "l",
+        "α": "a",
+        "β": "b",
+        "ε": "e",
+        "η": "n",
+        "ι": "i",
+        "κ": "k",
+        "ν": "v",
+        "ο": "o",
+        "ρ": "p",
+        "τ": "t",
+        "υ": "u",
+        "χ": "x",
+        "ϲ": "c",
+        "ϳ": "j",
+    }
+)
+
+
+def _readings(text):
+    normalized = _INVISIBLE.sub('', normalize('NFKC', text))
+    yield normalized
+    plain = normalized.casefold()
+    stripped = normalize('NFC', ''.join(c for c in normalize('NFD', plain) if category(c) != 'Mn'))
+    for reading in (plain, stripped):
+        yield reading
+        yield reading.translate(_LOOKALIKES)
+
+
 def risky(text):
-    text = normalize('NFC', text)
-    return any(pattern.search(text) for pattern in (RISKY, RISKY_I18N, RISKY_I18N_PLAIN, _RISKY_NB_PL))
+    return any(pattern.search(reading) for reading in _readings(text)
+               for pattern in (RISKY, RISKY_I18N, RISKY_I18N_PLAIN, _RISKY_NB_PL))
 
 
 def backs_out(name):
-    name = normalize('NFC', name.strip())
-    return any(pattern.fullmatch(name) for pattern in (BACKS_OUT, _BACKS_OUT_NB_PL))
+    return any(pattern.fullmatch(reading.strip()) for reading in _readings(name)
+               for pattern in (BACKS_OUT, _BACKS_OUT_NB_PL))
 
 
 def press_reason(names, dialog_text):
@@ -110,16 +167,20 @@ _TEXT_ROLES = {'text', 'entry', 'password text'}
 
 def _key_reason(name, mods, focus, close):
     combo = mods | {name}
-    if combo in close or combo in ({'CTRL', 'W'}, {'CTRL', 'Q'}, {'ALT', 'F4'}):
+    if any(bind <= combo for bind in close):
         return 'This shortcut can close a window or end the session.'
     if name == 'KPENTER':
         name = 'ENTER'
     if (name == 'ENTER' and mods == {'CTRL'}) or (name == 'S' and mods == {'ALT'}):
         return 'This shortcut can send a message.'
     role = focus.get('role') if focus else None
+    if name in ('M', 'J') and 'CTRL' in mods:
+        name = 'ENTER'
+    if role == 'terminal' and name == 'D' and mods == {'CTRL'}:
+        return 'This shortcut can end the shell and close the window.'
     if name == 'DELETE' and ('SHIFT' in mods or (not mods and role not in _TEXT_ROLES)):
         return 'This key can delete an item.'
-    if name in ('ENTER', 'SPACE') and mods <= {'SHIFT'}:
+    if name == 'ENTER' or (name == 'SPACE' and mods <= {'SHIFT'}):
         if role in ('button', 'push button', 'toggle button', 'push button menu'):
             return press_reason(focus['names'], focus['dialog_text'])
         if name == 'ENTER' and (not role or role in ('terminal', 'unknown', 'password text')
@@ -130,13 +191,13 @@ def _key_reason(name, mods, focus, close):
 
 def input_reasons(actions, focus, held, close_binds):
     """Return reasons and physically held key names. close_binds contains index keys strings."""
-    close = set()
+    close = [{'CTRL', 'W'}, {'CTRL', 'Q'}, {'CTRL', 'F4'}, {'ALT', 'F4'}]
     for bind in close_binds:
         try:
             names = [_KEY_NAMES[key_code(part.strip())] for part in bind.split('+')]
         except ValueError:
             continue  # This bind contains a key the input encoder cannot name.
-        close.add(frozenset(_MODS.get(n, n) for n in names))
+        close.append({_MODS.get(n, n) for n in names})
 
     down = {_KEY_NAMES[key_code(n)] for n in held}
     reasons = []
@@ -155,8 +216,11 @@ def input_reasons(actions, focus, held, close_binds):
         kind = actions[owner]['type']
         if kind == 'type' and focus and focus['role'] == 'password text':
             add('Typing into a password field.')
-        if line.startswith('T ') and moved:
-            add('Focus may have changed. Send typing in a separate batch to check the field.')
+        if line.startswith('T '):
+            if any(_MODS.get(n) in ('CTRL', 'ALT', 'META') for n in down):
+                add('Typing while a modifier key is held can trigger a shortcut.')
+            if moved:
+                add('Focus may have changed. Send typing in a separate batch to check the field.')
         elif line.startswith('B '):
             focus, moved = None, True
         elif line.startswith(('P ', 'K ')):

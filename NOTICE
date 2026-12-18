@@ -14,6 +14,8 @@ https://github.com/atx/wtype (MIT). The helper is implemented in this repository
 The risk and back-out word tables in src/ai_mirror/risk.py include material
 from Freefall's src/freefall/decide/local.py, under the following license.
 
+The _INVISIBLE and _LOOKALIKES constants also come from that file.
+
 MIT License
 
 Copyright (c) 2026 Freefall contributors

@@ -416,6 +416,7 @@ safe: an ask it cannot show lapses and denies.
 - Step 7, after the review: the `confirm` baseline probe runs inside the gate, before the final element check; a11y_act's write checks cancellation as well as the grant.
 - Step 8, after the review: only Quickshell's "Function not found" counts as an old overlay; any other failed call makes doctor report `unknown`.
 - Step 7, owner's decision after the review fix (option 1, 2026-12-17): when the focused element can be read on neither side of the question, a yes is held to the window check alone, so agents can still press Enter in terminals without accessibility; readable on only one side is still `wrong_target`.
+- Steps 4-5, after the Claude diff review: names are folded before matching (NFKC, invisible characters removed, casefold, accents stripped, lookalike letters mapped), using Freefall's `_INVISIBLE` and `_LOOKALIKES` (MIT, credited in NOTICE) beyond the constants step 4 named. Enter is judged by the focus rule with any modifiers, Ctrl+M and Ctrl+J count as Enter, Ctrl+D asks in a terminal, typing with Ctrl, Alt or Meta held asks, and a close combo (now with Ctrl+F4) asks whenever it is a subset of the held keys.
 
 ## Evidence
 
@@ -447,6 +448,8 @@ safe: an ask it cannot show lapses and denies.
 - 7: `python3 -B -m unittest discover -s tests` → Ran 743 tests, OK (after the Codex review fixes)
 - 7 red: `python3 -B -m unittest discover -s tests -p test_risk_review.py` against 9d17e3a → FAILED (failures=8); `-p test_confirmation_doctor.py` → FAILED (failures=4)
 - 7: `python3 -B -m unittest discover -s tests` → OK (after the owner's unreadable-focus decision)
+- 5: `python3 -B -m unittest discover -s tests` → OK (after the Claude review fixes, Codex run 2f988edf)
+- 5 red: `python3 -B -m unittest discover -s tests -p 'test_risk_*.py'` with the new tests against 8403fa3's risk.py → FAILED (failures=23)
 
 ## Review triage
 
@@ -521,3 +524,12 @@ safe: an ask it cannot show lapses and denies.
 - codex-diff r1 F4 the confirm baseline probe runs after the final element check => fixed (tests/test_risk_review.py)
 - codex-diff r1 F5 a cancelled MCP request can still complete an a11y_act write => fixed (tests/test_risk_review.py)
 - codex-diff r1 F6 doctor reports a failed IPC call as an old overlay => fixed (tests/test_confirmation_doctor.py)
+- claude-diff r1: 8 findings
+- claude-diff r1 F1 [blocker] Ctrl+M, Ctrl+J and modified Enter in a terminal, and Ctrl+D there, do not ask => fixed (tests/test_risk_input.py)
+- claude-diff r1 F2 [blocker] typed text while a modifier is held is never checked, so a host bind can fire => fixed (tests/test_risk_input.py)
+- claude-diff r1 F3 [blocker] close combos with extra modifiers (Ctrl+Shift+W, Ctrl+Shift+Q) and Ctrl+F4 do not ask => fixed (tests/test_risk_input.py)
+- claude-diff r1 F4 [blocker] disguised names (zero-width, full-width, Cyrillic, accents, math letters) do not ask => fixed (tests/test_risk_words.py)
+- claude-diff r1 F5 Space on a non-button control named Delete, and Enter on a link in a risky dialog, do not ask => rejected: the plan's rule names focused buttons; widening it is a follow-up, not a fix to this build
+- claude-diff r1 F6 plain Delete asks on every press in a terminal or word processor => rejected: errs toward asking
+- claude-diff r1 F7 the word tables miss some words and ask on some harmless ones => rejected: the approved spec copies Freefall's words; docs/usage.md lists what is not covered
+- claude-diff r1 F8 guest case (c) would pass without the gate's focus wait => rejected: it proves the outcome the plan names; the wait itself is covered by the unit tests
