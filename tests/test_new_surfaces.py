@@ -38,6 +38,7 @@ class NewSurfaces(Base):
                 self.assertEqual(caught.exception.details['blocking'], [
                     dict(address=TOAST, namespace='toast', interactivity=row.get('interactivity'))])
                 self.assertIn('wait --layer <namespace> --absent', str(caught.exception))
+                self.assertIn('--window <its address>', str(caught.exception))
                 self.assertEqual(typed(self.helper), [])
 
     def test_returned_toast(self):
@@ -59,6 +60,8 @@ class NewSurfaces(Base):
             self.send(PANEL)
         self.assertEqual(caught.exception.details['blocking'], [
             dict(address=TOAST, namespace='toast', interactivity=1)])
+        self.assertIn('wait --layer <namespace> --absent', str(caught.exception))
+        self.assertIn('--window <its address>', str(caught.exception))
         self.assertEqual(typed(self.helper), ['T hello'])
 
     def test_layer_target_missing_from_snapshot(self):

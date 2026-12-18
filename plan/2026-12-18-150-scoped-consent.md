@@ -235,8 +235,8 @@ Revert the merge commit. `baseline_windows` is an extra key in the state file th
 
 ## Evidence
 
-- 1: `PYTHONPATH=tests python3 -B -m unittest test_layer_keyboard` → OK (10 tests); full suite OK; live read-only `host.layer_keyboard()` on Hyprland 0.57 → bar, dock, frame, notifications at interactivity 0
-- 1 red: `PYTHONPATH=tests python3 -B -m unittest test_layer_keyboard` at 140ddb2 → FAILED (errors=10)
+- 1: `PYTHONPATH=tests python3 -B -m unittest test_layer_keyboard` → OK (5 tests); full suite OK; live read-only `host.layer_keyboard()` on Hyprland 0.57 → bar, dock, frame, notifications at interactivity 0
+- 1 red: `PYTHONPATH=tests python3 -B -m unittest test_layer_keyboard` at 140ddb2 with the step 1 worktree's new test file copied in → FAILED (errors=10, one per test and subtest: no `layer_keyboard`)
 - 2: `PYTHONPATH=tests python3 -B -m unittest test_new_surfaces test_handoff test_layer_typing test_verified_input test_observation_policy` → OK (111 tests); full suite OK (959); live: `host.layer_keyboard()` and `host.layers()` give identical addresses and levels on Hyprland 0.57
 - 2 red: `PYTHONPATH=tests python3 -B -m unittest test_new_surfaces` at c020550 → FAILED (failures=2, errors=6)
 - 5: `PYTHONPATH=tests python3 -B -m unittest test_grant_scope` → OK (5 tests; the static set of `_ended` reasons matches the plan's list); full suite OK
@@ -256,3 +256,14 @@ Revert the merge commit. `baseline_windows` is an extra key in the state file th
 - codex r1 F7 the moved-window test assumed translated points; the hidden-workspace hint was undefined => fixed (step 4: explicit points on each output, old point refuses; `hidden` selected only for an existing target on a non-visible workspace)
 - codex r1 F8 `ctl` inherits stdin and retries; the snippet did not filter mapped => fixed (step 1: its own subprocess call with stdin DEVNULL and a 1 s timeout; the snippet filters `l.mapped`)
 - codex r1 F9 step 0 had no tier; coder reasons; step 4's control.py edit; step 7 deps => fixed (prerequisites section; coder reasons restated; step 4 depends on 2; step 7 depends on 2–6)
+- codex-diff r1: 7 findings
+- codex-diff r1 F1 [blocker] test_grant_scope's ast check ignored events outside the allowlist and skipped set_owner's variable event => fixed (manager commit after 3d5498f: events traced to their literal sources; unresolved expressions fail)
+- codex-diff r1 F2 [blocker] the tool sweep called tools with empty arguments, so handlers never ran, and only the final owner was sampled => fixed (valid arguments per tool under a fresh grant; every state write checked for pending)
+- codex-diff r1 F3 the tool sweep could read a live accessibility bus or Hyprland => fixed (read seams stubbed; unexpected subprocess calls blocked)
+- codex-diff r1 F4 the driven endings did not check which reason reached the revocation path; pending expiry was driven on a grant => fixed (reason asserted at _finish_revocation; pending expiry and denial driven separately)
+- codex-diff r1 F5 layer_keyboard raised UnicodeDecodeError instead of returning None => fixed (host.py; regression test)
+- codex-diff r1 F6 the mapped-only filter was not pinned independently of the production constant => fixed (test_layer_keyboard checks the Lua text)
+- codex-diff r1 F7 step 1 Evidence gave 10 tests and a red run against a file absent at 140ddb2 => fixed (Evidence lines corrected)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 an unplanned wording change in run_batch's delivery note => fixed (recorded under Deviations)
+- agy-diff r1 F2 test_new_surfaces checked only half of the hint and not the rival refusal's hint => fixed (both hints asserted on both refusals)

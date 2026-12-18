@@ -28,7 +28,11 @@ class LayerKeyboardTests(unittest.TestCase):
             result = host.layer_keyboard()
 
         self.assertEqual(seen['argv'], ['hyprctl', '--instance', 'sig-123', 'repl', host.LAYER_KEYBOARD_LUA])
-        self.assertEqual(seen['argv'][-2:], ['repl', host.LAYER_KEYBOARD_LUA])
+        self.assertIn(
+            'if l.mapped then o[#o+1]=tostring(l.address).."|"..tostring(l.namespace)'
+            '.."|"..tostring(l.layer).."|"..tostring(l.keyboard_interactivity)',
+            seen['argv'][-1],
+        )
         self.assertIs(seen['kwargs'].get('stdin'), subprocess.DEVNULL)
         self.assertEqual(seen['kwargs'].get('timeout'), 1.0)
         self.assertEqual(result, [
@@ -73,6 +77,12 @@ class LayerKeyboardTests(unittest.TestCase):
             raise subprocess.TimeoutExpired(argv, 1.0)
 
         with patch.dict(host.os.environ, {host.SIG: 'sig-123'}), patch.object(host.subprocess, 'run', fake_run):
+            self.assertIsNone(host.layer_keyboard())
+
+    def test_decode_error_returns_none(self):
+        error = UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
+        with patch.dict(host.os.environ, {host.SIG: 'sig-123'}), patch.object(
+                host.subprocess, 'run', side_effect=error):
             self.assertIsNone(host.layer_keyboard())
 
 

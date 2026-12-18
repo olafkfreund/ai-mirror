@@ -412,7 +412,7 @@ def layer_keyboard() -> list[dict] | None:
             text=True,
             timeout=1.0,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None
     if result.returncode:
         return None
