@@ -62,6 +62,30 @@ class AudioConsent(Base):
                 self.fail('cancelled audio recording')
         self.assertEqual(audio._load(), {})
 
+    def test_playback_is_refused_while_an_ask_is_pending(self):
+        # Written by hand: the two request kinds share one dialog, so only one may wait (#144).
+        state = control.read_state()
+        path = control.root() / 'ask.json'
+        control.atomic_write_json(path, {
+            'id': 'ask', 'generation': self.generation, 'instance': state['instance'],
+            'holder': state['held_by'], 'phase': 'pending', 'deadline': control.monotonic() + 30})
+        before = path.read_text()
+        with patch.object(audio, '_wait', lambda _: audio.ui('deny', audio._load()['id'])):
+            with self.assertRaises(control.MirrorError) as caught:
+                with audio.consent(1, self.generation):
+                    self.fail('unapproved audio recording')
+        self.assertEqual(caught.exception.code, 'busy', 'playback is refused while an ask is pending')
+        self.assertEqual(audio._load(), {})
+        self.assertEqual(path.read_text(), before)
+
+    def test_an_ask_past_its_deadline_does_not_block_playback(self):
+        path = control.root() / 'ask.json'
+        control.atomic_write_json(path, {'id': 'old', 'phase': 'pending', 'deadline': control.monotonic() - 1})
+        with patch.object(audio, '_wait', self.approve), patch.object(audio, '_overlay_mapped', return_value=True):
+            with audio.consent(1, self.generation):
+                pass
+        self.assertFalse(path.exists())
+
     def test_overlay_confirmation_is_not_an_mcp_tool(self):
         result = mcp.call_tool('_audio-ui', {'action': 'confirm', 'id': 'fixture'})
         self.assertTrue(result['isError'])

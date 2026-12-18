@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import fcntl
 import json
-import math
 import os
 import re
 import select
@@ -892,6 +891,33 @@ def helper_binary() -> str:
     raise MirrorError('unavailable', 'ai-mirror-input helper not found (install the flake package or build src/ai_mirror_input)')
 
 
+# Keys an earlier batch left down (#144): the next batch is judged with them, so key_down CTRL in
+# one call and ENTER in the next is still Ctrl+Enter. They are only as real as the helper process
+# that holds them, so they are remembered for one generation AND one process: a helper that died or
+# was replaced holds nothing, whatever was recorded.
+_HELD: tuple[int | None, object, frozenset[str]] = (None, None, frozenset())
+
+
+def held_keys(generation: int) -> set[str]:
+    held_generation, process, keys = _HELD
+    if held_generation != generation or HELPER.proc is not process:
+        return set()
+    if process is not None and (process.poll() is not None or process.stdin.closed):
+        return set()
+    return set(keys)
+
+
+def commit_held(generation: int, keys) -> None:
+    """Remember what a batch left down. Only for a batch that was delivered in full."""
+    global _HELD
+    _HELD = (generation, HELPER.proc, frozenset(keys))
+
+
+def clear_held() -> None:
+    global _HELD
+    _HELD = (None, None, frozenset())
+
+
 class Helper:
     """One ai-mirror-input process. Closing its stdin makes it release everything and exit."""
 
@@ -962,6 +988,7 @@ class Helper:
         return ack.decode('utf-8', 'replace')
 
     def cancel(self) -> None:
+        clear_held()  # the helper releases every key here: a question, a failed batch, a cancelled one
         if self.running:
             try:
                 self.cmd('C')
@@ -970,6 +997,7 @@ class Helper:
 
     def abort(self) -> None:
         """Signal-safe: close stdin; the helper releases held input on EOF and exits."""
+        clear_held()
         # The unbuffered pipe can be closed by a signal during a write.
         self.aborted = True
         proc = self.proc
@@ -1375,8 +1403,12 @@ def _recheck_line(line, window, layout, target, buttons, generation, cancel, rel
 
 def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
               window: str | None = None, owners: list[int] | None = None,
-              frame: dict | None = None, *, cancel=None, mark_targets=None) -> dict:
+              frame: dict | None = None, *, cancel=None, mark_targets=None, held=None) -> dict:
     """Run encoded input; recheck ownership and focus before every line, release on any failure.
+
+    `held` is what the caller assumed is held down when it judged these lines
+    (#144). If the helper that will deliver them holds something else -- it
+    had to be started again -- nothing is sent and `held_changed` is raised.
 
     `window` follows `helper` rather than preceding it because callers already
     pass the helper positionally. `owners` (from `encode(..., with_owners=True)`)
@@ -1410,6 +1442,9 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
         else:
             helper.start(box)
         helper.bind(generation)
+        if held is not None and held_keys(generation) != set(held):
+            raise MirrorError('held_changed', 'the input helper was restarted and released the keys held '
+                                              'from an earlier batch; nothing was sent')
         ox, oy = box[:2] if box else helper.origin
         for line in lines:
             require_agent(generation)
@@ -1673,18 +1708,18 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         private = [row for row in rows if privacy.of(row) and
                    (row.get('pinned') or row.get('workspace') is None or str(row['workspace']) in visible)]
         if not private:
-            return []
+            return [], rows, visible
         # A missing cursor makes every intersecting box refuse without a desktop probe.
         if privacy.maskable(area, private, None, None) == []:
-            return []
+            return [], rows, visible
         if not (mask_private and events.RUNNING and events.held(state) and events.caught_up()):
             raise MirrorError('sensitive', 'a private window is visible or its geometry is unknown')
         boxes = privacy.maskable(area, private, host.focused_address(), host.cursor_position())
         if isinstance(boxes, str):
             raise MirrorError('sensitive', boxes)
-        return boxes
+        return boxes, rows, visible
 
-    boxes = check_area() if window is None else []
+    boxes, rows, visible = check_area() if window is None else ([], None, None)
     padded = [[u-2, v-2, w+4, h+4] for u, v, w, h in boxes]
     options = target or ['-g', f'{x},{y} {width}x{height}']
     scale = 1.0
@@ -1694,6 +1729,9 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         scale = min(4.0 if region is not None and max(width, height) <= 960 else 1.0, max_size / max(width, height))
         options += ['-s', str(scale)]
     dest.parent.mkdir(parents=True, exist_ok=True)
+    from . import mask
+    password, pw_status = mask.password_boxes(area, windows=rows, visible=visible, window=window)
+    buffered = bool(marks or boxes or password)
     host.check_display()
     if boxes:
         start = time.monotonic()
@@ -1709,17 +1747,16 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         if process.returncode:
             raise MirrorError('unavailable', 'grim capture failed')
     else:
-        sink = ['-t', 'ppm', '-'] if marks else [str(dest)]
-        result = subprocess.run(['grim', *options, *sink], capture_output=True, text=not marks, timeout=30,
+        sink = ['-t', 'ppm', '-'] if buffered else ['-']
+        result = subprocess.run(['grim', *options, *sink], capture_output=True, text=False, timeout=30,
                                 stdin=subprocess.DEVNULL)
         if result.returncode:
             raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
-        if marks:
-            ppm = result.stdout
+        ppm = result.stdout
 
     def check_capture():
         if window is None:
-            if check_area() != boxes:
+            if check_area()[0] != boxes:
                 raise MirrorError('sensitive', 'private windows changed during capture')
             if boxes:
                 if not events.caught_up():
@@ -1743,31 +1780,23 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         if track_layout and (window is not None and after != prepared or _live_pointer_layout() != layout):
             raise MirrorError('stale_frame', 'desktop layout or window changed during capture')
 
-    try:
+    check_capture()
+    password_after, pw_status = mask.after_capture(area, password, pw_status, window=window)
+    if password_after and not buffered:
+        raise MirrorError('sensitive', 'a password field appeared during capture')
+    excluded = padded + password_after
+    if excluded:
+        ppm = mask.paint_ppm(ppm, excluded, area)
+    if boxes:
+        extra['masked'] = [{'class': '<withheld>', 'box': box} for box in boxes]
+    if marks:
+        pixels, extra['marks'] = _marked_capture(ppm, area, window, marks, excluded)
+        pw, ph = struct.unpack('>II', pixels[:8])
+        ppm = f'P6\n{pw} {ph}\n255\n'.encode() + pixels[8:]
+        if excluded:
+            ppm = mask.paint_ppm(ppm, excluded, area)
         check_capture()
-        masks = []
-        if boxes:
-            pixels = image.read_ppm(ppm)
-            pw, ph = struct.unpack('>II', pixels[:8])
-            for u, v, w, h in padded:
-                left, top = (u-x)*pw//width, (v-y)*ph//height
-                right, bottom = math.ceil((u+w-x)*pw/width), math.ceil((v+h-y)*ph/height)
-                masks.append([left, top, right-left, bottom-top])
-                pixels = image.fill(pixels, masks[-1])
-            extra['masked'] = [{'class': '<withheld>', 'box': box} for box in boxes]
-            if marks:
-                ppm = f'P6\n{pw} {ph}\n255\n'.encode() + pixels[8:]
-        if marks:
-            pixels, extra['marks'] = _marked_capture(ppm, area, window, marks, padded)
-            for mask in masks:
-                pixels = image.fill(pixels, mask)
-            check_capture()
-    except Exception:
-        if not marks and not boxes:
-            dest.unlink(missing_ok=True)
-        raise
-    if marks or boxes:
-        dest.write_bytes(image.to_png(pixels))
+    dest.write_bytes(image.to_png(image.read_ppm(ppm)) if buffered else ppm)
     if track_layout:
         extra['_layout'] = layout
         if window is not None:
@@ -1776,7 +1805,7 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         image_width, image_height = struct.unpack('>II', png.read(24)[16:24])
     return {'path': str(dest), 'generation': state.get('generation', 0), 'owner': state.get('owner', 'off'),
             'width': image_width, 'height': image_height, 'region': [x, y, width, height],
-            'output': name, 'scale': scale, **extra}
+            'output': name, 'scale': scale, 'password_fields': pw_status, **extra}
 
 
 def _grim_stdout(stable=None, scale=None, *, options=None):
@@ -1824,18 +1853,22 @@ def comparison_capture(window: str, max_size: int = 1280) -> tuple[dict, bytes, 
         raise ValueError('comparison max_size must be 320–1280')
     layout = _live_pointer_layout()
     before = _window_capture(window)
-    _, _, width, height = before['region']
+    rect = tuple(before['region'])
+    _, _, width, height = rect
     scale = min(1.0, max_size / max(width, height))
+    from . import mask
+    boxes, pw_status = mask.password_boxes(rect, window=window)
     ppm = _read_ppm(_grim_stdout(before['stable_id'], scale))
     after = _window_capture(window)
     if after != before or _live_pointer_layout() != layout:
         raise MirrorError('unavailable', 'window changed during capture')
     try:
-        img = image.read_ppm(ppm)
+        boxes, pw_status = mask.after_capture(rect, boxes, pw_status, window=window)
+        img = image.read_ppm(mask.paint_ppm(ppm, boxes, rect) if boxes else ppm)
     except ValueError as exc:
         raise MirrorError('unavailable', f'grim returned an invalid PPM: {exc}') from None
     image_width, image_height = struct.unpack('>II', img[:8])
     if not 0 < image_width <= max_size or not 0 < image_height <= max_size:
         raise MirrorError('unavailable', 'grim returned invalid PPM dimensions')
     return {**before, '_target': before, '_layout': layout, 'width': image_width,
-            'height': image_height, 'scale': scale}, image.to_png(img), img
+            'height': image_height, 'scale': scale, 'password_fields': pw_status}, image.to_png(img), img

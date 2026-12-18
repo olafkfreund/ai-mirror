@@ -21,6 +21,8 @@ Item {
   property var command: null        // the Widget's Command; one process at a time is plenty
   readonly property bool opened: request !== null
   readonly property bool playback: request !== null && typeof request.seconds === "number"
+  // An ask (#144): one risky action waits for a yes. It keeps the grant either way.
+  readonly property bool asking: request !== null && typeof request.reason === "string"
   property bool ready: false
   property bool pointerArmed: false
   property var pointerStart: null
@@ -34,7 +36,7 @@ Item {
       command.run(["_audio-ui", mode, String(request.id)])
       return
     }
-    var argv = ["control", mode, String(request.id), "--via", via]
+    var argv = [asking ? "_ask-ui" : "control", mode, String(request.id), "--via", via]
     if (via === "dialog-key") argv.push("--key", String(key), "--mods", String(mods))
     command.run(argv)
   }
@@ -118,15 +120,29 @@ Item {
 
           Text {
             width: parent.width
-            text: root.playback ? "Allow desktop playback capture?" : "Let an AI agent use this desktop?"
+            text: root.playback ? "Allow desktop playback capture?"
+                : root.asking ? "Let the agent do this?" : "Let an AI agent use this desktop?"
             color: root.appearance.foreground
             font { family: root.appearance.fontFamily; pixelSize: root.appearance.titleSize; bold: true }
             textFormat: Text.PlainText
           }
           Text {
+            // What the agent is about to press. The name comes from an app, so it is shown as typed.
+            width: parent.width
+            visible: root.asking
+            wrapMode: Text.Wrap
+            text: root.asking ? root.request.role + ": " + root.request.name : ""
+            color: root.appearance.foreground
+            font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize; bold: true }
+            textFormat: Text.PlainText
+          }
+          Text {
             width: parent.width
             wrapMode: Text.WordWrap
-            text: root.playback
+            text: root.asking
+                ? root.request.reason + "\n\nNo, or no answer, means it is not done. The agent keeps control; "
+                  + root.killKey + " takes it back.  ·  expires in " + root.secondsLeft + "s"
+                : root.playback
                 ? "Capture " + root.request.seconds + " seconds of desktop playback, including other apps and calls. "
                   + root.killKey + " stops it. This request expires in " + root.secondsLeft + "s."
                 : "It will have your keyboard and mouse, and can do anything you can do. "
@@ -149,6 +165,7 @@ Item {
             spacing: root.appearance.spacing
             Text {
               text: "  Deny (Esc)  "
+              textFormat: Text.PlainText
               color: root.appearance.selected
               font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize; bold: true }
               padding: root.appearance.smallGap
@@ -156,6 +173,7 @@ Item {
             }
             Text {
               text: "  Allow (A)  "
+              textFormat: Text.PlainText
               color: root.appearance.urgent
               font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize }
               padding: root.appearance.smallGap

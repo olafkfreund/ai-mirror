@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 from contextlib import contextmanager
 
-from . import host, privacy
+from . import host, mask, privacy
 from .control import MirrorError, capture_budget
 
 SCALE = 2  # grim -s 2: tesseract reads small UI text better upscaled
@@ -116,9 +116,18 @@ def capture(region, stable=None, *, scale=SCALE, deadline=None):
     return grim.stdout
 
 
-def _recognise(region, engine, language, stable=None, *, deadline=None):
+def masked_capture(region, stable, window, scene, *, scale=SCALE, deadline=None):
+    rows, shown = scene or (None, None)
+    rect = tuple(region)
+    boxes, status = mask.password_boxes(rect, windows=rows, visible=shown, window=window, deadline=deadline)
+    ppm = capture(region, stable, scale=scale, deadline=deadline)
+    boxes, status = mask.after_capture(rect, boxes, status, window=window, deadline=deadline)
+    return (mask.paint_ppm(ppm, boxes, rect) if boxes else ppm), status
+
+
+def _recognise(region, engine, language, stable=None, *, deadline=None, window=None, windows=None, visible=None):
     try:
-        ppm = capture(region, stable, deadline=deadline)
+        ppm, pw_status = masked_capture(region, stable, window, (windows, visible), deadline=deadline)
         options = ['-l', language] if language is not None else []
         done = subprocess.run([engine[0], 'stdin', '-', *engine[1:], *options, '--psm', '11', 'tsv'],
                               input=ppm,
@@ -127,7 +136,7 @@ def _recognise(region, engine, language, stable=None, *, deadline=None):
         raise MirrorError('unavailable', 'ocr timed out; read a smaller region or one window') from None
     if done.returncode:
         raise MirrorError('unavailable', 'tesseract failed to read the capture')
-    return done.stdout.decode('utf-8', 'replace')
+    return done.stdout.decode('utf-8', 'replace'), pw_status
 
 
 @contextmanager
@@ -141,30 +150,32 @@ def capture_guard(region, stable, capture_watch, deadline):
         def budget():
             return {'timeout': capture_budget(deadline)} if deadline is not None else {}
 
-        refusal = privacy.refuse(tuple(region), host.windows(**budget()), host.visible_workspaces(**budget()))
+        rows, shown = host.windows(**budget()), host.visible_workspaces(**budget())
+        refusal = privacy.refuse(tuple(region), rows, shown)
         if refusal:
             raise MirrorError('sensitive', refusal)
-    check_area()
-    yield
+        return rows, shown
+    yield check_area()
     check_area()
     if check_opened:
         check_opened(stable is not None)
 
 
 def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None,
-         capture_watch=None, stable: str | None = None, *, deadline=None) -> dict:
+         capture_watch=None, stable: str | None = None, *, deadline=None, window=None) -> dict:
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError('limit must be 1–200')
     if language is not None and not _valid_language(language):
         raise ValueError('language must be one OCR model such as eng or deu')
     engine = _tesseract()
-    with capture_guard(region, stable, capture_watch, deadline):
+    with capture_guard(region, stable, capture_watch, deadline) as scene:
         if language is not None and language not in _installed_languages(engine):
             raise MirrorError('unavailable', f'OCR language {language!r} is not installed. '
                               'Run ai-mirror doctor to list the installed models.')
         budget = {'deadline': deadline} if deadline is not None else {}
-        tsv = _recognise(region, engine, language, stable, **budget)
+        windows, visible = scene or (None, None)
+        tsv, pw_status = _recognise(region, engine, language, stable, window=window, windows=windows, visible=visible, **budget)
     lines = parse(tsv, (region[0], region[1]))
     if find:
         lines = match(lines, find)
-    return {'lines': lines[:limit], 'region': region, 'engine': 'tesseract'}
+    return {'lines': lines[:limit], 'region': region, 'engine': 'tesseract', 'password_fields': pw_status}

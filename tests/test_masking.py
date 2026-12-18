@@ -2,7 +2,7 @@ import os
 from unittest.mock import Mock, patch
 
 from test_invariants import Base, grant
-from ai_mirror import a11y, control, events, host, image, mcp, ocr
+from ai_mirror import a11y, control, events, host, image, mask, mcp, ocr
 
 
 class Masking(Base):
@@ -11,6 +11,7 @@ class Masking(Base):
         self.private = dict(address='0xa', private='password', workspace='1', at=[-76, 4],
                             size=[4, 4], floating=False, pinned=False, fullscreen=0)
         self.rows = [self.private]
+        self.password = self.enterContext(patch.object(mask, 'password_boxes', return_value=([], 'none')))
         self.dest = control.root() / 'masked.png'
         self.ppm = b'P6\n320 80\n255\n' + b'\xff' * (320*80*3)
         self.read_state = control.read_state
@@ -125,8 +126,9 @@ class Masking(Base):
 
     def test_masked_pixels_and_marks(self):
         self.rows.append(dict(address='0xb', workspace='1', at=[-80, 0], size=[80, 20]))
+        self.password.return_value = ([(-50, 2, 2, 2)], 'hidden')
         mark = dict(box=[-76, 4, 3, 3], address='0xb', name='Secret')
-        with patch.object(a11y, 'interactive_in', return_value=[mark]), patch.object(host, 'layers', return_value=[]), \
+        with patch.object(a11y, 'interactive_in', return_value=[mark, dict(mark, box=[-50, 2, 2, 2])]), patch.object(host, 'layers', return_value=[]), \
              patch.object(host, 'window_at', return_value=('0xb', None)), patch.object(ocr, '_tesseract', return_value=['ocr']):
             watch = Mock()
             result = self.capture(marks='ocr', capture_watch=watch)
@@ -134,5 +136,7 @@ class Masking(Base):
         self.assertEqual(result['marks'], {})
         self.assertEqual(result['masked'][0]['class'], '<withheld>')
         expected = image.fill(image.read_ppm(self.ppm), [8, 8, 32, 32])
+        self.assertEqual(result['password_fields'], 'hidden')
+        expected = image.fill(expected, [120, 8, 8, 8])
         self.assertEqual(image.read_ppm(self.ocr_input), expected)
         self.assertEqual(self.dest.read_bytes(), image.to_png(expected))

@@ -5,12 +5,15 @@ from contextlib import contextmanager
 from functools import partial
 from itertools import count
 from pathlib import Path
+import re
 import select
 import shlex
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 
@@ -290,6 +293,284 @@ def exercise_unattended(call, events):
     assert dialog_closed() and approval_opens(events) == 0, "unattended input opened a dialog"
 
 
+def show_form(decorated=False):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, Gtk
+
+    window = Gtk.Window(title="Fixture form")
+    window.set_decorated(decorated)
+    if decorated:
+        # Hyprland sends the maximized hint even to floating windows. Keep GTK's CSD shadow.
+        def keep_shadow(_widget, event):
+            return bool(event.changed_mask & Gdk.WindowState.MAXIMIZED)
+        window.connect("window-state-event", keep_shadow)
+        window.set_titlebar(Gtk.HeaderBar(title="Fixture form"))
+        window.set_default_size(340, 160)
+        window.set_resizable(False)  # Hyprland floats fixed-size windows.
+    fixed = Gtk.Fixed()
+    entry = Gtk.Entry(visibility=False, text="fixture-only")
+    entry.set_size_request(220, 48)
+    css = Gtk.CssProvider()
+    css.load_from_data(b"decoration { box-shadow: 0 4px 12px 4px rgba(0,0,0,0.5); } "
+                       b"window { background: white; } entry { background: magenta; "
+                       b"border: none; border-radius: 0; box-shadow: none; }")
+    Gtk.StyleContext.add_provider_for_screen(window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    fixed.put(entry, 40, 40)
+    window.add(fixed)
+    window.show_all()
+    Gtk.main()
+
+
+def check_form_pixels(call, args, options, box):
+    from gi.repository import GdkPixbuf
+
+    def pixels(image):
+        data = image.get_pixels()
+        stride, channels = image.get_rowstride(), image.get_n_channels()
+
+        def rgb(x, y):
+            start = stride * y + channels * x
+            return data[start:start + 3]
+
+        return rgb
+
+    # Locate the actual painted entry independently of AT-SPI and the masking code.
+    raw = root / "form-raw.png"
+    subprocess.run(["grim", *options, str(raw)], check=True, timeout=5)
+    baseline = GdkPixbuf.Pixbuf.new_from_file(str(raw))
+    before = pixels(baseline)
+    magenta = [(x, y) for y in range(baseline.get_height()) for x in range(baseline.get_width())
+               if before(x, y) == b"\xff\x00\xff"]
+    assert magenta, f"missing GTK entry in raw capture {args}"
+    xs, ys = zip(*magenta)
+    left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
+    assert (right - left + 1, bottom - top + 1) == (220, 48), (left, top, right, bottom)
+    assert 0 < left and right + 1 < baseline.get_width() and 0 < top and bottom + 1 < baseline.get_height()
+
+    shot = call("screenshot", **args, image=False)
+    image = GdkPixbuf.Pixbuf.new_from_file(shot["path"])
+    assert (image.get_width(), image.get_height()) == (baseline.get_width(), baseline.get_height())
+    after = pixels(image)
+    lit = sum(after(x, y) != bytes(3) for y in range(top, bottom + 1) for x in range(left, right + 1))
+    detail = (f"{args}: entry at {(left, top)}, AT-SPI {box}, image {image.get_width()}x{image.get_height()}, "
+              f"password_fields={shot['password_fields']}")
+    assert not lit, f"{detail}: {lit} non-black entry pixels"
+    for x, y in [(left - 1, top + 24), (right + 1, top + 24), (left + 110, top - 1), (left + 110, bottom + 1)]:
+        assert min(after(x, y)) > 180, f"{detail}: expected light pixel at {(x, y)}"
+    assert shot["password_fields"] == "hidden", shot
+    print(f"{detail}: entry black, four edges light")
+
+
+def check_form(call, decorated=False):
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from ai_mirror import a11y
+
+    wire = tempfile.TemporaryFile(mode="w+")
+    form = subprocess.Popen(["fixture-form", "show-decorated-form" if decorated else "show-form"],
+                            env={**os.environ, "WAYLAND_DEBUG": "client"}, stderr=wire)
+    try:
+        window = wait_for(lambda: next((w for w in call("windows")["windows"]
+                                        if w["title"] == "Fixture form"), None), "mapped GTK form")
+        rows = wait_for(lambda: call("a11y_find", role="password text")["nodes"], "GTK entry")
+        row, = rows
+        acc, atspi = a11y.resolve(row["id"])
+        ext = acc.get_component_iface().get_extents(atspi.CoordType.WINDOW)
+        box = (ext.x, ext.y, ext.width, ext.height) if ext else None
+        if decorated:
+            assert window["floating"] and window["fullscreen"] == 0, window
+        else:
+            assert box == (40, 40, 220, 48), box
+        wx, wy = window["at"]
+        width, height = window["size"] if decorated else (280, 100)
+        check_form_pixels(call, {"region": [wx, wy, width, height]},
+                          ["-g", f"{wx},{wy} {width}x{height}"], box)
+        if decorated:
+            check_form_pixels(call, {"window": window["address"]}, ["-T", window["stableId"]], box)
+            # A positive final xdg geometry origin proves GTK kept the shadow after mapping.
+            wire.seek(0)
+            geometries = re.findall(r"set_window_geometry\((\d+), (\d+), (\d+), (\d+)\)", wire.read())
+            assert geometries and all(int(n) > 0 for n in geometries[-1][:2]), geometries
+            print("GTK shadow retained, xdg window geometry", geometries[-1])
+    finally:
+        form.terminate()
+        form.wait(timeout=5)
+        wire.close()
+
+
+# -- #144 step 9: the focus round trip of a risky batch, against the real dialog and a real GTK text field.
+
+ask_path = state_path.with_name("ask.json")
+TEXT = "one\ntwo"
+
+
+def typed(name):
+    return (root / f"ask-{name}.txt").read_text()
+
+
+def show_text(name):
+    """A window with one multi-line text field. Every change of its text is written to a file."""
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    window = Gtk.Window(title=f"Fixture {name}")
+    window.set_default_size(300, 200)
+    view = Gtk.TextView()
+    buffer = view.get_buffer()
+    target = root / f"ask-{name}.txt"
+
+    def changed(_buffer):
+        target.write_text(buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True))
+
+    buffer.connect("changed", changed)
+    window.add(view)
+    window.show_all()
+    view.grab_focus()
+    changed(buffer)
+    Gtk.main()
+
+
+def pending_ask():
+    try:
+        return json.loads(ask_path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def active_window():
+    return json.loads(subprocess.check_output(["hyprctl", "activewindow", "-j"], text=True, timeout=2)).get("address")
+
+
+def ask_case(call, marker, error, before, during=None, **arguments):
+    """Send one batch that must ask. The driver answers in the dialog once `marker` exists."""
+    box = {}
+
+    def run():
+        try:
+            box["reply"] = call("input", error=error, **arguments)
+        except BaseException as exc:  # noqa: BLE001 - handed to the main thread
+            box["failed"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    wait_for(lambda: pending_ask() or box, "the question, or the batch's own reply")
+    request = pending_ask()
+    assert request and not box and (typed("notes"), typed("other")) == before, (
+        f"a pending ask exists before the text arrives: ask={request}, reply={box}, "
+        f"notes={typed('notes')!r}, other={typed('other')!r}")
+    wait_for(lambda: not dialog_closed(), "the mapped ask dialog")
+    if during:
+        during()
+    (root / marker).touch()
+    thread.join(25)
+    assert not thread.is_alive(), f"the batch did not return after {marker}"
+    if "failed" in box:
+        raise box["failed"]
+    wait_for(dialog_closed, "dismissed ask dialog")
+    return request, box["reply"]
+
+
+def check_ask(call):
+    from ai_mirror import a11y, host
+
+    pending = call("control", mode="agent")
+    assert pending["owner"] == "pending", pending
+    wait_for(lambda: not dialog_closed(), "mapped grant dialog")
+    (root / "ask-grant-request").touch()
+    generation = wait_for(lambda: owner("agent"), "dialog grant")["generation"]
+    wait_for(dialog_closed, "dismissed grant dialog")
+    apps = [subprocess.Popen(["fixture-form", "show-text", name]) for name in ("other", "notes")]
+    try:
+        def address(name):
+            return next((w["address"] for w in call("windows")["windows"] if w["title"] == f"Fixture {name}"), None)
+
+        notes = wait_for(lambda: address("notes"), "mapped notes window")
+        other = wait_for(lambda: address("other"), "mapped other window")
+        wait_for(lambda: (root / "ask-notes.txt").is_file() and (root / "ask-other.txt").is_file(), "text files")
+        call("window", action="focus", generation=generation, address=notes)
+        batch = dict(generation=generation, window=notes, actions=[{"type": "type", "text": TEXT}])
+
+        # (a) yes: the question comes first, and the text then arrives in the window it was meant for.
+        request, reply = ask_case(call, "ask-yes-request", False, ("", ""), **batch)
+        assert reply["acked"] == 3, reply  # the text, Enter, the text
+        wait_for(lambda: typed("notes") == TEXT, f"the text in the notes window, got {typed('notes')!r}")
+        assert typed("other") == "", typed("other")
+        wait_for(lambda: audit_has("ask-confirmed", "dialog-key", rule="input"), "audited yes")
+        print(f"(a) yes: asked as {request['role']!r} before any text, then {TEXT!r} arrived in the notes window",
+              flush=True)
+
+        # How long the gate's focus read takes on a real GTK application (step 7 left this unmeasured).
+        wait_for(lambda: active_window() == notes, "focus back on the notes window")
+        times = []
+        for _ in range(20):
+            start = time.perf_counter()
+            focus = a11y.focused(notes)
+            times.append((time.perf_counter() - start) * 1000)
+        assert focus and focus["multi_line"], focus
+        times.sort()
+        print(f"a11y.focused on the GTK text window: median {times[10]:.1f} ms, min {times[0]:.1f} ms, "
+              f"max {times[-1]:.1f} ms over 20 reads; role {focus['role']!r}, identity {focus['identity']}",
+              flush=True)
+
+        # (b) no: nothing arrives, and the grant is kept.
+        request, reply = ask_case(call, "ask-no-request", True, (TEXT, ""), **batch)
+        assert reply["code"] == "declined", reply
+        time.sleep(0.7)
+        assert (typed("notes"), typed("other")) == (TEXT, ""), (typed("notes"), typed("other"))
+        assert owner("agent")["generation"] == generation, owner("agent")
+        wait_for(lambda: audit_has("ask-denied", "dialog-key", rule="input"), "audited no")
+        print(f"(b) no: {reply['code']}, nothing arrived, grant kept", flush=True)
+
+        # (c) yes, but another window was brought to the front during the question and stays there.
+        wait_for(lambda: active_window() == notes, "focus back on the notes window")
+
+        def bring_other_forward():
+            subprocess.run(["hyprctl", "dispatch", host.window_dispatch("focus", other)], check=True, timeout=5,
+                           stdout=subprocess.DEVNULL)
+
+        request, reply = ask_case(call, "ask-other-request", True, (TEXT, ""), bring_other_forward, **batch)
+        assert reply["code"] == "wrong_target", reply
+        time.sleep(0.7)
+        assert (typed("notes"), typed("other")) == (TEXT, ""), (typed("notes"), typed("other"))
+        assert active_window() == other, (active_window(), other)
+        print(f"(c) yes with another window in front: {reply['code']}, nothing arrived in either window",
+              flush=True)
+        assert call("control", mode="off")["owner"] == "off"
+    finally:
+        for app in apps:
+            app.terminate()
+        for app in apps:
+            app.wait(timeout=5)
+
+
+if sys.argv[1:2] == ["show-text"]:
+    show_text(sys.argv[2])
+    sys.exit(0)
+if sys.argv[1:] == ["check-ask"]:
+    from ai_mirror import a11y
+    a11y.ensure_enabled()
+    try:
+        with connect("ordinary") as tool:
+            check_ask(tool)
+    finally:
+        a11y.release_bus()
+    (root / "ask-passed").touch()
+    sys.exit(0)
+if sys.argv[1:] in (["show-form"], ["show-decorated-form"]):
+    show_form(sys.argv[1] == "show-decorated-form")
+    sys.exit(0)
+if sys.argv[1:] == ["check-form"]:
+    from ai_mirror import a11y
+    a11y.ensure_enabled()
+    try:
+        with connect("ordinary") as tool:
+            check_form(tool)
+            check_form(tool, decorated=True)
+    finally:
+        a11y.release_bus()
+    sys.exit(0)
 if sys.argv[1:] == ["stale"]:
     with connect("ordinary") as tool:
         exercise_stale(tool)

@@ -48,9 +48,11 @@ class DisplayBase(Base):
         if argv == ['hyprctl', 'instances', '-j']:
             return SimpleNamespace(returncode=0, stdout=json.dumps(self.instances), stderr='')
         self.ran.append(argv[0])
-        if argv[0] == 'grim' and argv[-1] != '-':
-            Path(argv[-1]).write_bytes(b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR'
+        if argv[0] == 'grim' and '-t' not in argv:
+            self.assertEqual(argv[-1], '-')
+            png = (b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR'
                                        + struct.pack('>II', 80, 60))
+            return SimpleNamespace(returncode=0, stdout=png, stderr='')
         return SimpleNamespace(returncode=0, stdout=b'header\n', stderr='')
 
     def popen(self, argv, **kw):

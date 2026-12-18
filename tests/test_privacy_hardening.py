@@ -109,13 +109,14 @@ class Capture(Base):
 
         def grim(argv, **kw):
             grabbed()
-            Path(argv[-1]).write_bytes(b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR'
+            self.assertEqual(argv[-1], '-')
+            png = (b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR'
                                        + struct.pack('>II', 800, 600))
-            return SimpleNamespace(returncode=0, stderr='')
+            return SimpleNamespace(returncode=0, stdout=png, stderr='')
 
-        def recognise(*args):
+        def recognise(*args, windows, visible, window):
             grabbed()
-            return TSV
+            return TSV, 'none'
 
         stack = (patch.object(host, 'windows', lambda *a, **k: lists.pop(0) if len(lists) > 1 else lists[0]),
                  patch.object(control.subprocess, 'run', grim), patch.object(ocr, '_recognise', recognise))
