@@ -21,6 +21,7 @@ files:
   - tests/test_image.py
   - tests/test_capture_seam.py
   - tests/test_capture_password.py
+  - tests/test_masking.py
   - tests/test_capture_comparison.py
   - tests/test_marks.py
   - tests/test_window_capture.py
