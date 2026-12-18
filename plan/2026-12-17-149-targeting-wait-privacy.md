@@ -494,6 +494,7 @@ each step's red and green runs, writes the step's docs, and commits.
 - Manager: `docs/usage.md` for steps 2–5, 7 and 8 (Where a click lands, marks, `via`, compare fields, a11y fields, the highlight switch).
 - Step 6 (Codex): it also touched `control.py`, `host.py` and `ocr.py`, to pass the remaining deadline through the shared capture path (`check_display(timeout)`, `visible_workspaces(timeout)`), and `a11y.py`. Because `wait.poll` now re-raises `sensitive` and the other gate codes, `a11y_act` readbacks go through `_poll_readback`, which keeps a refused readback after a landed action as a delivery warning. All four files are in `files:`. The CLI takes `--element`, `--text` and `--settled` as JSON; the manager wrote the docs.
 - Live checks: the installed Nixarchy shell still runs the old overlay, so O3 used this branch's `ai-mirror-overlay` package for the session. Started from a shell, it needed `QT_QUICK_BACKEND=software` (no EGL). The first O1 attempt aimed at Chromium's address bar and was refused with `wrong_target: covered`, because the `nixi-companion` layer sits over that point. That is a correct refusal; the check then used the page's own field.
+- PR B: the owner asked on 2026-12-18 to start the next wave before PR A merges. `feat/149b-mask-handoff` is therefore cut from `feat/149-targeting-wait-privacy` (PR #151), and the PR is stacked on it. Steps 10 and 11 stay with Codex as `coders:` lists; agy does the `agy-diff-b` review.
 
 ## Evidence
 
