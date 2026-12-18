@@ -112,6 +112,9 @@ class FakeAction:
 
 
 class FakeAccessible:
+    def get_process_id(self):
+        return 0
+
     def __init__(self, role, name='', *, children=(), states=('showing', 'enabled'),
                  text=None, value=None, editable=None, bounds=None, actions=()):
         self._role = role
@@ -160,6 +163,9 @@ class FakeAccessible:
 
 
 class FakeAtspi:
+    def set_timeout(self, timeout, startup_timeout):
+        self.timeout = (timeout, startup_timeout)
+
     StateType = _StateType
     CoordType = _CoordType
 

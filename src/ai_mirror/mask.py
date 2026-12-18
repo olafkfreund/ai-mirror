@@ -12,16 +12,16 @@ import time
 import zlib
 
 from . import a11y, host, privacy
-from .control import MirrorError
+from .control import MirrorError, capture_budget
 
 MAX_NODES = 2000
 MAX_SECONDS = 0.150
 MAX_DEPTH = 64
 
 
-def _a11y_enabled() -> bool:
+def _a11y_enabled(deadline=None) -> bool:
     try:
-        return all(a11y.bus_property(prop) is True for prop in a11y.A11Y_PROPS)
+        return all(a11y.bus_property(prop, **({'timeout': capture_budget(deadline, 5)} if deadline is not None else {})) is True for prop in a11y.A11Y_PROPS)
     except (MirrorError, OSError):
         return False
 
@@ -105,33 +105,36 @@ def _place_box(acc, win: dict, rect: tuple[int, int, int, int], Atspi):
 def password_boxes(rect: tuple[int, int, int, int], *,
                    windows: list[dict] | None = None,
                    visible: set[str] | None = None,
-                   window: str | None = None) -> tuple[list[tuple[int, int, int, int]], str]:
+                   window: str | None = None, deadline=None) -> tuple[list[tuple[int, int, int, int]], str]:
     """Return (boxes, status) for showing password fields inside `rect`.
 
     `status` is one of 'hidden', 'none', or 'not_checked'. Never enables AT-SPI.
     """
     try:
-        all_windows = host.windows() if windows is None else windows
+        def budget():
+            return {'timeout': capture_budget(deadline)} if deadline is not None else {}
+
+        all_windows = host.windows(**budget()) if windows is None else windows
         if window is not None:
             target = next((w for w in all_windows if w.get('address') == window), None)
             if target is None:
                 return [], 'not_checked'
             covered = [target]
         else:
-            vis = host.visible_workspaces() if visible is None else visible
+            vis = host.visible_workspaces(**budget()) if visible is None else visible
             covered = privacy.covering(rect, all_windows, vis)
     except Exception:
         return [], 'not_checked'
     if not covered:
         return [], 'none'
-    if not _a11y_enabled():
+    if not _a11y_enabled(deadline):
         return [], 'not_checked'
 
     covered_keys = {_win_key(w) for w in covered}
     boxes: list[tuple[int, int, int, int]] = []
     unplaceable = False
     incomplete = False
-    deadline = time.monotonic() + MAX_SECONDS
+    deadline = time.monotonic() + capture_budget(deadline, MAX_SECONDS)
     visited = 0
     app_name = ''
     app_pid: int | None = None
@@ -147,8 +150,8 @@ def password_boxes(rect: tuple[int, int, int, int], *,
         return False
 
     try:
-        for node_id, acc, level, Atspi, withheld in a11y._walk(None, MAX_DEPTH, enable=False,
-                                                               skip_children=skip_children, stop=stop):
+        for node_id, acc, level, Atspi, withheld, _origin in a11y._walk(None, MAX_DEPTH, enable=False,
+                                                               skip_children=skip_children, stop=stop, deadline=deadline):
             visited += 1
             if visited > MAX_NODES or time.monotonic() >= deadline:
                 incomplete = True
@@ -181,7 +184,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
                 unplaceable = True
             elif box is not None:
                 boxes.append(box)
-    except (MirrorError, OSError):
+    except (a11y._WalkStopped, MirrorError, OSError):
         return boxes, 'not_checked'
 
     if incomplete or unplaceable or out_of_time:
@@ -189,10 +192,10 @@ def password_boxes(rect: tuple[int, int, int, int], *,
     return boxes, ('hidden' if boxes else 'none')
 
 
-def after_capture(rect, boxes, status, *, window=None):
-    after, second = password_boxes(rect, window=window)
+def after_capture(rect, boxes, status, *, window=None, deadline=None):
+    after, second = password_boxes(rect, window=window, deadline=deadline)
     if not boxes and after:
-        return [], 'not_checked'  # The fast capture has already taken the unmasked frame.
+        return after, 'not_checked'
     combined = boxes + after
     if 'not_checked' in (status, second):
         return combined, 'not_checked'

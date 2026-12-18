@@ -28,6 +28,8 @@ import time
 DEFAULT_TIMEOUT = 3.0
 MAX_TIMEOUT = 30.0
 INTERVAL = 0.05
+EVENT_WAIT = 0.5
+CAUGHT_UP_CAP = 0.25
 
 
 def _ask(request: str, budget: float):
@@ -98,6 +100,16 @@ def _layout(value: str, budget: float) -> bool:
     return bool(boards) and all(k['active_keymap'] == value for k in boards)
 
 
+OWNERS = frozenset({'agent', 'off', 'pending', 'handoff'})
+
+
+def _owner(value: str, budget: float) -> bool:
+    if value not in OWNERS:
+        raise ValueError('owner must be agent, off, pending or handoff')
+    from . import control
+    return control.read_state().get('owner', 'off') == value
+
+
 PREDICATES = {
     'layer': _layers,
     'window_class': _window_class,
@@ -105,7 +117,9 @@ PREDICATES = {
     'workspace': _workspace,
     'monitor': _monitor,
     'layout': _layout,
+    'owner': _owner,
 }
+EVENT_PREDICATES = frozenset(PREDICATES) - {'owner'}
 
 
 def _focus(budget: float):
@@ -149,6 +163,8 @@ def confirmation(spec, *, cancel=None) -> tuple:
     name, value = named[0], spec[named[0]]
     if name in PREDICATES and (isinstance(value, bool) or not isinstance(value, (str, int))):
         raise ValueError(f'{name} must be a string')  # int only for workspace ids
+    if name == 'owner' and value not in OWNERS:
+        raise ValueError('owner must be agent, off, pending or handoff')
     timeout = _timeout(spec.get('timeout'))
 
     if name in PREDICATES:
@@ -220,53 +236,177 @@ def _timeout(value, default: float = DEFAULT_TIMEOUT) -> float:
     return min(seconds, MAX_TIMEOUT)
 
 
-def until(args: dict | None = None, *, cancel=None) -> dict:
-    """Poll one predicate until it holds, or the deadline passes."""
+def _events_eligible(recorder, left: float) -> bool:
+    if recorder is None:
+        return False
+    from . import control, events
+    return (events.RUNNING
+            and events.held(control._load())
+            and events.caught_up(min(CAUGHT_UP_CAP, left)))
+
+
+READ_INTERVALS = {'element': 0.25, 'text': 0.5, 'settled': INTERVAL}
+
+
+def _read_probe(name, value, cancel, can_observe, capture_watch):
+    from . import a11y, api, image
+    from .control import MirrorError
+
+    def invalid(message):
+        raise MirrorError('invalid', message)
+
+    if not isinstance(value, dict):
+        invalid(f'{name} must be an object')
+    if name == 'element':
+        if (value.keys() - {'name', 'role', 'app'}
+                or any(not isinstance(v, str) or not v.strip() for v in value.values())
+                or not (value.get('name') or value.get('role'))):
+            invalid('element needs a name or role, with an optional app')
+    else:
+        key = 'query' if name == 'text' else 'quiet_ms'
+        if value.keys() not in ({key, 'region'}, {key, 'window'}):
+            invalid(f'{name} needs {key} and exactly one of region or window')
+        if 'region' in value:
+            region = value['region']
+            if (not isinstance(region, list) or len(region) != 4
+                    or any(type(v) is not int for v in region) or min(region[2:]) <= 0):
+                invalid('region must be [x, y, width, height] with positive dimensions')
+        elif not isinstance(value['window'], str) or not value['window'].strip():
+            invalid('window must be an address')
+        if name == 'text' and (not isinstance(value[key], str) or not value[key].strip()):
+            invalid('query must be a non-empty string')
+        if name == 'settled' and (type(value[key]) is not int or not 200 <= value[key] <= 3000):
+            invalid('quiet_ms must be an integer from 200 to 3000')
+
+    previous, unchanged_since = None, None
+
+    def probe(budget):
+        nonlocal previous, unchanged_since
+        deadline = time.monotonic() + budget
+        if can_observe is not None and not can_observe():
+            raise MirrorError('observation_denied', 'desktop observation is restricted')
+        if name == 'element':
+            found = a11y.find(**value, limit=1, cancel=cancel, deadline=deadline)
+            if not found['nodes'] and (found.get('truncated') or found.get('content') is False):
+                if (cancel and cancel.is_set()) or time.monotonic() >= deadline:
+                    return False
+                raise MirrorError('unavailable', found.get('note') or 'accessibility search was incomplete')
+            return bool(found['nodes'])
+
+        capture = {key: value[key] for key in ('region', 'window') if key in value}
+        capture['_deadline'] = deadline
+        if capture_watch is not None:
+            capture['_capture_watch'] = lambda: capture_watch(deadline=deadline)
+        if name == 'text':
+            return bool(api.run('ocr', {**capture, 'find': value['query'], 'limit': 1}, cancel=cancel)['lines'])
+        current = api.run('_wait_pixels', capture, cancel=cancel)
+        now = time.monotonic()
+        fresh = (previous is None or previous['target'] != current['target']
+                 or previous['pixels'][:8] != current['pixels'][:8])
+        if fresh or image.changed_box(previous['pixels'], current['pixels']) is not None:
+            unchanged_since = now
+        previous = current
+        return now - unchanged_since >= value['quiet_ms'] / 1000
+
+    return probe
+
+
+def until(args: dict | None = None, *, cancel=None, recorder=None, can_observe=None) -> dict:
+    """Wait on one predicate until it holds, or the deadline passes."""
     args = args or {}
-    named = [k for k in PREDICATES if args.get(k) not in (None, '')]
+    kinds = PREDICATES.keys() | READ_INTERVALS.keys()
+    named = [k for k in kinds if args.get(k) not in (None, '')]
     if len(named) != 1:
         raise ValueError(
-            'wait takes exactly one of ' + ', '.join(sorted(PREDICATES))
+            'wait takes exactly one of ' + ', '.join(sorted(kinds))
             + (f'; got {sorted(named)}' if named else '; got none'))
 
     name = named[0]
-    check, value = PREDICATES[name], args[name]
+    value = args[name]
+    if name == 'owner' and value not in OWNERS:
+        raise ValueError('owner must be agent, off, pending or handoff')
     absent = bool(args.get('absent'))
     timeout = _timeout(args.get('timeout'))
 
-    result = poll(lambda budget: check(value, budget) is not absent, timeout, cancel=cancel)
+    rec = recorder if recorder is not None else args.get('_recorder')
+    if name in READ_INTERVALS:
+        from .control import MirrorError
+        if absent and name == 'settled':
+            raise MirrorError('invalid', 'absent does not apply to settled')
+        probe = _read_probe(name, value, cancel, can_observe, args.get('_capture_watch'))
+    else:
+        probe = lambda budget: PREDICATES[name](value, budget)
+    result = poll(lambda budget: probe(budget) is not absent, timeout, cancel=cancel,
+                  recorder=rec if name in EVENT_PREDICATES else None,
+                  interval=READ_INTERVALS.get(name, INTERVAL), strict=name in READ_INTERVALS)
     # `predicate` sits after `polls`, where it always has.
     return {'result': result.pop('result'), 'polls': result.pop('polls'),
             'predicate': name, **result}
 
 
-def poll(check, timeout: float, *, cancel=None) -> dict:
+def poll(check, timeout: float, *, cancel=None, recorder=None, interval=INTERVAL, strict=False) -> dict:
     """Call `check(budget)` until it is true, or the deadline passes."""
+    from .control import MirrorError
+
     started, polls = time.monotonic(), 0
+    via = 'poll'
 
     def elapsed_ms() -> int:
         return round((time.monotonic() - started) * 1000)
 
     pause = cancel.wait if cancel else time.sleep
     while not (cancel and cancel.is_set()):
+        sample_started = time.monotonic()
+        left = timeout - (sample_started - started)
+        if strict and left <= 0:
+            return {'result': 'not_confirmed', 'polls': polls, 'waited_ms': elapsed_ms(), 'via': via}
+        snap = recorder.snapshot() if recorder is not None else None
         polls += 1
         try:
             # Each probe gets only what is left of the caller's budget.
             # host.ctl otherwise allows itself ten seconds, so one slow query
             # could blow a 0.1 s deadline by two orders of magnitude.
-            held = check(max(timeout - (time.monotonic() - started), 0.1))
-        except Exception as exc:  # noqa: BLE001 - reported, never raised
+            held = check(left if strict else max(left, 0.1))
+        except Exception as exc:
+            if isinstance(exc, MirrorError) and exc.code in {
+                    'sensitive', 'not_owner', 'stale_generation', 'cancelled'}:
+                raise
+            if cancel and cancel.is_set():
+                break
+            if strict and timeout - (time.monotonic() - started) <= 0:
+                return {'result': 'not_confirmed', 'polls': polls,
+                        'waited_ms': elapsed_ms(), 'via': via}
             # "could not look" must not be reported as "looked and it was not
             # there": a caller that conflates them acts on absent evidence.
             return {'result': 'unavailable', 'polls': polls,
                     'reason': f'{type(exc).__name__}: {exc}'.strip()[:200],
-                    'waited_ms': elapsed_ms()}
-        if held:
+                    'waited_ms': elapsed_ms(), 'via': via}
+        if cancel and cancel.is_set():
+            break
+        if held and (not strict or time.monotonic() - started <= timeout):
             return {'result': 'confirmed', 'polls': polls,
-                    'waited_ms': elapsed_ms()}
+                    'waited_ms': elapsed_ms(), 'via': via}
         left = timeout - (time.monotonic() - started)
         if left <= 0:
             return {'result': 'not_confirmed', 'polls': polls,
-                    'waited_ms': elapsed_ms()}
-        pause(min(INTERVAL, left))
-    return {'result': 'cancelled', 'polls': polls, 'waited_ms': elapsed_ms()}
+                    'waited_ms': elapsed_ms(), 'via': via}
+        if _events_eligible(recorder, left):
+            if cancel and cancel.is_set():
+                break
+            left = timeout - (time.monotonic() - started)
+            if left <= 0:
+                return {'result': 'not_confirmed', 'polls': polls,
+                        'waited_ms': elapsed_ms(), 'via': via}
+            via = 'events'
+            recorder.wait_for(snap, min(EVENT_WAIT, left))
+        else:
+            if cancel and cancel.is_set():
+                break
+            left = timeout - (time.monotonic() - started)
+            if left <= 0:
+                return {'result': 'not_confirmed', 'polls': polls,
+                        'waited_ms': elapsed_ms(), 'via': via}
+            via = 'poll'
+            delay = max(0, interval - (time.monotonic() - sample_started)) if strict else interval
+            pause(min(delay, left))
+    return {'result': 'cancelled', 'polls': polls, 'waited_ms': elapsed_ms(), 'via': via}

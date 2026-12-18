@@ -7,6 +7,7 @@ from itertools import count
 from pathlib import Path
 import re
 import select
+import shlex
 import shutil
 import socket
 import subprocess
@@ -80,6 +81,31 @@ def helper_states():
     return result.stdout.split()
 
 
+def check_keymaps():
+    wrapper = Path(shutil.which("ai-mirror")).read_text()
+    # Test the same helper that the packaged MCP server uses.
+    prefix = "export AI_MIRROR_HELPER="
+    helper, = next(shlex.split(line.removeprefix(prefix)) for line in wrapper.splitlines()
+                   if line.startswith(prefix))
+    env = dict(os.environ, AI_MIRROR_EXTENT_W="800", AI_MIRROR_EXTENT_H="600")
+    env.pop("AI_MIRROR_INPUT_FAIL_KEYMAP", None)
+    line = "T é\n"
+    checked = subprocess.run(
+        ["valgrind", "--leak-check=full", "--errors-for-leak-kinds=definite",
+         "--error-exitcode=9", helper],
+        input=line * 50, encoding="utf-8", capture_output=True, env=env, timeout=60,
+    )
+    assert checked.returncode == 0, checked
+    assert checked.stdout.splitlines() == ["READY"] + ["OK"] * 50, checked
+    failed = subprocess.run(
+        [helper], input=line * 2, encoding="utf-8", capture_output=True,
+        env=dict(env, AI_MIRROR_INPUT_FAIL_KEYMAP="1"), timeout=10,
+    )
+    assert failed.returncode == 0, failed
+    assert failed.stdout.splitlines() == ["READY", "ERR keymap", "OK"], failed
+    print("Valgrind and one-shot keymap failure checks passed.", flush=True)
+
+
 request_ids = count(1)
 
 
@@ -106,7 +132,7 @@ def rpc(mcp, method, params):
 def call(mcp, tool, error=False, **arguments):
     result = rpc(mcp, "tools/call", {"name": tool, "arguments": arguments})
     content = json.loads(result["content"][0]["text"])
-    assert result["isError"] == error, content
+    assert error is None or result["isError"] == error, content  # None: the caller judges the reply
     return content
 
 
@@ -190,6 +216,23 @@ def exercise_ordinary(call, events):
         wait_for(lambda: audit_has(decision, "dialog-key", request=request["request"]["id"]),
                  f"audited {decision} key")
     wait_for(dialog_closed, "dismissed allow dialog")
+    paused = call("control", mode="handoff", reason="Review the fixture", limit=30)
+    assert paused["owner"] == "handoff", paused
+    def card_visible():
+        return "omarchy-ai-mirror-handoff" in subprocess.check_output(["hyprctl", "layers", "-j"], text=True)
+    wait_for(card_visible, "handoff card")
+    handoff_id = owner("handoff")["handoff"]["id"]
+    resumed = json.loads(subprocess.check_output(["ai-mirror", "control", "resume", "--id", handoff_id], text=True))
+    wait_for(lambda: not card_visible(), "dismissed handoff card")
+    window = next(row["address"] for row in call("windows")["windows"] if row["title"] == "ai-mirror fixture")
+    generation = resumed["generation"]
+    call("window", action="focus", address=window, generation=generation)
+    call("input", generation=generation, window=window, actions=[
+        {"type": "type", "text": "resumed"}, {"type": "key", "keys": ["CTRL", "A"]},
+        {"type": "key", "keys": ["CTRL", "C"]}])
+    wait_for(lambda: call("clipboard", action="read")["text"] == "resumed",
+             "resumed text copied from fixture")
+    call("input", generation=generation, window=window, actions=[{"type": "key", "keys": ["BACKSPACE"]}])
     assert call("control", mode="off")["owner"] == "off"
 
 
@@ -307,14 +350,19 @@ def check_form_pixels(call, args, options, box):
 
     shot = call("screenshot", **args, image=False)
     image = GdkPixbuf.Pixbuf.new_from_file(shot["path"])
-    assert (image.get_width(), image.get_height()) == (baseline.get_width(), baseline.get_height())
+    # A small region is zoomed (#146), so map raw-capture pixels through the reported scale.
+    scale = image.get_width() / baseline.get_width()
+    assert scale >= 1 and image.get_height() == round(baseline.get_height() * scale), (shot, scale)
     after = pixels(image)
-    lit = sum(after(x, y) != bytes(3) for y in range(top, bottom + 1) for x in range(left, right + 1))
+
+    def at(x, y):  # the centre of raw pixel (x, y) in the screenshot
+        return after(int((x + 0.5) * scale), int((y + 0.5) * scale))
+    lit = sum(at(x, y) != bytes(3) for y in range(top, bottom + 1) for x in range(left, right + 1))
     detail = (f"{args}: entry at {(left, top)}, AT-SPI {box}, image {image.get_width()}x{image.get_height()}, "
-              f"password_fields={shot['password_fields']}")
+              f"scale {scale}, password_fields={shot['password_fields']}")
     assert not lit, f"{detail}: {lit} non-black entry pixels"
     for x, y in [(left - 1, top + 24), (right + 1, top + 24), (left + 110, top - 1), (left + 110, bottom + 1)]:
-        assert min(after(x, y)) > 180, f"{detail}: expected light pixel at {(x, y)}"
+        assert min(at(x, y)) > 180, f"{detail}: expected light pixel at {(x, y)}"
     assert shot["password_fields"] == "hidden", shot
     print(f"{detail}: entry black, four edges light")
 
@@ -480,20 +528,31 @@ def check_ask(call):
         wait_for(lambda: audit_has("ask-denied", "dialog-key", rule="input"), "audited no")
         print(f"(b) no: {reply['code']}, nothing arrived, grant kept", flush=True)
 
-        # (c) yes, but another window was brought to the front during the question and stays there.
+        # (c) yes, but another window is brought to the front during the question. Hyprland 0.56 ignores
+        # a focus dispatch while the dialog holds the keyboard, so focus cannot be stolen at all; a
+        # compositor that honours it must get wrong_target. Either way nothing reaches the other window.
         wait_for(lambda: active_window() == notes, "focus back on the notes window")
+        moved = {}
 
         def bring_other_forward():
             subprocess.run(["hyprctl", "dispatch", host.window_dispatch("focus", other)], check=True, timeout=5,
                            stdout=subprocess.DEVNULL)
+            time.sleep(0.5)
+            moved["other"] = active_window() == other
 
-        request, reply = ask_case(call, "ask-other-request", True, (TEXT, ""), bring_other_forward, **batch)
-        assert reply["code"] == "wrong_target", reply
-        time.sleep(0.7)
-        assert (typed("notes"), typed("other")) == (TEXT, ""), (typed("notes"), typed("other"))
-        assert active_window() == other, (active_window(), other)
-        print(f"(c) yes with another window in front: {reply['code']}, nothing arrived in either window",
-              flush=True)
+        request, reply = ask_case(call, "ask-other-request", None, (TEXT, ""), bring_other_forward, **batch)
+        if moved["other"]:
+            assert reply.get("code") == "wrong_target", reply
+            time.sleep(0.7)
+            assert (typed("notes"), typed("other")) == (TEXT, ""), (typed("notes"), typed("other"))
+            assert active_window() == other, (active_window(), other)
+            outcome = f"{reply['code']}, nothing arrived in either window"
+        else:
+            assert reply.get("acked") == 3 and reply.get("window") == notes, reply
+            wait_for(lambda: typed("notes") == TEXT * 2, f"the text again in the notes window, got {typed('notes')!r}")
+            assert typed("other") == "", typed("other")
+            outcome = "the focus change was refused while the question was open; the text arrived only in notes"
+        print(f"(c) yes with another window brought forward: {outcome}", flush=True)
         assert call("control", mode="off")["owner"] == "off"
     finally:
         for app in apps:
@@ -559,4 +618,5 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             request_unattended(tool, events)
         off = wait_for(lambda: owner("off"), "release on SSH disconnect")
         assert off["armed_instance"] == signature, off
+check_keymaps()
 (root / "scenario-passed").touch()

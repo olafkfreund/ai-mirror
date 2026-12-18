@@ -48,6 +48,13 @@ def kind(cls: str, title: str) -> str | None:
     return None
 
 
+def of(win: dict) -> str | None:
+    """The verdict host.windows() took on the full title, which the row may no longer hold."""
+    if 'private' in win:
+        return win['private']
+    return kind(str(win.get('class') or ''), str(win.get('title') or ''))
+
+
 def covering(rect, windows, visible) -> list[dict]:
     """Windows from `windows` that lie inside `rect` and are on screen.
 
@@ -76,9 +83,39 @@ def covering(rect, windows, visible) -> list[dict]:
 def refuse(rect, windows, visible) -> str | None:
     """Why this rectangle must not be captured, or None."""
     for win in covering(rect, windows, visible):
-        found = kind(str(win.get('class') or ''), str(win.get('title') or ''))
+        found = of(win)
         if found:
             return (f'{found} is visible in that area, so nothing was captured. Capture a '
                     'specific region that excludes it, or ask the user to close it. This '
                     'matches on window class and title, so it misses things and it misfires.')
     return None
+
+
+def overlaps(a, b):
+    x, y, w, h = a
+    u, v, s, t = b
+    return x < u+s and u < x+w and y < v+t and v < y+h
+
+
+def maskable(area, windows, focus, cursor):
+    """Visible private boxes in global pixels, or a title-free refusal."""
+    boxes = []
+    for win in windows:
+        if not of(win):
+            continue
+        try:
+            x, y = win['at']
+            w, h = win['size']
+            box = [x, y, w, h]
+            if any(type(n) is not int for n in box) or min(w, h) <= 0:
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            return 'private window geometry is unknown'
+        if not overlaps(area, box):
+            continue
+        if (win.get('floating') is not False or win.get('pinned') is not False
+                or win.get('fullscreen') != 0 or not win.get('address') or focus == win['address']
+                or cursor is None or overlaps(box, [*cursor, 1, 1])):
+            return 'private window cannot be safely masked'
+        boxes.append(box)
+    return sorted(boxes)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import configparser
 import os
 import re
+import selectors
 import shutil
 import subprocess
 import threading
@@ -51,7 +52,7 @@ def _window(args: dict, *, cancel=None, can_observe=None) -> dict:
         raise ValueError('enabled must be true or false')
     timeout = wait._timeout(args.get('timeout'), default=1.5)
     dispatcher = host.window_dispatch(action, address, args.get('workspace'),
-                                      args.get('w'), args.get('h'), args.get('mode'))
+                                      args.get('w'), args.get('h'), args.get('mode'), enabled)
 
     def row_of(budget=10):
         return next((r for r in host.windows(budget) if r['address'] == address), None)
@@ -209,7 +210,7 @@ def _spawn(argv: list[str], generation: int) -> subprocess.Popen:
         raise MirrorError('unavailable', f'could not start launcher: {exc}') from exc
 
 
-def _launch(args: dict, by: str, generation: int, *, cancel=None) -> dict:
+def _launch(args: dict, by: str, generation: int, *, cancel=None, can_observe=None) -> dict:
     """Activate an installed app for MCP or start a CLI process and verify its window."""
     from . import wait
 
@@ -224,6 +225,10 @@ def _launch(args: dict, by: str, generation: int, *, cancel=None) -> dict:
             raise ValueError('MCP launch now uses desktop_id instead of argv')
         desktop_id = args.get('desktop_id')
         path = _desktop_file(desktop_id)
+        if cancel:
+            cancel.check()
+        observe = _readback_allowed(can_observe)
+        before = {r['address'] for r in host.windows(remaining() if timeout else 0.1)} if observe else None
         if cancel:
             cancel.check()
         launcher = _spawn([os.environ.get('AI_MIRROR_GIO', 'gio'), 'launch', str(path)], generation)
@@ -244,9 +249,27 @@ def _launch(args: dict, by: str, generation: int, *, cancel=None) -> dict:
         except (OSError, subprocess.SubprocessError):
             code = None
         # A failed acknowledgement from a D-Bus app can follow activation.
-        return {'ok': True, 'verified': False, 'desktop_id': desktop_id,
-                'activation': 'sent' if code == 0 else 'uncertain',
-                'note': 'Window ownership is unverified. Call windows; do not launch again.'}
+        out = {'ok': True, 'verified': False, 'desktop_id': desktop_id,
+               'activation': 'sent' if code == 0 else 'uncertain',
+               'note': 'Window ownership is unverified. Call windows; do not launch again.'}
+        if not observe or not _readback_allowed(can_observe):
+            return out
+        new = []
+
+        def check(budget):
+            if not _readback_allowed(can_observe):
+                return True
+            rows = host.windows(max(min(budget, remaining()), 0.1) if timeout else budget)
+            new[:] = [r for r in rows if r['address'] not in before]
+            return bool(new)
+
+        result = wait.poll(check, remaining(), cancel=cancel)
+        if not _readback_allowed(can_observe):
+            return out
+        seen = [{'address': r['address'], 'class': r.get('class'), 'title': r.get('title')} for r in new]
+        out['waited_ms'] = result['waited_ms']
+        out['candidates'] = seen
+        return out
 
     argv = args.get('argv')
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and '\0' not in a for a in argv):
@@ -286,6 +309,92 @@ def _launch(args: dict, by: str, generation: int, *, cancel=None) -> dict:
         reason = f"Windows could not be read: {result['reason']}"
     out['note'] = f'{reason}. Call windows; do not launch again.'
     return out
+
+
+def _empty_clipboard(stderr: str) -> bool:
+    lower = stderr.strip().lower()
+    return 'no selection' in lower or 'nothing is copied' in lower
+
+
+CLIPBOARD_LIMIT = 65536
+CLIPBOARD_SECONDS = 10
+
+
+def _clipboard_types() -> list[str]:
+    """What the clipboard offers now; refuses one a password manager marked."""
+    try:
+        probe = subprocess.run(['wl-paste', '--list-types'], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise MirrorError('unavailable', f'wl-paste failed: {exc}') from exc
+    if probe.returncode != 0:
+        if _empty_clipboard(probe.stderr):
+            return []
+        raise MirrorError('unavailable', f'wl-paste failed: {probe.stderr.strip()[:200]}')
+    types = [line.strip() for line in probe.stdout.splitlines() if line.strip()]
+    if 'x-kde-passwordManagerHint' in types:
+        raise MirrorError('sensitive', 'clipboard is marked sensitive by a password manager')
+    return types
+
+
+def _drain(proc, deadline: float) -> tuple[bytes, bytes]:
+    """stdout up to one byte over the limit, and the start of stderr; both, so neither pipe can fill."""
+    out, err = bytearray(), bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ, out)
+        selector.register(proc.stderr, selectors.EVENT_READ, err)
+        while selector.get_map() and len(out) <= CLIPBOARD_LIMIT:
+            remaining = deadline - time.monotonic()
+            ready = selector.select(remaining) if remaining > 0 else []
+            if not ready:
+                raise MirrorError('unavailable', 'the clipboard owner did not deliver its contents in time')
+            for key, _ in ready:
+                chunk = os.read(key.fd, CLIPBOARD_LIMIT + 1 - len(out) if key.data is out else 4096)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                elif key.data is out or len(err) < 4096:
+                    key.data.extend(chunk)
+    return bytes(out), bytes(err)
+
+
+def _clipboard_read() -> dict:
+    types = _clipboard_types()
+    text_types = [t for t in types if t.startswith('text/')]
+    if not text_types:
+        return {'text': '', 'type': 'none'}
+    mime = ('text/plain;charset=utf-8' if 'text/plain;charset=utf-8' in text_types
+            else 'text/plain' if 'text/plain' in text_types else text_types[0])
+    deadline = time.monotonic() + CLIPBOARD_SECONDS
+    try:
+        proc = subprocess.Popen(['wl-paste', '--no-newline', '--type', mime],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as exc:
+        raise MirrorError('unavailable', f'wl-paste failed: {exc}') from exc
+    try:
+        raw, stderr = _drain(proc, deadline)
+        truncated = len(raw) > CLIPBOARD_LIMIT  # then the child is killed below
+        if not truncated:
+            code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+            if code != 0:
+                err = stderr.decode('utf-8', 'replace')
+                if _empty_clipboard(err):
+                    return {'text': '', 'type': 'none'}
+                raise MirrorError('unavailable', f'wl-paste failed: {err.strip()[:200]}')
+    except subprocess.SubprocessError as exc:
+        raise MirrorError('unavailable', f'wl-paste failed: {exc}') from exc
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
+    # The types and the text come from separate wl-paste processes, so another copy can land
+    # between them. Residual: two copies, the second offering the first one's types again,
+    # both inside this read.
+    if _clipboard_types() != types:
+        raise MirrorError('unavailable', 'the clipboard changed during the read; try again')
+    return {'text': raw[:CLIPBOARD_LIMIT].decode('utf-8', 'replace'), 'truncated': truncated, 'type': mime}
 
 
 SESSION_VARS = ('HYPRLAND_INSTANCE_SIGNATURE', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR')
@@ -524,7 +633,7 @@ def _input_gate(actions, lines, owners, window, generation, cancel, unattended, 
     held = control.held_keys(generation)
     typing = bool(window) and needs_window(actions)
     focus = a11y.focused(window) if typing else None
-    close = _close_binds()
+    close = _close_binds() if any(line.startswith(('P ', 'K ')) for line in lines) else []
     reasons, down = risk.input_reasons(actions, focus, held, close)
     if not reasons:
         return lines, owners, down, held, _NOT_PROBED
@@ -599,8 +708,10 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
     if op == 'observation':
         if by != 'human':
             raise MirrorError('not_owner', 'only the person at the keyboard can manage observation policy')
-        if 'mode' in args:
-            return control.set_observation_policy(args['mode'])
+        if 'mode' in args or 'highlight' in args:
+            if 'highlight' in args and not isinstance(args['highlight'], bool):
+                raise ValueError('highlight must be true or false')
+            return control.set_observation_policy(args.get('mode'), highlight=args.get('highlight'))
         return control.read_observation_policy()
     if op == 'doctor':
         return doctor()
@@ -627,6 +738,12 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         return {**result, **({'since': since} if since else {})}
     if op == 'control':
         mode = args.get('mode')
+        if mode == 'resume':
+            if by != 'human':
+                raise MirrorError('not_owner', 'only the desktop owner can resume a handoff')
+            return control.resume_handoff(args.get('id'))
+        if mode == 'handoff':
+            return control.set_owner(mode, by, reason=args.get('reason', ''), limit=args.get('limit', 120))
         if mode == 'arm':
             if by != 'human':
                 raise MirrorError('not_owner', 'only the desktop owner can arm unattended control')
@@ -657,7 +774,9 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
     if op == 'screenshot':
         dest = Path(args.get('out') or control.root() / 'shot.png').absolute()
         return control.screenshot(dest, args.get('output'), args.get('region'), args.get('max_size'),
-                                  args.get('window'), track_layout=args.get('_track_layout', False))
+                                  args.get('window'), track_layout=args.get('_track_layout', False),
+                                  capture_watch=args.get('_capture_watch'), marks=args.get('marks'),
+                                  mask_private=args.get('mask_private', True))
     if op == 'shell_state':
         from . import shell
         return shell.state()
@@ -687,9 +806,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         return {**events.RECORDER.since(since, limit), 'generation': gen}
     if op == 'clipboard':
         if args.get('action') == 'read':
-            result = subprocess.run(['wl-paste', '--no-newline'], capture_output=True, timeout=10)
-            data = result.stdout[:65536].decode('utf-8', 'replace') if result.returncode == 0 else ''
-            return {'text': data, 'truncated': len(result.stdout) > 65536}
+            return _clipboard_read()
         if args.get('action') == 'write':
             generation = _generation(args)
             control.require_agent(generation)
@@ -709,11 +826,11 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
     if op == 'a11y_tree':
         from . import a11y
         gen = control.read_state().get('generation')
-        return {**a11y.tree(args.get('app'), args.get('depth', 12), args.get('max_nodes', 400)), 'generation': gen}
+        return {**a11y.tree(args.get('app'), args.get('depth', 12), args.get('max_nodes', 400), cancel=cancel), 'generation': gen}
     if op == 'a11y_find':
         from . import a11y
         gen = control.read_state().get('generation')
-        return {**a11y.find(args.get('name'), args.get('role'), args.get('app'), args.get('limit', 20)), 'generation': gen}
+        return {**a11y.find(args.get('name'), args.get('role'), args.get('app'), args.get('limit', 20), cancel=cancel), 'generation': gen}
     if op == 'browser_read':
         from . import browser
         if by != 'agent':
@@ -724,32 +841,43 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
     if op == 'terminal_read':
         from . import herdr
         return herdr.read(args.get('window'), _generation(args), args.get('pane'), mcp=by == 'agent')
-    if op == 'ocr':
-        from . import ocr
+    if op in ('ocr', '_wait_pixels'):
+        from . import image, ocr
+        deadline = args.get('_deadline')
+        budget = {'deadline': deadline} if deadline is not None else {}
         region, window = args.get('region'), args.get('window')
         if (region is None) == (window is None):
             raise ValueError('give exactly one of window or region')
         gen = control.read_state().get('generation')  # before the capture, as a11y_find does
         if window is not None:
-            row = next((w for w in host.windows() if w['address'] == window), None)
-            if not row:
-                raise MirrorError('no_such_window', f'no window {window}; call windows')
-            # A hidden window's rectangle shows whatever is on screen there instead (#92 review).
-            if str(row.get('workspace')) not in host.visible_workspaces():
-                raise MirrorError('invalid', f'window {window} is not on a visible workspace, so its '
-                                             'text cannot be read; focus it first')
-            region = [*row['at'], *row['size']]
+            prepared = control._window_capture(window, **budget)
+            region = prepared['region']
         elif (not isinstance(region, list) or len(region) != 4 or any(type(v) is not int for v in region)
               or region[2] <= 0 or region[3] <= 0):
             raise ValueError('region must be [x, y, width, height] in layout pixels, width and height positive')
-        return {**ocr.read(region, args.get('find'), args.get('limit', 50), args.get('language')),
-                'generation': gen}
+        options = {'stable': prepared['stable_id'], 'window': window} if window is not None else {}
+        capture_watch = args.get('_capture_watch')
+        if op == '_wait_pixels':
+            stable = options.get('stable')
+            with ocr.capture_guard(region, stable, capture_watch, deadline) as scene:
+                ppm, _ = ocr.masked_capture(region, stable, window, scene, scale=1, deadline=deadline)
+                pixels = image.read_ppm(ppm)
+            result = {'pixels': pixels, 'target': prepared if window is not None else region}
+        else:
+            result = ocr.read(region, args.get('find'), args.get('limit', 50), args.get('language'),
+                              capture_watch=capture_watch, **options, **budget)
+        if window is not None:
+            after = control._window_capture(window, **budget)
+            if after != prepared:
+                raise MirrorError('stale_frame', 'window changed during OCR')
+            result.update(view_only=after['view_only'], note=after['note'])
+        return {**result, 'generation': gen}
     if op == 'wait':
         # Read-only, and outside the ownership gate for the same reason as
         # index: observing is not acting. A caller whose control was revoked
         # already fails on its next input with not_owner.
         from . import wait
-        return wait.until(args, cancel=cancel)
+        return wait.until(args, cancel=cancel, can_observe=can_observe)
     if op == 'index':
         # Read-only, and deliberately outside the ownership gate: orienting
         # before asking for control is the point of having it.
@@ -781,6 +909,8 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
                                              'it with key ["CTRL","V"]; use key for Enter, Tab and shortcuts.')
             lines, owners = encode(actions, with_owners=True)
             pointer_frame = {'frame': args['_frame']} if '_frame' in args else {}
+            if '_mark_targets' in args:
+                pointer_frame['mark_targets'] = args['_mark_targets']
             if confirm is None or not _readback_allowed(can_observe):
                 return _send_input(actions, lines, owners, window, generation, cancel, unattended, None,
                                    pointer_frame)[0]
@@ -799,7 +929,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         if op == 'window':
             return _window(args, cancel=cancel, can_observe=can_observe)
         if op == 'launch':
-            return _launch(args, by, generation, cancel=cancel)
+            return _launch(args, by, generation, cancel=cancel, can_observe=can_observe)
         if op == 'a11y_act':
             from . import a11y, ask
 

@@ -35,7 +35,7 @@ def _window(address):
         win = next((w for w in wins if w['address'] == address), None)
         if win is None:
             raise MirrorError('no_such_window', 'window is gone')
-        if category := privacy.kind(win.get('class', ''), win.get('title', '')):
+        if category := privacy.of(win):
             raise MirrorError('sensitive', category)
 
         (x, y), (w, h) = win['at'], win['size']

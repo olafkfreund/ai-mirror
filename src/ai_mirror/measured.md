@@ -27,3 +27,17 @@ pointer. Re-measure on your host.
 
 Firefox exposes no content while its window is on a hidden workspace; Chrome
 and GTK4 do.
+
+## a11y_find speed (#149)
+
+Hyprland, 2026-12-17: `find(role='button', app=…, limit=5)`, median of 20 warm
+calls in one process, before (c38ad41) and after the Collection-backed search.
+
+| App | Before | After | Nodes visited |
+|---|---|---|---|
+| Chromium (`--force-renderer-accessibility`) | 18.1 ms | 15.1 ms | 12 → 7 |
+| gnome-text-editor (GTK4) | 65.3 ms | 56.5 ms | 79 → 79 (no Collection; the walk is unchanged) |
+
+From the CLI the call takes about 260 ms (Chromium) and 300-320 ms (editor) both
+before and after: process start-up dominates, so the gain shows only in the
+long-running MCP server.

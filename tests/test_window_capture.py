@@ -9,10 +9,10 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from ai_mirror import cli, control, host, mcp
+from ai_mirror import api, cli, control, host, mcp, ocr
 
 from test_invariants import Base
 
@@ -32,12 +32,14 @@ class WindowCapture(Base):
         def grim(argv, **kw):
             self.calls.append((argv, kw))
             w, h = 800, 600
-            Path(argv[-1]).write_bytes(b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR' + struct.pack('>II', w, h))
-            return SimpleNamespace(returncode=0, stderr='')
+            self.assertEqual(argv[-1], '-')
+            png = (b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR' + struct.pack('>II', w, h))
+            return SimpleNamespace(returncode=0, stdout=png, stderr='')
 
         with patch.object(host, 'windows', return_value=windows), \
              patch.object(host, 'visible_workspaces', return_value=set(visible)), \
              patch.object(host, 'monitors', return_value=[{'id': 1, 'name': 'DP-1'}]), \
+             patch.object(host, 'check_display'), \
              patch.object(control.subprocess, 'run', grim):
             return control.screenshot(control.root() / 'w.png', window=window, **kwargs)
 
@@ -49,6 +51,38 @@ class WindowCapture(Base):
         self.assertEqual(got['region'], [100, 50, 800, 600])
         self.assertEqual(got['output'], 'DP-1')
         self.assertEqual((got['window'], got['visible'], got['view_only']), ('0xa', True, False))
+
+    def test_covered_window_ocr_reads_only_the_target(self):
+        rows = [win('0xa'), win('0xb', stable='bbbb', **{'class': '1Password'})]
+        watch = Mock()
+        tsv = b'header\n5\t1\t1\t1\t1\t1\t4\t6\t8\t10\t95\tHello'
+        with patch.object(host, 'windows', return_value=rows), \
+             patch.object(host, 'visible_workspaces', return_value={'1'}), \
+             patch.object(host, 'monitors', return_value=[]), \
+             patch.object(ocr, '_tesseract', return_value=['tesseract']), \
+             patch.object(host, 'check_display'), \
+             patch.object(ocr.subprocess, 'run', side_effect=[
+                 SimpleNamespace(returncode=0, stdout=b'pixels'),
+                 SimpleNamespace(returncode=0, stdout=tsv)]) as run:
+            got = api.run('ocr', {'window': '0xa', '_capture_watch': watch})
+        argv, = run.call_args_list[0].args
+        self.assertEqual(argv, ['grim', '-T', '18000005', '-s', str(ocr.SCALE), '-t', 'ppm', '-'])
+        self.assertIs(run.call_args_list[0].kwargs['stdin'], ocr.subprocess.DEVNULL)
+        watch.return_value.assert_called_once_with(True)
+        self.assertTrue(got['view_only'])
+        self.assertIn('overlaps', got['note'])
+        self.assertEqual(got['lines'][0]['box'], [102, 53, 4, 5])
+
+    def test_private_window_ocr_refused_before_and_after_capture(self):
+        private = win('0xa', **{'class': '1Password'})
+        for rows in ([[private]], [[win('0xa')], [private]]):
+            with self.subTest(rows=rows), patch.object(host, 'windows', side_effect=rows), \
+                 patch.object(host, 'visible_workspaces', return_value={'1'}), \
+                 patch.object(host, 'monitors', return_value=[]), patch.object(ocr, 'read') as read:
+                with self.assertRaises(control.MirrorError) as ctx:
+                    api.run('ocr', {'window': '0xa'})
+                self.assertEqual(ctx.exception.code, 'sensitive')
+                self.assertEqual(read.call_count, len(rows) - 1)
 
     def test_bad_window_runs_no_grim(self):
         for windows, addr in (([win('0xa')], '0xzz'), ([win('0xa', stable=None)], '0xa'),

@@ -154,6 +154,7 @@ class FocusIsVerified(Base):
         self.assertEqual(typed(helper), ['T a', 'T b'])
 
     def test_pointer_batches_are_untouched(self):
+        self.stub_pointer_scene()
         helper = FakeHelper()
         with patch.object(host, 'focused_address', side_effect=AssertionError('must not be called')):
             control.run_batch(['M 1 1'], self.granted['generation'], helper)
@@ -169,10 +170,11 @@ class FocusIsVerified(Base):
                 self.assertEqual(helper.sent, ['C'])
 
     def test_layout_change_during_drag_cancels_releases_and_reports_progress(self):
+        self.stub_pointer_scene()
         helper = FakeHelper()
         first = ('test_sig', LAYOUT)
         changed = ('test_sig', [{**LAYOUT[0], 'x': -1}])
-        with patch.object(host, 'pointer_layout', side_effect=[first, first, first, changed]):
+        with patch.object(host, 'pointer_layout', side_effect=[first, first, first, first, changed]):
             with self.assertRaises(MirrorError) as caught:
                 control.run_batch(['M 1 1', 'B 272 1', 'M 2 2', 'B 272 0'],
                                   self.granted['generation'], helper, owners=[0] * 4)

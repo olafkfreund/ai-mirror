@@ -437,6 +437,7 @@
               case "$*" in
                 'clients -j'|'monitors -j') printf '[]\n' ;;
                 'activewindow -j') printf '{}\n' ;;
+                'instances -j') printf '[{"instance":"fixture","wl_socket":"wayland-1"}]\n' ;;
                 *) exit 1 ;;
               esac
             '';
@@ -464,7 +465,9 @@
               ${germanMirror}/bin/ai-mirror doctor > german-doctor.json || test "$?" -eq 1
               jq -e '.ocr_languages == ["eng"]' default-doctor.json
               jq -e '.ocr_languages == ["deu", "eng"]' german-doctor.json
-              ${germanMirror}/bin/ai-mirror ocr --region '[100,200,450,90]' --language deu |
+              # OCR checks the display belongs to the selected instance before grim (#146).
+              HYPRLAND_INSTANCE_SIGNATURE=fixture WAYLAND_DISPLAY=wayland-1 \
+                ${germanMirror}/bin/ai-mirror ocr --region '[100,200,450,90]' --language deu |
                 jq -e '.lines | any(.text == "Grüße aus Köln" and .box[0] > 100 and .box[1] > 200
                                     and .box[0] + .box[2] < 550 and .box[1] + .box[3] < 290)'
               touch $out

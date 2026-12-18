@@ -1,11 +1,10 @@
 """Change-aware capture through MCP, with no compositor or desktop input."""
+import base64
 import json
 import os
-import struct
 import subprocess
 import sys
 import unittest
-import zlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,13 +16,8 @@ from test_window_capture import win
 ME = {'pid': os.getpid(), 'start': control.proc_start(os.getpid())}
 
 
-def png(width=800, height=600, pixel=b'\xff'):
-    def chunk(kind, data):
-        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
-
-    header = struct.pack('>2I5B', width, height, 8, 0, 0, 0, 0)
-    rows = (b'\x00' + pixel * width) * height
-    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b'')
+def ppm(width=800, height=600, pixel=b'\xff\xff\xff'):
+    return f'P6\n{width} {height}\n255\n'.encode() + pixel * (width * height)
 
 
 class Comparison(Base):
@@ -33,13 +27,13 @@ class Comparison(Base):
         mcp.COMPARISON = None
         self.state = {'owner': 'agent', 'held_by': ME, 'generation': 1, 'instance': os.environ[host.SIG], 'idle_deadline': control.monotonic() + control.IDLE_LIMIT}
         self.rows = [win('0xa')]
-        self.png = png()
+        self.ppm = ppm()
         for obj, name, value in ((control, 'SERVER', ME), (control, 'read_state', lambda: self.state),
                                  (control, '_load', lambda: self.state),
                                  (host, 'windows', lambda: self.rows),
                                  (host, 'monitors', lambda: [{'id': 1, 'name': 'DP-1'}]),
                                  (host, 'visible_workspaces', lambda: {'1'}),
-                                 (control, '_read_png', lambda process: self.png),
+                                 (control, '_read_ppm', lambda process: self.ppm),
                                  (control, '_grim_stdout', lambda *args: None)):
             p = patch.object(obj, name, value)
             p.start()
@@ -55,12 +49,14 @@ class Comparison(Base):
     def test_baseline_unchanged_changed_and_same_image(self):
         first, a = self.capture()
         second, b = self.capture()
-        self.png = png(pixel=b'\x00')
+        self.ppm = ppm(pixel=b'\x00\x00\x00')
         third, c = self.capture()
         self.assertEqual([x['comparison']['status'] for x in (a, b, c)],
                          ['baseline', 'unchanged', 'changed'])
         self.assertEqual(b['comparison']['previous_frame'], a['frame'])
         self.assertEqual(c['comparison']['previous_frame'], b['frame'])
+        self.assertEqual(first['content'][1]['mimeType'], 'image/png')
+        self.assertTrue(base64.b64decode(first['content'][1]['data']).startswith(b'\x89PNG\r\n\x1a\n'))
         self.assertEqual(first['content'][1]['data'], second['content'][1]['data'])
         self.assertNotEqual(second['content'][1]['data'], third['content'][1]['data'])
         self.assertEqual(mcp.FRAMES[c['frame']]['region'], c['region'])
@@ -80,23 +76,23 @@ class Comparison(Base):
         refused = mcp.call_tool('input', {'frame': covered['frame'], 'actions': [{'type': 'click', 'x': 1, 'y': 1}]})
         self.assertTrue(refused['isError'])
         self.assertEqual(json.loads(refused['content'][0]['text'])['code'], 'invalid')
-        self.png = png(640, 480)
+        self.ppm = ppm(640, 480)
         self.assertEqual(self.capture(max_size=640)[1]['comparison']['status'], 'baseline')
 
     def test_changed_during_capture_or_private_after_is_not_published(self):
         initial = len(mcp.FRAMES)
         def change(_):
             self.rows[:] = [win('0xa', at=(102, 50))]
-            return self.png
-        with patch.object(control, '_read_png', change):
+            return self.ppm
+        with patch.object(control, '_read_ppm', change):
             result, _ = self.capture()
         self.assertTrue(result['isError'])
         self.assertEqual(len(mcp.FRAMES), initial)
         self.rows[:] = [win('0xa')]
         def private(_):
             self.rows[:] = [win('0xa', **{'class': '1Password'})]
-            return self.png
-        with patch.object(control, '_read_png', private):
+            return self.ppm
+        with patch.object(control, '_read_ppm', private):
             result, error = self.capture()
         self.assertEqual(error['code'], 'sensitive')
         self.assertEqual(len(mcp.FRAMES), initial)
@@ -105,8 +101,8 @@ class Comparison(Base):
         self.rows[:] = [win('0xa', **{'class': '1Password'})]
         self.assertEqual(self.capture()[1]['code'], 'sensitive')
         self.rows[:] = [win('0xa')]
-        for bad in (b'wrong', png()[:32], png(1281, 1)):
-            self.png = bad
+        for bad in (b'wrong', ppm()[:32], ppm(1281, 1)):
+            self.ppm = bad
             result, error = self.capture()
             self.assertTrue(result['isError'])
             self.assertEqual(error['code'], 'unavailable')
@@ -134,8 +130,8 @@ class Comparison(Base):
         self.capture()
         def revoke(_):
             self.state['owner'] = 'off'
-            return self.png
-        with patch.object(control, '_read_png', revoke):
+            return self.ppm
+        with patch.object(control, '_read_ppm', revoke):
             result, _ = self.capture()
         self.assertTrue(result['isError'])
         self.assertIsNone(mcp.COMPARISON)
@@ -184,12 +180,12 @@ class Reader(Base):
                                 stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def test_success_failure_and_size_limit(self):
-        self.assertEqual(control._read_png(self.process("import sys;sys.stdout.buffer.write(b'ok')")), b'ok')
+        self.assertEqual(control._read_ppm(self.process("import sys;sys.stdout.buffer.write(b'ok')")), b'ok')
         with self.assertRaises(control.MirrorError):
-            control._read_png(self.process('raise SystemExit(3)'))
+            control._read_ppm(self.process('raise SystemExit(3)'))
         p = self.process("import sys;sys.stdout.buffer.write(b'x' * (8*1024*1024+1))")
         with self.assertRaises(control.MirrorError):
-            control._read_png(p)
+            control._read_ppm(p)
         self.assertIsNotNone(p.poll())
         self.assertTrue(p.stdout.closed)
 
@@ -199,7 +195,7 @@ class Reader(Base):
             # Force a short select timeout without waiting five seconds.
             with patch.object(control.select, 'select', return_value=([], [], [])):
                 with self.assertRaises(control.MirrorError):
-                    control._read_png(p)
+                    control._read_ppm(p)
         self.assertIsNotNone(p.poll())
         self.assertTrue(p.stdout.closed)
 

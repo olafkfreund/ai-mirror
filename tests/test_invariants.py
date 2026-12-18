@@ -89,6 +89,13 @@ class Base(unittest.TestCase):
         self.addCleanup(a11y._restore.clear)
         self.addCleanup(setattr, a11y, '_enabled', False)
 
+    def stub_pointer_scene(self):
+        for name, value in [('windows', []), ('layers', []), ('cursor_position', (1, 1)),
+                            ('monitors', [dict(LAYOUT[0], id=0)]), ('visible_workspaces', {'1'})]:
+            stub = patch.object(host, name, return_value=value)
+            stub.start()
+            self.addCleanup(stub.stop)
+
     def fake_busctl(self, verb, prop, *value):
         if verb == 'get-property':
             return bus_result(stdout=f"b {'true' if self.bus.get(prop) else 'false'}")
@@ -117,6 +124,7 @@ class ControlTests(Base):
             control.set_owner('human', 'human')
 
     def test_ownership_rechecked_between_every_line(self):
+        self.stub_pointer_scene()
         gen = grant()['generation']
         helper = FakeHelper(on_cmd=lambda line: line == 'M 1 1' and control.set_owner('off', 'human'))
         with self.assertRaises(control.MirrorError) as err:
@@ -125,6 +133,7 @@ class ControlTests(Base):
         self.assertEqual(helper.sent, ['M 1 1', 'C'])
 
     def test_bug1_helper_error_mid_batch_releases_held_input(self):
+        self.stub_pointer_scene()
         gen = grant()['generation']
         for failure in ('ERR bad move', RuntimeError('helper exited mid-batch')):
             helper = FakeHelper(acks=['OK', failure])
@@ -133,6 +142,7 @@ class ControlTests(Base):
             self.assertEqual(helper.sent, ['B 272 1', 'M 5 5', 'C'])
 
     def test_moves_are_offset_by_layout_origin(self):
+        self.stub_pointer_scene()
         gen = grant()['generation']
         helper = FakeHelper(origin=(-1920, 0))
         outputs = [{**LAYOUT[0], 'x': -1920}]
@@ -245,6 +255,7 @@ class ConfirmGate(Base):
         self.assertEqual(control.read_state()['owner'], 'off')
 
     def test_using_the_grant_keeps_it_alive(self):
+        self.stub_pointer_scene()
         granted = control.confirm_request(self.ask())
         later = granted['idle_deadline'] - 10
         with patch.object(control, 'monotonic', return_value=later):
@@ -751,6 +762,17 @@ class A11yEnablement(Base):
         self.assertEqual([prop for prop, _ in self.bus_writes], list(a11y.A11Y_PROPS))
         self.assertEqual(before, {'IsEnabled': False, 'ScreenReaderEnabled': False})
 
+    def test_a_bus_without_screen_reader_enabled_still_enables(self):
+        # at-spi2-core 2.62.1 on the owner's host has no such property (#146).
+        def busctl(verb, prop, *value):
+            if prop == 'ScreenReaderEnabled':
+                return bus_result(1, stderr='No such property')
+            return self.fake_busctl(verb, prop, *value)
+        with patch.object(a11y, '_busctl', busctl):
+            before = a11y.enable_bus()
+        self.assertEqual(self.bus_writes, [('IsEnabled', 'true')])
+        self.assertEqual(before, {'IsEnabled': False, 'ScreenReaderEnabled': None})
+
     def test_busctl_failure_is_reported_not_swallowed(self):
         with patch.object(a11y, '_busctl', lambda *a: bus_result(1, stderr='no bus')):
             with self.assertRaises(control.MirrorError) as err:
@@ -803,13 +825,13 @@ class A11yCoverage(Base):
         return SimpleNamespace(get_role_name=lambda: role, get_name=lambda: name)
 
     def walk(self, *levels, row=None):
-        def _walk(app, depth, enable=True):
+        def _walk(app, depth, enable=True, **kwargs):
             if enable:
                 a11y.ensure_enabled()  # the real seam, not a re-implementation
             for index_, level in enumerate(levels):
-                yield str(index_), self.accessible(), level, None, None
+                yield str(index_), self.accessible(), level, None, None, None
         return patch.multiple(a11y, _walk=_walk,
-                              _node=lambda acc, node_id, Atspi: {'id': node_id, **(row or {'role': 'frame', 'name': ''})})
+                              _node=lambda acc, node_id, Atspi, origin=None: {'id': node_id, **(row or {'role': 'frame', 'name': ''})})
 
     def test_frames_only_tree_says_the_tree_is_unavailable(self):
         with self.walk(0, 1, 0, 1):
@@ -833,15 +855,15 @@ class A11yCoverage(Base):
         self.assertIn('the tree is unavailable', result['note'])
 
     def test_an_empty_find_names_the_applications_that_had_nothing(self):
-        def _walk(app, depth, enable=True):
+        def _walk(app, depth, enable=True, **kwargs):
             if enable:
                 a11y.ensure_enabled()
             for i, (level, name) in enumerate(((0, 'Google Chrome'), (1, ''),
                                                (0, 'qemu'), (1, ''), (2, 'a menu'))):
                 yield ('0' if i < 2 else '2') + ('' if level == 0 else f'.{level}'), \
-                      self.accessible(name=name), level, None, None
+                      self.accessible(name=name), level, None, None, None
         with patch.multiple(a11y, _walk=_walk,
-                            _node=lambda acc, node_id, Atspi: {'id': node_id}):
+                            _node=lambda acc, node_id, Atspi, origin=None: {'id': node_id}):
             result = a11y.find(role='push button')
         self.assertEqual(result['nodes'], [])
         self.assertIn('Google Chrome', result['note'])
@@ -946,16 +968,16 @@ class A11yPrivacy(Base):
 
     def walk_of(self, app_name, frames):
         """A fake desktop: one application, several frames, guarded as _walk does."""
-        def _walk(app, depth, enable=True):
+        def _walk(app, depth, enable=True, **kwargs):
             app_withheld = privacy.kind(app_name, '')
-            yield '6', self.acc(app_name, 'application'), 0, None, app_withheld
+            yield '6', self.acc(app_name, 'application'), 0, None, app_withheld, None
             if app_withheld:
                 return  # _walk does not descend into a refused application
             for i, title in enumerate(frames):
-                yield f'6.{i}', self.acc(title), 1, None, privacy.kind(app_name, title)
+                yield f'6.{i}', self.acc(title), 1, None, privacy.kind(app_name, title), None
         return patch.multiple(
             a11y, _walk=_walk,
-            _node=lambda acc, node_id, At: {'id': node_id, 'role': acc.get_role_name(),
+            _node=lambda acc, node_id, At, origin=None: {'id': node_id, 'role': acc.get_role_name(),
                                             'name': acc.get_name()})
 
     def test_a_refused_frame_does_not_cost_its_siblings(self):

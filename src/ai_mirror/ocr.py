@@ -11,9 +11,10 @@ import re
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 
 from . import host, mask, privacy
-from .control import MirrorError
+from .control import MirrorError, capture_budget
 
 SCALE = 2  # grim -s 2: tesseract reads small UI text better upscaled
 THRESHOLD = 0.75
@@ -100,28 +101,37 @@ def match(lines: list[dict], query: str) -> list[dict]:
             if score >= THRESHOLD]
 
 
-def _recognise(region: list[int], engine: list[str], language: str | None, *,
-               windows: list[dict] | None = None, visible: set[str] | None = None) -> tuple[str, str]:
-    rect = tuple(region)
-    boxes, pw_status = mask.password_boxes(rect, windows=windows, visible=visible)
+def capture(region, stable=None, *, scale=SCALE, deadline=None):
     x, y, width, height = region
+    target = ['-T', stable] if stable is not None else ['-g', f'{x},{y} {width}x{height}']
+    if deadline is None:
+        host.check_display()
+    else:
+        host.check_display(timeout=capture_budget(deadline, host.PROBE_TIMEOUT))
+    grim = subprocess.run(['grim', *target, '-s', str(scale), '-t', 'ppm', '-'],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          timeout=capture_budget(deadline, 30))
+    if grim.returncode:
+        raise MirrorError('unavailable', 'grim failed to capture the region')
+    return grim.stdout
+
+
+def masked_capture(region, stable, window, scene, *, scale=SCALE, deadline=None):
+    rows, shown = scene or (None, None)
+    rect = tuple(region)
+    boxes, status = mask.password_boxes(rect, windows=rows, visible=shown, window=window, deadline=deadline)
+    ppm = capture(region, stable, scale=scale, deadline=deadline)
+    boxes, status = mask.after_capture(rect, boxes, status, window=window, deadline=deadline)
+    return (mask.paint_ppm(ppm, boxes, rect) if boxes else ppm), status
+
+
+def _recognise(region, engine, language, stable=None, *, deadline=None, window=None, windows=None, visible=None):
     try:
-        grim = subprocess.run(['grim', '-g', f'{x},{y} {width}x{height}', '-s', str(SCALE), '-t', 'ppm', '-'],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              timeout=30)
-        if grim.returncode:
-            raise MirrorError('unavailable', 'grim failed to capture the region')
-        image = grim.stdout
-        all_boxes, pw_status = mask.after_capture(rect, boxes, pw_status)
-        if boxes:
-            try:
-                image = mask.paint_ppm(image, all_boxes, rect)
-            except ValueError as exc:
-                raise MirrorError('unavailable', f'grim returned an invalid PPM frame: {exc}') from None
+        ppm, pw_status = masked_capture(region, stable, window, (windows, visible), deadline=deadline)
         options = ['-l', language] if language is not None else []
         done = subprocess.run([engine[0], 'stdin', '-', *engine[1:], *options, '--psm', '11', 'tsv'],
-                              input=image,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+                              input=ppm,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=capture_budget(deadline, 30))
     except subprocess.TimeoutExpired:
         raise MirrorError('unavailable', 'ocr timed out; read a smaller region or one window') from None
     if done.returncode:
@@ -129,21 +139,42 @@ def _recognise(region: list[int], engine: list[str], language: str | None, *,
     return done.stdout.decode('utf-8', 'replace'), pw_status
 
 
-def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None) -> dict:
+@contextmanager
+def capture_guard(region, stable, capture_watch, deadline):
+    check_opened = capture_watch() if capture_watch else None
+
+    # The same refusals a screenshot of this region would get, before and after.
+    def check_area():
+        if stable is not None:  # api.run rechecks the specific window around this read.
+            return
+        def budget():
+            return {'timeout': capture_budget(deadline)} if deadline is not None else {}
+
+        rows, shown = host.windows(**budget()), host.visible_workspaces(**budget())
+        refusal = privacy.refuse(tuple(region), rows, shown)
+        if refusal:
+            raise MirrorError('sensitive', refusal)
+        return rows, shown
+    yield check_area()
+    check_area()
+    if check_opened:
+        check_opened(stable is not None)
+
+
+def read(region: list[int], find: str | None = None, limit: int = 50, language: str | None = None,
+         capture_watch=None, stable: str | None = None, *, deadline=None, window=None) -> dict:
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError('limit must be 1–200')
     if language is not None and not _valid_language(language):
         raise ValueError('language must be one OCR model such as eng or deu')
     engine = _tesseract()
-    # The same refusal a screenshot of this region would get.
-    wins, visible = host.windows(), host.visible_workspaces()
-    refusal = privacy.refuse(tuple(region), wins, visible)
-    if refusal:
-        raise MirrorError('sensitive', refusal)
-    if language is not None and language not in _installed_languages(engine):
-        raise MirrorError('unavailable', f'OCR language {language!r} is not installed. '
-                          'Run ai-mirror doctor to list the installed models.')
-    tsv, pw_status = _recognise(region, engine, language, windows=wins, visible=visible)
+    with capture_guard(region, stable, capture_watch, deadline) as scene:
+        if language is not None and language not in _installed_languages(engine):
+            raise MirrorError('unavailable', f'OCR language {language!r} is not installed. '
+                              'Run ai-mirror doctor to list the installed models.')
+        budget = {'deadline': deadline} if deadline is not None else {}
+        windows, visible = scene or (None, None)
+        tsv, pw_status = _recognise(region, engine, language, stable, window=window, windows=windows, visible=visible, **budget)
     lines = parse(tsv, (region[0], region[1]))
     if find:
         lines = match(lines, find)

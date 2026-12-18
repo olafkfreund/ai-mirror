@@ -150,11 +150,13 @@ class ObservationDelivery(MCPFixtures):
         watch.assert_not_called()
 
     def test_normal_delivers_every_content_tool_other_than_the_separately_tested_capture(self):
-        with patch.object(api, 'run', return_value={'private': SECRET}):
-            for tool, args in READS.items():
-                if tool != 'screenshot':
-                    with self.subTest(tool=tool):
-                        self.assertEqual(self.result(tool, args), {'private': SECRET})
+        for tool, args in READS.items():
+            if tool != 'screenshot':
+                payload = {'private': SECRET}
+                if tool in ('a11y_tree', 'a11y_find'):
+                    payload.update(nodes=[], generation=0)
+                with self.subTest(tool=tool), patch.object(api, 'run', return_value=payload):
+                    self.assertEqual(self.result(tool, args), payload)
 
     def test_grant_only_refuses_absent_foreign_and_stale_holders(self):
         control.set_observation_policy('grant-only')
@@ -277,7 +279,7 @@ class ObservationDelivery(MCPFixtures):
             return original(content)
 
         args = {'compare': True, 'window': '0x1', 'generation': generation}
-        with patch.object(control, 'comparison_capture', return_value=(result, b'png')), \
+        with patch.object(control, 'comparison_capture', return_value=(result, b'png', b'\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00')), \
                 patch.object(mcp, 'text', serialize):
             self.assertEqual(self.result('screenshot', args, error=True)['code'], 'observation_denied')
         self.assertIsNone(mcp.COMPARISON)
@@ -286,14 +288,14 @@ class ObservationDelivery(MCPFixtures):
     def test_events_seen_during_pause_cannot_be_replayed_after_resume(self):
         state = grant()
         recorder = events.Recorder()
-        with patch.object(events, 'seed', return_value={}):
+        with patch.object(events, 'seed', return_value={}), patch.object(events, 'mapped_under', return_value=None):
             events.feed('workspace>>1', state, recorder)
             control.set_observation_policy('paused')
             events.feed(f'closelayer>>{SECRET}', state, recorder)
             control.set_observation_policy('resume')
             events.feed('workspace>>2', state, recorder)
         self.assertEqual([event['data'] for event in recorder.since(0, 10)['events']], ['1', '2'])
-        self.assertEqual(recorder.closed_layers(state['generation']), {SECRET})
+        self.assertEqual(recorder.closed_layers(state['generation']), [(SECRET, None)])
 
 
 class AudioObservation(MCPFixtures):

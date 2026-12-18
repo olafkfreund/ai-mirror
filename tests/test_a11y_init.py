@@ -1,7 +1,7 @@
 """A missing accessibility bus must not abort the CLI or MCP process."""
 import sys
 from types import ModuleType, SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_invariants import Base
 from ai_mirror import a11y, index
@@ -15,6 +15,7 @@ class FakeAtspi:
         self.connected = False
         self.desktop_reads = 0
         self.exits = 0
+        self.set_timeout = Mock()
 
     def init(self):
         # libatspi marks itself initialized even when connecting fails. A
@@ -42,6 +43,7 @@ class AccessibilityInit(Base):
     def setUp(self):
         super().setUp()
         self.atspi = FakeAtspi()
+        self.enterContext(patch.object(a11y.host, 'windows', return_value=[]))
         gi = ModuleType('gi')
         gi.require_version = lambda *_args: None
         gi.repository = ModuleType('gi.repository')
