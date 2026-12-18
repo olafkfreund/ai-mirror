@@ -21,6 +21,7 @@ Three results, and keeping them apart is the point:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import time
@@ -201,7 +202,7 @@ def confirmation(spec, *, cancel=None) -> tuple:
             def changed(b0):
                 return False, lambda budget: _title_of(value, budget) != b0
 
-    def finish(b0) -> dict:
+    def finish(b0, *, wake=None) -> dict:
         if isinstance(b0, Exception):
             return {'result': 'unavailable', 'polls': 0, 'predicate': name,
                     'reason': f'{type(b0).__name__}: {b0}'.strip()[:200],
@@ -210,7 +211,7 @@ def confirmation(spec, *, cancel=None) -> tuple:
         if held_before:
             return {'result': 'not_confirmed', 'polls': 0, 'predicate': name,
                     'waited_ms': 0, 'held_before': True}
-        result = poll(check, timeout, cancel=cancel)
+        result = poll(check, timeout, cancel=cancel, wake=wake)
         return {'result': result.pop('result'), 'polls': result.pop('polls'),
                 'predicate': name, **result}
 
@@ -336,15 +337,56 @@ def until(args: dict | None = None, *, cancel=None, recorder=None, can_observe=N
         probe = _read_probe(name, value, cancel, can_observe, args.get('_capture_watch'))
     else:
         probe = lambda budget: PREDICATES[name](value, budget)
-    result = poll(lambda budget: probe(budget) is not absent, timeout, cancel=cancel,
-                  recorder=rec if name in EVENT_PREDICATES else None,
-                  interval=READ_INTERVALS.get(name, INTERVAL), strict=name in READ_INTERVALS)
+    window = value.get('window') if name in ('element', 'text') and isinstance(value, dict) else None
+    with _atspi_wake(window) as wake:
+        result = poll(lambda budget: probe(budget) is not absent, timeout, cancel=cancel,
+                      recorder=rec if name in EVENT_PREDICATES else None,
+                      interval=READ_INTERVALS.get(name, INTERVAL), strict=name in READ_INTERVALS,
+                      wake=wake)
     # `predicate` sits after `polls`, where it always has.
     return {'result': result.pop('result'), 'polls': result.pop('polls'),
             'predicate': name, **result}
 
 
-def poll(check, timeout: float, *, cancel=None, recorder=None, interval=INTERVAL, strict=False) -> dict:
+def _window_pid(window: str | None) -> int | None:
+    from . import atspi_events
+    # Without a listener there is nothing to wake on, so skip the window query.
+    if not window or not atspi_events.RECORDER.available:
+        return None
+    try:
+        from . import host
+        for w in host.windows(timeout=1):
+            if w.get('address') == window:
+                pid = w.get('pid')
+                return pid if type(pid) is int and pid > 0 else None
+    except Exception:
+        return None
+    return None
+
+
+@contextlib.contextmanager
+def _atspi_wake(window: str | None):
+    pid = _window_pid(window)
+    if pid is None:
+        yield None
+        return
+    from . import atspi_events
+    cursor = atspi_events.RECORDER.subscribe(pid)
+    if cursor is None:
+        yield None
+        return
+
+    def wake(interval: float):
+        nonlocal cursor
+        cursor = atspi_events.RECORDER.wait_event(cursor, interval)
+
+    try:
+        yield wake
+    finally:
+        atspi_events.RECORDER.release(pid)
+
+
+def poll(check, timeout: float, *, cancel=None, recorder=None, interval=INTERVAL, strict=False, wake=None) -> dict:
     """Call `check(budget)` until it is true, or the deadline passes."""
     from .control import MirrorError
 
@@ -408,5 +450,5 @@ def poll(check, timeout: float, *, cancel=None, recorder=None, interval=INTERVAL
                         'waited_ms': elapsed_ms(), 'via': via}
             via = 'poll'
             delay = max(0, interval - (time.monotonic() - sample_started)) if strict else interval
-            pause(min(delay, left))
+            (wake or pause)(min(delay, left))
     return {'result': 'cancelled', 'polls': polls, 'waited_ms': elapsed_ms(), 'via': via}
