@@ -2,7 +2,7 @@
 
 ## Control model
 
-`$XDG_RUNTIME_DIR/ai-mirror/state.json` holds `{owner: agent|pending|off, generation, since, enabled_by}`.
+`$XDG_RUNTIME_DIR/ai-mirror/state.json` holds `{owner: agent|pending|handoff|off, generation, since, enabled_by}`.
 
 - **Ordinary control requires approval.** `control agent` from ordinary MCP, the CLI or the bar
   writes `owner: pending` with a `request {id, by, since, expires}` and opens a dialog on your
@@ -155,8 +155,8 @@ account already has other ways to observe the desktop.
 |---|---|
 | `audio_listen` (opt-in) | `seconds` (integer 1–5) and the active `generation`. Asks for a separate confirmation and returns an in-memory WAV of the current desktop playback mix. |
 | `status` | owner, generation, observation mode and pending request state. When observation is allowed, includes monitors `{name,x,y,w,h,scale,focused}` |
-| `control` | `mode: agent\|off` — `agent` asks the human; poll `status` until `owner` is `agent` or `off` |
-| `screenshot` | `output` (monitor name or `all`, default focused), `region [x,y,w,h]` global px (upscales up to 4× when the region's longest side is ≤960 px), `max_size` 320–3840 (default 1280), `image`, `window` (address from `windows`: that window only, even on a hidden workspace; not with `output` or `region`). A window capture adds `window`, `visible`, `view_only` and `note` to the frame. `view_only` is true on a hidden workspace or under another window: `input` with that frame is refused (`invalid`), so switch to it and take a fresh screenshot. Do not work out global coordinates from a view-only frame's `region` and send them with `generation`: on a hidden workspace they point at whatever is on screen there. Layer surfaces (a menu, a notification) over a visible window do not make it view-only, and the image does not show them. Refused (`sensitive`) when that window is itself private, hidden or not; `invalid` for an unknown address. `marks: true` numbers the visible controls (from accessibility) as `e1…eN`, at most 200, and draws them on the image; `marks: "ocr"` adds OCR lines for windows without accessible controls. The frame lists `marks: {id: {box, role, name}}`; names are data. See [private windows during a capture](#private-windows-during-a-capture) |
+| `control` | `mode: agent\|off\|handoff` — `agent` asks the human; poll `status` until `owner` is `agent` or `off`. `handoff` takes `reason` and `limit` (see [Handing off](#handing-off-to-the-human)) |
+| `screenshot` | `output` (monitor name or `all`, default focused), `region [x,y,w,h]` global px (upscales up to 4× when the region's longest side is ≤960 px), `max_size` 320–3840 (default 1280), `image`, `window` (address from `windows`: that window only, even on a hidden workspace; not with `output` or `region`). A window capture adds `window`, `visible`, `view_only` and `note` to the frame. `view_only` is true on a hidden workspace or under another window: `input` with that frame is refused (`invalid`), so switch to it and take a fresh screenshot. Do not work out global coordinates from a view-only frame's `region` and send them with `generation`: on a hidden workspace they point at whatever is on screen there. Layer surfaces (a menu, a notification) over a visible window do not make it view-only, and the image does not show them. Refused (`sensitive`) when that window is itself private, hidden or not; `invalid` for an unknown address. `marks: true` numbers the visible controls (from accessibility) as `e1…eN`, at most 200, and draws them on the image; `marks: "ocr"` adds OCR lines for windows without accessible controls. The frame lists `marks: {id: {box, role, name}}`; names are data. `mask_private` (default true) blacks out a private tiled window instead of refusing. See [private windows during a capture](#private-windows-during-a-capture) |
 | `windows` | address, class, title, `at`, `size`, monitor, workspace, floating, fullscreen, pid |
 | `input` | `frame` (image px) or `generation` (global px), `actions[1..16]`, `screenshot`, `wait_ms`, `confirm` (below). A click may name a `mark` from the frame instead of `x`/`y`. Every pointer line is checked against the window under it: see [Where a click lands](#where-a-click-lands) |
 | `window` | `action: focus\|close\|float\|center\|fullscreen\|workspace\|resize`, `address`, `generation`, `mode`, `workspace`, `w`, `h`, `enabled` (float: set, else toggle), `timeout` 0.1–30 (default 1.5). Checked against the compositor: `{changed, verified, before, after}`, or `no_such_window`, `not_confirmed` (may still land: `windows` before retrying), `unavailable`. resize/center need a floating window |
@@ -330,7 +330,7 @@ characters `- = [ ] ; ' \` , . /`. Key codes follow a US layout; use `type` for 
 ### Confirming an input
 
 `confirm` holds one `wait` predicate (`layer`, `window_class`, `window_title`, `workspace`,
-`monitor`, `layout`, `owner` (`agent|off|pending`), optionally with `absent`), or `focus_changed: true`, or `title_changed:
+`monitor`, `layout`, `owner` (`agent|off|pending|handoff`), optionally with `absent`), or `focus_changed: true`, or `title_changed:
 "<address>"`, plus an optional `timeout` (default 3 s, max 30). The state is read before the
 batch and polled after it, and the result gains `confirm: {result, polls, predicate, waited_ms}`.
 While this MCP server holds control and its event reader is connected, window, workspace,
@@ -371,14 +371,14 @@ ai-mirror status
 ai-mirror control agent|off              # agent asks; off revokes
 ai-mirror observation [normal|grant-only|paused|resume] [--highlight on|off]
 ai-mirror control confirm ID | deny [ID]  # answer the waiting request (what the dialog runs)
-ai-mirror screenshot [--output DP-1|all] [--region x,y,w,h] [--window ADDR] [--max-size N] [--marks [ocr]] [--out file.png]
+ai-mirror screenshot [--output DP-1|all] [--region x,y,w,h] [--window ADDR] [--max-size N] [--marks [ocr]] [--no-mask-private] [--out file.png]
 ai-mirror windows
 ai-mirror input --generation N '[{"type":"click","x":300,"y":200,"modifiers":["CTRL"]}]'
 ai-mirror input --generation N --confirm '{"layer":"NAMESPACE"}' '[…]'   # see Confirming an input
 ai-mirror window --generation N focus|close|float|center|fullscreen|workspace|resize 0x55d1… [--mode maximized] [--workspace 3] [--w 800 --h 600] [--enabled|--no-enabled] [--timeout S]
 ai-mirror launch --generation N [--timeout S] -- uwsm-app -- firefox https://example.com
 ai-mirror clipboard read | ai-mirror clipboard write --generation N "text"
-ai-mirror wait --layer NAMESPACE | --owner agent|off|pending | --element JSON | --text JSON | --settled JSON [--absent] [--timeout S]
+ai-mirror wait --layer NAMESPACE | --owner agent|off|pending|handoff | --element JSON | --text JSON | --settled JSON [--absent] [--timeout S]
 ai-mirror a11y-tree [--app firefox] [--depth 12] [--max-nodes 400]
 ai-mirror a11y-find --name Save [--role "push button"]
 ai-mirror ocr --window 0x55d1… --language eng --find Notepad
