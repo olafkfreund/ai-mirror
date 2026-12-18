@@ -960,7 +960,14 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
                         cursor = atspi_events.RECORDER.subscribe(pid)
                         if cursor is not None:
                             subscribed_pid = pid
-                if not write('do_action', lambda: iface.do_action(index)):
+                def do_action():
+                    nonlocal cursor
+                    if cursor is not None:
+                        # After write()'s recheck: an event that arrived before this is not the action's effect.
+                        cursor = (*cursor[:2], atspi_events.RECORDER.seq)
+                    return iface.do_action(index)
+
+                if not write('do_action', do_action):
                     raise MirrorError('unavailable', f'the application refused {names[index]}')
         except (MirrorError, guard.Blocked):
             raise
@@ -1015,9 +1022,18 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
                                        and row.get('pid') == pid),
         )
         row = atspi_events.RECORDER.first_match(cursor, [m for _, m in ranked], started + timeout)
+        ack = {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
         if not observe():
-            return {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
+            return ack
+        if row is None and not atspi_events.RECORDER.available:
+            # The listener died, which says nothing about the action: read back as without it.
+            return _read_back(node_id, action, text, role, states_before, Atspi,
+                              max(0.0, started + timeout - time.monotonic()), observe)
+        if not atspi_events.RECORDER.current(cursor):
+            return ack  # revoked or policy changed while waiting: deliver nothing observed
         states_after = _states_now(node_id, role, Atspi)
+        if not observe() or not atspi_events.RECORDER.current(cursor):
+            return ack
         if row is None:
             raise MirrorError('not_confirmed',
                               f'the {action} was delivered, but no effect was observed; '
@@ -1025,7 +1041,9 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
                               {'states_after': states_after, 'delivered': True})
         where = next(w for w, m in ranked if m(row))
         return {'ok': True, 'node': node_id, 'action': action,
-                'verified': True, 'observed': {'kind': row['kind'], 'where': where},
+                # Other activity in the same window may not be this action's doing: observed, not verified.
+                'verified': True if where != 'window' else None,
+                'observed': {'kind': row['kind'], 'where': where},
                 'states_before': states_before, 'states_after': states_after,
                 'waited_ms': int((time.monotonic() - started) * 1000)}
     after = got = states_after = None

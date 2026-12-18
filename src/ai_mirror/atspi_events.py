@@ -318,7 +318,16 @@ class Recorder:
                 self.cond.wait(remaining)
         return None
 
-    def wait_event(self, cursor, interval):
+    def current(self, cursor):
+        """Whether this cursor's subscription still stands under a held grant and policy."""
+        pid, epoch, _ = cursor
+        with self.cond:
+            if not (self.available and self._sync()):
+                return False
+            watch = self.watched.get(pid)
+            return bool(watch and watch.epoch == epoch)
+
+    def wait_event(self, cursor, interval, cancel=None):
         """Block up to `interval` for a row after `cursor`; return the cursor past what arrived.
 
         The caller holds one subscription for its whole wait. A revoked or lost
@@ -334,10 +343,12 @@ class Recorder:
                 if any(n > seq for n, row in self.ring if row['epoch'] == epoch):
                     return pid, epoch, self.seq
                 remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                if remaining <= 0 or (cancel is not None and cancel.is_set()):
                     return cursor
-                self.cond.wait(remaining)
-        time.sleep(max(0, deadline - time.monotonic()))
+                # A cancel is an Event, not a notify on this condition: look again every 50 ms.
+                self.cond.wait(remaining if cancel is None else min(remaining, .05))
+        rest = max(0, deadline - time.monotonic())
+        cancel.wait(rest) if cancel is not None else time.sleep(rest)
         return cursor
 
 

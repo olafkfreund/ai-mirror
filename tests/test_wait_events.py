@@ -365,7 +365,7 @@ class _FakeAtspiRecorder:
             self.seq += 1
             self.cond.notify_all()
 
-    def wait_event(self, cursor, interval):
+    def wait_event(self, cursor, interval, cancel=None):
         pid, epoch, seq = cursor
         self.wait_calls.append((cursor, interval))
         deadline = time.monotonic() + interval
@@ -464,7 +464,7 @@ class AtspiWaitWake(Base):
 
         def fake_run(op, args, **_):
             cancel.set()
-            return {'nodes': []}
+            return {'lines': []}
 
         with patch.object(api, 'run', side_effect=fake_run):
             out = wait.until({'text': {'window': '0x111', 'query': 'Ready'}, 'timeout': 1.0},

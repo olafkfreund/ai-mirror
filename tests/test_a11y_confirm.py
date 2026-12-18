@@ -72,6 +72,11 @@ class FakeRecorder:
     def release(self, pid):
         self.released.append(pid)
 
+    revoked = False
+
+    def current(self, cursor):
+        return self.available and not self.revoked
+
     def first_match(self, cursor, matchers, deadline):
         self.first_match_calls.append((cursor, len(matchers), deadline))
         pid, epoch, seq = cursor
@@ -148,7 +153,7 @@ class A11yConfirm(Base):
                     **({'detail': 1} if k == 'focus' else {}),
                 }), True)[1]
                 out = self._run_act(rec)
-                self.assertIs(out['verified'], True)
+                self.assertIsNone(out["verified"])  # same-window activity is observed, not verified
                 self.assertEqual(out['observed'], {'kind': kind, 'where': 'window'})
                 self.assertEqual(rec.released, [self.PID])
 
@@ -193,7 +198,7 @@ class A11yConfirm(Base):
 
         self.on_do = emit_both
         out = self._run_act(rec)
-        self.assertIs(out['verified'], True)
+        self.assertIsNone(out["verified"])
         self.assertEqual(out['observed'], {'kind': 'text', 'where': 'window'})
 
     def test_real_recorder_first_match_honors_preference_order(self):
@@ -253,6 +258,47 @@ class A11yConfirm(Base):
         with self.assertRaises(MirrorError) as err:
             self._run_act(rec, timeout=0.06)
         self.assertEqual(err.exception.code, 'not_confirmed')
+
+    def _checked(self, rec):
+        rec.emit({'kind': 'state:checked', 'pid': self.PID, 'detail': 1,
+                  'element': [self.PID, '0.0.0', 'check box'], 'window': '0.0'})
+
+    def test_event_before_the_action_is_not_its_effect(self):
+        # A matching row arriving during write()'s recheck predates do_action.
+        rec = FakeRecorder()
+        self.on_do = lambda _i: True
+        with self.assertRaises(MirrorError) as err:
+            self._run_act(rec, timeout=0.06, recheck=lambda: self._checked(rec))
+        self.assertEqual(err.exception.code, 'not_confirmed')
+
+    def test_revoked_while_waiting_returns_the_delivery_only(self):
+        rec = FakeRecorder()
+
+        def act(_i):
+            self._checked(rec)
+            rec.revoked = True
+            return True
+
+        self.on_do = act
+        out = self._run_act(rec)
+        self.assertEqual(out, {'ok': True, 'node': '0.0.0', 'action': 'click', 'delivered': True})
+
+    def test_dead_listener_falls_back_to_the_plain_readback(self):
+        rec = FakeRecorder()
+
+        def act(_i):
+            rec.available = False
+            return True
+
+        self.on_do = act
+        with patch.object(a11y, '_read_back', wraps=a11y._read_back) as read_back:
+            try:
+                self._run_act(rec, timeout=0.06)
+            except MirrorError:
+                pass
+        # The second call is the plain readback: no cursor.
+        self.assertEqual(read_back.call_args_list[-1].kwargs.get('cursor'), None)
+        self.assertEqual(len(read_back.call_args_list), 2)
 
     def test_deadline_raises_not_confirmed_with_delivered(self):
         rec = FakeRecorder()

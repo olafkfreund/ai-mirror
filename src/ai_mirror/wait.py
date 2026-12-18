@@ -339,24 +339,28 @@ def until(args: dict | None = None, *, cancel=None, recorder=None, can_observe=N
         probe = lambda budget: PREDICATES[name](value, budget)
     # An element wait names no window (role, name, app), so only text can wake on its window's events.
     window = value.get('window') if name == 'text' and isinstance(value, dict) else None
-    with _atspi_wake(window) as wake:
-        result = poll(lambda budget: probe(budget) is not absent, timeout, cancel=cancel,
+    started = time.monotonic()
+    with _atspi_wake(window, cancel=cancel, budget=timeout) as wake:
+        setup = time.monotonic() - started
+        result = poll(lambda budget: probe(budget) is not absent, max(0.0, timeout - setup), cancel=cancel,
                       recorder=rec if name in EVENT_PREDICATES else None,
                       interval=READ_INTERVALS.get(name, INTERVAL), strict=name in READ_INTERVALS,
                       wake=wake)
+    if 'waited_ms' in result:
+        result['waited_ms'] += int(setup * 1000)
     # `predicate` sits after `polls`, where it always has.
     return {'result': result.pop('result'), 'polls': result.pop('polls'),
             'predicate': name, **result}
 
 
-def _window_pid(window: str | None) -> int | None:
+def _window_pid(window: str | None, budget: float = 1) -> int | None:
     from . import atspi_events
     # Without a listener there is nothing to wake on, so skip the window query.
     if not window or not atspi_events.RECORDER.available:
         return None
     try:
         from . import host
-        for w in host.windows(timeout=1):
+        for w in host.windows(timeout=budget):
             if w.get('address') == window:
                 pid = w.get('pid')
                 return pid if type(pid) is int and pid > 0 else None
@@ -366,20 +370,22 @@ def _window_pid(window: str | None) -> int | None:
 
 
 @contextlib.contextmanager
-def _atspi_wake(window: str | None):
-    pid = _window_pid(window)
+def _atspi_wake(window: str | None, *, cancel=None, budget: float = 1.2):
+    # Setup comes out of the caller's timeout: at most a quarter of it, never over 1.2 s.
+    budget = max(0.0, min(1.2, budget / 4))
+    pid = _window_pid(window, budget * 5 / 6) if budget else None
     if pid is None:
         yield None
         return
     from . import atspi_events
-    cursor = atspi_events.RECORDER.subscribe(pid)
+    cursor = atspi_events.RECORDER.subscribe(pid, timeout=budget / 6)
     if cursor is None:
         yield None
         return
 
     def wake(interval: float):
         nonlocal cursor
-        cursor = atspi_events.RECORDER.wait_event(cursor, interval)
+        cursor = atspi_events.RECORDER.wait_event(cursor, interval, cancel)
 
     try:
         yield wake
