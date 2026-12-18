@@ -106,7 +106,7 @@
           ai-mirror-overlay = pkgs.runCommand "ai-mirror-overlay-${version}" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
             config=$out/share/ai-mirror
             mkdir -p "$config" $out/bin
-            cp ${plugin}/{Standalone.qml,AgentOverlay.qml,AgentConfirmDialog.qml,AgentAppearance.qml,AgentCommand.qml,ConfirmKeys.js} "$config"
+            cp ${plugin}/{Standalone.qml,AgentOverlay.qml,AgentConfirmDialog.qml,AgentAppearance.qml,AgentCommand.qml,ConfirmKeys.js,PreviewView.qml,PreviewRule.js} "$config"
             makeWrapper ${lib.getExe pkgs.quickshell} $out/bin/ai-mirror-overlay \
               --add-flags "--no-duplicate --path $config/Standalone.qml"
             ${licenceFiles}
@@ -409,8 +409,44 @@
         '';
         confirm-keys = pkgs.runCommand "ai-mirror-confirm-keys" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
           cd ${./.}
-          node --test tests/test_confirm_keys.mjs
+          node --test tests/test_confirm_keys.mjs tests/test_preview_rule.mjs
           touch $out
+        '';
+        overlay-load = pkgs.runCommand "ai-mirror-overlay-load" {
+          nativeBuildInputs = [ pkgs.sway-unwrapped ];
+        } ''
+          unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET HYPRLAND_INSTANCE_SIGNATURE
+          export XDG_RUNTIME_DIR="$TMPDIR/runtime"
+          install -dm700 "$XDG_RUNTIME_DIR"
+          # PanelWindow has no offscreen backend. Give the packaged overlay a private Wayland output.
+          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+            sway --config /dev/null >sway.log 2>&1 &
+          compositor=$!
+          trap 'kill "$compositor" 2>/dev/null || true' EXIT
+          for i in $(seq 1 50); do
+            for socket in "$XDG_RUNTIME_DIR"/wayland-*; do
+              if [ -S "$socket" ]; then
+                export WAYLAND_DISPLAY="''${socket##*/}"
+                break 2
+              fi
+            done
+            kill -0 "$compositor" 2>/dev/null || break
+            sleep 0.1
+          done
+          if [ -z "''${WAYLAND_DISPLAY:-}" ]; then cat sway.log; exit 1; fi
+
+          status=0
+          QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software \
+            timeout --kill-after=1s 3s ${ai-mirror-overlay}/bin/ai-mirror-overlay >overlay.log 2>&1 || status=$?
+          cat overlay.log
+          test "$status" -eq 124
+          grep -Fq 'Configuration Loaded' overlay.log
+          # Software Qt has no GL context for DMA-BUF and uses shared-memory buffers.
+          if grep -vF 'quickshell.wayland.buffer.dmabuf: Failed to query render formats: No GL context.' overlay.log \
+            | grep -Eq '(^|[[:space:]])(ERROR|CRITICAL)([[:space:]]|:)|[.]qml:[0-9]+|unresolvable import'; then
+            exit 1
+          fi
+          touch "$out"
         '';
         # Every output someone can install carries the licence it ships under.
         licence = pkgs.runCommand "ai-mirror-licence-check" { } ''
