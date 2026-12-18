@@ -1,10 +1,16 @@
 """Content-free AT-SPI notifications for the subscribing parent process."""
+from collections import deque
+from dataclasses import dataclass
 import json
 import os
+from pathlib import Path
+import select
+import subprocess
 import sys
+import threading
 import time
 
-from . import a11y, privacy
+from . import a11y, control, events, guard, privacy
 
 
 KINDS = {**{'object:state-changed:' + state: 'state:' + state
@@ -158,6 +164,202 @@ def main(Atspi=None, GLib=None):
         Atspi.event_main()
     finally:
         deregister()
+
+
+@dataclass
+class _Watch:
+    epoch: int
+    users: int = 1
+    ready: bool = False
+
+
+class Recorder:
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.ring = deque(maxlen=1024)
+        self.watched = {}
+        self.leases = threading.local()
+        self.epoch = self.seq = 0
+        self.grant = self.proc = self.thread = None
+        self.available = False
+
+    def close(self):
+        with self.cond:
+            self.available = False
+            self.watched.clear()
+            self.ring.clear()
+            self.cond.notify_all()
+            if self.proc:
+                self.proc.stdin.close()
+
+    def _send(self, line):
+        try:
+            os.write(self.proc.stdin.fileno(), (line + '\n').encode())
+        except OSError:
+            self.close()
+
+    def _sync(self):
+        state = control._load()
+        grant = None
+        if events.held(state):
+            policy = control.read_observation_policy()
+            if policy['mode'] != 'paused':
+                grant = (state['generation'], policy)
+        if self.grant != grant:
+            if self.grant is not None:
+                self.watched.clear()
+                self.ring.clear()
+                self.epoch += 1
+                self._send('off')
+                self.cond.notify_all()
+            self.grant = grant
+        return self.available and grant is not None
+
+    def _line(self, line):
+        with self.cond:
+            allowed = self._sync()
+            if line.startswith(b'ready '):
+                for watch in self.watched.values():
+                    if watch.epoch == int(line[6:]):
+                        watch.ready = True
+                        self.cond.notify_all()
+                return
+            row = json.loads(line)
+            if row.get('unavailable') is True:
+                self.close()
+                return
+            watch = self.watched.get(row.get('pid'))
+            if allowed and watch and watch.ready and row.get('epoch') == watch.epoch:
+                self.seq += 1
+                self.ring.append((self.seq, row))
+                self.cond.notify_all()
+
+    def _read(self):
+        pending = b''
+        try:
+            while self.available:
+                if select.select([self.proc.stdout], [], [], 0.5)[0]:
+                    chunk = os.read(self.proc.stdout.fileno(), 8192)
+                    if not chunk:
+                        break
+                    *lines, pending = (pending + chunk).split(b'\n')
+                    for line in lines:
+                        if not self.available:
+                            return
+                        self._line(line)
+                with self.cond:
+                    if self.available:
+                        self._sync()
+        except Exception:
+            pass  # A failed listener disables confirmation for this server.
+        finally:
+            self.close()
+            self.proc.stdout.close()
+            self.proc.wait()
+
+    def subscribe(self, pid, timeout=0.2):
+        """Return a ready cursor. The subscribing request thread releases it in finally."""
+        with self.cond:
+            if type(pid) is not int or pid <= 0 or not self.available or not self._sync():
+                return None
+            watch = self.watched.get(pid)
+            seq = self.seq
+            if watch:
+                watch.users += 1
+            else:
+                self.epoch += 1
+                watch = self.watched[pid] = _Watch(self.epoch)
+                self._send(f'watch {pid} {watch.epoch}')
+            self.cond.wait_for(lambda: watch.ready or self.watched.get(pid) is not watch, timeout)
+            if watch.ready and self.available and self._sync() and self.watched.get(pid) is watch:
+                # A late release from a revoked request must not unwatch its successor.
+                leases = vars(self.leases).setdefault(pid, [])
+                leases.append(watch)
+                return pid, watch.epoch, seq
+            self._release(pid, watch)
+            return None
+
+    def _release(self, pid, watch):
+        if self.watched.get(pid) is watch:
+            watch.users -= 1
+            if not watch.users:
+                del self.watched[pid]
+                self._send(f'unwatch {pid}')
+                self.cond.notify_all()
+
+    def release(self, pid):
+        with self.cond:
+            leases = vars(self.leases).get(pid)
+            if leases:
+                self._release(pid, leases.pop())
+                if not leases:
+                    del vars(self.leases)[pid]
+
+    def first_match(self, cursor, matchers, deadline):
+        """Return the first subsequent row passing a predicate, up to a monotonic deadline."""
+        pid, epoch, seq = cursor
+        with self.cond:
+            while self.available and self._sync():
+                watch = self.watched.get(pid)
+                if not watch or watch.epoch != epoch:
+                    break
+                for n, row in self.ring:
+                    if n > seq and row['epoch'] == epoch and any(match(row) for match in matchers):
+                        return row
+                seq = self.seq
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.cond.wait(remaining)
+        return None
+
+    def wait_event(self, cursor, interval):
+        """Block up to `interval` for a row after `cursor`; return the cursor past what arrived.
+
+        The caller holds one subscription for its whole wait. A revoked or lost
+        subscription sleeps out the interval, which is plain polling.
+        """
+        pid, epoch, seq = cursor
+        deadline = time.monotonic() + interval
+        with self.cond:
+            while self.available and self._sync():
+                watch = self.watched.get(pid)
+                if not watch or watch.epoch != epoch:
+                    break
+                if any(n > seq for n, row in self.ring if row['epoch'] == epoch):
+                    return pid, epoch, self.seq
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return cursor
+                self.cond.wait(remaining)
+        time.sleep(max(0, deadline - time.monotonic()))
+        return cursor
+
+
+RECORDER = Recorder()
+
+
+def _spawn():
+    guard.check('AT-SPI event listener', 'atspi_events._spawn')
+    return subprocess.Popen([sys.executable, '-m', 'ai_mirror.atspi_events'],
+                            env=dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, (
+                                str(Path(__file__).resolve().parents[1]), os.environ.get('PYTHONPATH'))))),
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+
+def start():
+    rec = RECORDER
+    if os.environ.get('AI_MIRROR_ATSPI') == '0' or rec.proc is not None:
+        return
+    try:
+        rec.proc = _spawn()
+        os.set_blocking(rec.proc.stdin.fileno(), False)
+    except OSError:
+        rec.close()
+        return
+    rec.available = True
+    rec.thread = threading.Thread(target=rec._read, name='ai-mirror-atspi', daemon=True)
+    rec.thread.start()
 
 
 if __name__ == '__main__':

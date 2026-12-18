@@ -228,7 +228,7 @@ def stdio_fixture(directory, case):
 
     with (patch.object(audio, 'consent', consent), patch.object(audio, 'require_visible', visible),
           patch.object(playback, 'capture', sample), patch.object(mcp.host, 'resolve'),
-          patch.object(mcp.events, 'start'), patch.object(a11y, 'release_bus')):
+          patch.object(mcp.events, 'start'), patch.object(mcp.atspi_events, 'start'), patch.object(a11y, 'release_bus')):
         return mcp.main()
 
 
