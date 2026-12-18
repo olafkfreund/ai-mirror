@@ -296,16 +296,18 @@ class Recorder:
                     del vars(self.leases)[pid]
 
     def first_match(self, cursor, matchers, deadline):
-        """Return the first subsequent row passing a predicate, up to a monotonic deadline."""
+        """Return the highest-ranked matching subsequent row, up to a monotonic deadline."""
         pid, epoch, seq = cursor
         with self.cond:
             while self.available and self._sync():
                 watch = self.watched.get(pid)
                 if not watch or watch.epoch != epoch:
                     break
-                for n, row in self.ring:
-                    if n > seq and row['epoch'] == epoch and any(match(row) for match in matchers):
-                        return row
+                rows = [row for n, row in self.ring if n > seq and row['epoch'] == epoch]
+                for match in matchers:
+                    for row in rows:
+                        if match(row):
+                            return row
                 seq = self.seq
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:

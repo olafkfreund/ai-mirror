@@ -881,7 +881,7 @@ def _states(acc, node_id: str, Atspi) -> list:
 def act(node_id: str, action: str, text: str | None = None, expect: dict | None = None,
         timeout: float | None = None, value=None, *, recheck=None, can_observe=None, confirm=None) -> dict:
     """`confirm(what)` asks the owner before a risky write (#144); it returns on yes and raises on no."""
-    from . import risk, wait
+    from . import atspi_events, risk, wait
 
     def write(seam, call):
         if recheck is not None:
@@ -921,44 +921,55 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
     tracing = observe()
     role = _call(acc.get_role_name, '') if tracing else ''
     states_before = _states(acc, node_id, Atspi) if tracing else []
+    cursor = subscribed_pid = None
     try:
-        if action == 'set_value':
-            return _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, observe)
-        if action == 'select':
-            return _select(node_id, Atspi, timeout, write, observe)
-        if action == 'focus':
-            comp = acc.get_component_iface()
-            if comp is None or not write('grab_focus', comp.grab_focus):
-                raise MirrorError('unsupported', 'element cannot take focus')
-        elif action == 'set_text':
-            if not isinstance(text, str):
-                raise MirrorError('unsupported', 'set_text needs text')
-            editable = acc.get_editable_text_iface()
-            if editable is None:
-                # Chromium reports the `editable` state without implementing the
-                # interface, so the old message blamed the caller's arguments for
-                # something they could not fix by passing them again (#36).
-                raise MirrorError('unsupported',
-                                  'this element does not expose AT-SPI EditableText, so its text '
-                                  'cannot be set directly (Chromium reports the editable state '
-                                  'without the interface). Use a11y_act focus on it, then send '
-                                  'keystrokes with input.')
-            if not write('set_text', lambda: editable.set_text_contents(text)):
-                raise MirrorError('unavailable', 'the application refused the text')
-        else:
-            iface = acc.get_action_iface()
-            names = [iface.get_action_name(i) for i in range(iface.get_n_actions())] if iface else []
-            wanted = ('click', 'press', 'activate', 'jump', *DEFAULT_CLICKS) if action == 'click' else (action,)
-            index = next((names.index(w) for w in wanted if w in names), None)
-            if index is None:
-                raise MirrorError('unsupported', f'element actions are {names}')
-            if not write('do_action', lambda: iface.do_action(index)):
-                raise MirrorError('unavailable', f'the application refused {names[index]}')
-    except (MirrorError, guard.Blocked):
-        raise
-    except Exception as exc:  # GLib.Error
-        raise MirrorError('unavailable', str(exc)[:300]) from None
-    return _read_back(node_id, action, text, role, states_before, Atspi, timeout, observe)
+        try:
+            if action == 'set_value':
+                return _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, observe)
+            if action == 'select':
+                return _select(node_id, Atspi, timeout, write, observe)
+            if action == 'focus':
+                comp = acc.get_component_iface()
+                if comp is None or not write('grab_focus', comp.grab_focus):
+                    raise MirrorError('unsupported', 'element cannot take focus')
+            elif action == 'set_text':
+                if not isinstance(text, str):
+                    raise MirrorError('unsupported', 'set_text needs text')
+                editable = acc.get_editable_text_iface()
+                if editable is None:
+                    # Chromium reports the `editable` state without implementing the
+                    # interface, so the old message blamed the caller's arguments for
+                    # something they could not fix by passing them again (#36).
+                    raise MirrorError('unsupported',
+                                      'this element does not expose AT-SPI EditableText, so its text '
+                                      'cannot be set directly (Chromium reports the editable state '
+                                      'without the interface). Use a11y_act focus on it, then send '
+                                      'keystrokes with input.')
+                if not write('set_text', lambda: editable.set_text_contents(text)):
+                    raise MirrorError('unavailable', 'the application refused the text')
+            else:
+                iface = acc.get_action_iface()
+                names = [iface.get_action_name(i) for i in range(iface.get_n_actions())] if iface else []
+                wanted = ('click', 'press', 'activate', 'jump', *DEFAULT_CLICKS) if action == 'click' else (action,)
+                index = next((names.index(w) for w in wanted if w in names), None)
+                if index is None:
+                    raise MirrorError('unsupported', f'element actions are {names}')
+                if tracing and observe() and atspi_events.RECORDER.available:
+                    pid = _call(acc.get_process_id)
+                    if type(pid) is int and pid > 0:
+                        cursor = atspi_events.RECORDER.subscribe(pid)
+                        if cursor is not None:
+                            subscribed_pid = pid
+                if not write('do_action', lambda: iface.do_action(index)):
+                    raise MirrorError('unavailable', f'the application refused {names[index]}')
+        except (MirrorError, guard.Blocked):
+            raise
+        except Exception as exc:  # GLib.Error
+            raise MirrorError('unavailable', str(exc)[:300]) from None
+        return _read_back(node_id, action, text, role, states_before, Atspi, timeout, observe, cursor=cursor)
+    finally:
+        if subscribed_pid is not None:
+            atspi_events.RECORDER.release(subscribed_pid)
 
 
 def _poll_readback(probe, timeout):
@@ -971,10 +982,52 @@ def _poll_readback(probe, timeout):
         return {'result': 'unavailable', 'reason': f'MirrorError: {exc}'[:200]}
 
 
-def _read_back(node_id, action, text, role, states_before, Atspi, timeout, observe) -> dict:
+def _states_now(node_id, role, Atspi):
+    try:
+        node, _ = resolve(node_id)
+    except MirrorError:
+        return None
+    if _call(node.get_role_name, '') != role:
+        return None
+    return _states(node, node_id, Atspi)
+
+
+def _read_back(node_id, action, text, role, states_before, Atspi, timeout, observe, *, cursor=None) -> dict:
     """Look again after the write. Reads only: a probe must never call _write."""
     if not observe():
         return {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
+    if cursor is not None:
+        from . import atspi_events
+        started = time.monotonic()
+        pid = cursor[0]
+        parts = node_id.split('.')
+        window = '.'.join(parts[:2]) if len(parts) >= 2 else None
+        target = [pid, node_id, role]
+        ranked = (
+            ('element', lambda row: isinstance(row.get('kind'), str) and row['kind'].startswith('state:')
+                                    and row.get('element') == target),
+            # Focus counts only when it moves to another element: GTK focuses the clicked button itself.
+            ('window', lambda row: window is not None and row.get('window') == window
+                                   and (row.get('kind') in ('name', 'text')
+                                        or (row.get('kind') == 'focus' and row.get('detail') == 1
+                                            and row.get('element') != target))),
+            ('new-window', lambda row: row.get('kind') in ('window:create', 'window:activate')
+                                       and row.get('pid') == pid),
+        )
+        row = atspi_events.RECORDER.first_match(cursor, [m for _, m in ranked], started + timeout)
+        if not observe():
+            return {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
+        states_after = _states_now(node_id, role, Atspi)
+        if row is None:
+            raise MirrorError('not_confirmed',
+                              f'the {action} was delivered, but no effect was observed; '
+                              'do not repeat it -- observe first',
+                              {'states_after': states_after, 'delivered': True})
+        where = next(w for w, m in ranked if m(row))
+        return {'ok': True, 'node': node_id, 'action': action,
+                'verified': True, 'observed': {'kind': row['kind'], 'where': where},
+                'states_before': states_before, 'states_after': states_after,
+                'waited_ms': int((time.monotonic() - started) * 1000)}
     after = got = states_after = None
     password = _is_password(role)
     compare_text = action == 'set_text' and not password
