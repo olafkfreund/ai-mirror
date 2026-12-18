@@ -537,8 +537,10 @@ def set_owner(mode: str, by: str, *, reason: str = '', limit: int = 120, unatten
                 raise MirrorError('invalid', 'handoff needs a fresh human-confirmed grant')
             handoff = {'id': secrets.token_hex(8), 'reason': reason, 'until': monotonic() + limit}
             state = _write(old | {'owner': 'handoff', 'generation': old['generation'] + 1, 'handoff': handoff})
-            signal_helpers(old, helpers_only=True)
-            return state
+        signal_helpers(old, helpers_only=True)
+        if HELPER.generation == old['generation']:
+            HELPER.cancel()
+        return state
     if mode not in ('agent', 'off') or by not in ('agent', 'human'):
         raise ValueError('mode must be agent or off')
     if mode == 'off':
@@ -799,7 +801,7 @@ def signal_helpers(state: dict, *, helpers_only=False) -> None:
         try:
             data = json.loads(path.read_text())
             pid = data['pid']
-            if pid in signalled:
+            if pid in signalled or (helpers_only and pid == os.getpid()):
                 continue
             if not _holder_running(data):
                 path.unlink(missing_ok=True)
@@ -1653,6 +1655,7 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     area = [x, y, width, height]
     state = read_state()
     recorder = events.RECORDER
+    capture_socket = events.SOCKET
     snapshot = recorder.snapshot()
 
     def check_area():
@@ -1719,7 +1722,8 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
                           'openlayer', 'gap'}
                 current = read_state()
                 if (not events.held(current) or current.get('generation') != state.get('generation')
-                        or recorder.generation != state.get('generation')
+                        # A quiet grant has no recorder generation until its first event.
+                        or capture_socket is None or events.SOCKET is not capture_socket
                         or recorder.snapshot()[1] != snapshot[1] or got['dropped']
                         or any(e['event'].removesuffix('v2') in unsafe for e in got['events'])):
                     raise MirrorError('sensitive', 'desktop changed during masked capture')

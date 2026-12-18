@@ -539,6 +539,8 @@ each step's red and green runs, writes the step's docs, and commits.
 - 11 red: `PYTHONPATH=tests python3 -B -m unittest test_handoff test_grant_ownership test_invariants` with the new tests on f7bfb24 → FAILED (failures=1, errors=10)
 - 11: same command → OK; `node --test tests/test_confirm_keys.mjs` → pass; `python3 -B -m unittest discover -s tests` → OK
 - O8: tests/test_handoff.py
+- review fix red: `PYTHONPATH=tests python3 -B -m unittest test_handoff test_masking test_events test_wait_events test_grant_ownership` with the new tests on 02cf5aa → FAILED (failures=1, errors=1)
+- review fix: same command → OK; `python3 -B -m unittest discover -s tests` → OK
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage
@@ -571,3 +573,9 @@ each step's red and green runs, writes the step's docs, and commits.
 - agy-diff r1 A7 IPC errors in the recheck escaped without delivered counts => fixed (control fix: wrapped as unavailable)
 - agy-diff r1 A8 image bounds raised struct.error => fixed (220f848)
 - agy-diff r1 A9 marks with compare raised ValueError, not invalid => fixed (control fix)
+- agy-diff-b r1: 5 findings
+- agy-diff-b r1 F1 [blocker] PR B's live, compositor and Nix evidence was not recorded => fixed (recorded under Evidence before the PR)
+- agy-diff-b r1 F2 [blocker] the reviewer could not run the tests or git (no shell) => fixed (the manager's red, green and full runs are under Evidence)
+- agy-diff-b r1 F3 handoff signalled its own process under the state lock and cancelled its own reply => fixed (review fix commit: signal after the lock, never self; the caller's helper gets C directly)
+- agy-diff-b r1 F4 a masked screenshot on a quiet desktop refused until an event arrived => fixed (review fix commit: socket continuity and recorder epoch instead of the event-set generation)
+- agy-diff-b r1 F5 the doc summaries omitted handoff and --no-mask-private => fixed (02cf5aa)

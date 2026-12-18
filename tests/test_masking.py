@@ -1,7 +1,8 @@
+import os
 from unittest.mock import Mock, patch
 
-from test_invariants import Base
-from ai_mirror import a11y, control, events, host, image, ocr
+from test_invariants import Base, grant
+from ai_mirror import a11y, control, events, host, image, mcp, ocr
 
 
 class Masking(Base):
@@ -12,6 +13,8 @@ class Masking(Base):
         self.rows = [self.private]
         self.dest = control.root() / 'masked.png'
         self.ppm = b'P6\n320 80\n255\n' + b'\xff' * (320*80*3)
+        self.read_state = control.read_state
+        self.held = events.held
         self.rec = events.Recorder()
         self.rec.clear(1)
         for obj, fields in [(host, dict(windows=self.rows, visible_workspaces={'1'}, check_display=None,
@@ -20,7 +23,7 @@ class Masking(Base):
                             (events, dict(caught_up=True, held=True))]:
             for name, value in fields.items():
                 self.enterContext(patch.object(obj, name, return_value=value))
-        self.enterContext(patch.multiple(events, RUNNING=True, RECORDER=self.rec))
+        self.enterContext(patch.multiple(events, RUNNING=True, RECORDER=self.rec, SOCKET=object()))
         self.enterContext(patch.object(control.subprocess, 'Popen', side_effect=self.pipe))
         self.enterContext(patch.object(control.guard, 'check', side_effect=self.check_seam))
         self.during = lambda: None
@@ -84,6 +87,30 @@ class Masking(Base):
                 self.refused()
                 self.during.assert_called_once()
                 events.held.return_value = events.caught_up.return_value = True
+
+    def test_quiet_grant_and_resume(self):
+        self.rec.clear(None)
+        server = {'pid': os.getpid(), 'start': control.proc_start(os.getpid())}
+        with patch.object(control, 'SERVER', server), patch.object(control, 'read_state', self.read_state), \
+             patch.object(events, 'held', self.held), patch.object(events, 'CONNECTED', True), \
+             patch.object(host, 'layers', return_value=[]):
+            original = grant()
+            self.assertTrue(self.capture(capture_watch=mcp.watch_capture)['masked'])
+            self.dest.unlink()
+            paused = control.set_owner('handoff', 'agent')
+            resumed = control.resume_handoff(paused['handoff']['id'])
+            self.assertGreater(resumed['generation'], original['generation'])
+            self.assertTrue(self.capture(capture_watch=mcp.watch_capture)['masked'])
+
+    def test_generation_changes_during_quiet_capture(self):
+        self.rec.clear(None)
+        self.during = lambda: setattr(control.read_state, 'return_value', {'generation': 3})
+        self.refused()
+
+    def test_socket_replaced_during_quiet_capture(self):
+        self.rec.clear(None)
+        self.during = lambda: setattr(events, 'SOCKET', object())
+        self.refused()
 
     def test_ring_overflow(self):
         def overflow():
