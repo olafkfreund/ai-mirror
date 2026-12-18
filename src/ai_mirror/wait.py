@@ -362,13 +362,17 @@ def poll(check, timeout: float, *, cancel=None, recorder=None, interval=INTERVAL
             return {'result': 'not_confirmed', 'polls': polls, 'waited_ms': elapsed_ms(), 'via': via}
         snap = recorder.snapshot() if recorder is not None else None
         polls += 1
+        probe_started = time.perf_counter()  # the same clock as the capture timings
         try:
             # Each probe gets only what is left of the caller's budget.
             # host.ctl otherwise allows itself ten seconds, so one slow query
             # could blow a 0.1 s deadline by two orders of magnitude.
-            held = check(left if strict else max(left, 0.1))
-            if (probes := PROBE_TIMINGS.get()) is not None:
-                probes.append((time.monotonic() - sample_started) * 1000)
+            try:
+                held = check(left if strict else max(left, 0.1))
+            finally:
+                # Recorded on failure too, so every capture has its probe.
+                if (probes := PROBE_TIMINGS.get()) is not None:
+                    probes.append((time.perf_counter() - probe_started) * 1000)
         except Exception as exc:
             if isinstance(exc, MirrorError) and exc.code in {
                     'sensitive', 'not_owner', 'stale_generation', 'cancelled'}:

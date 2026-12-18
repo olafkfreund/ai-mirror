@@ -211,26 +211,60 @@ def main(window, server='ai-mirror'):
                 'settled': {'window': win_addr, 'quiet_ms': 200},
                 'timeout': 5,
             })
-            timings = settled_reply.get('timings')
-            # One probe is the denominator (spec revision 4): pair each probe with its own capture.
-            if timings and timings.get('probe_ms'):
-                for cap, probe in zip(timings['capture_ms'], timings['probe_ms']):
-                    rows.append({'kind': 'wait --settled (1 probe)', 'capture_ms': [cap], 'total_ms': probe})
+            rows.extend(settled_rows(settled_reply.get('timings')))
 
+        missing = incomplete(rows, [kind for kind, _ in cases])
+        if missing:
+            # No decision without the evidence: an older server returns no timings at all.
+            print(f'incomplete timings, no gate decision: {missing}', file=sys.stderr)
+            return 2
         result = summarise(rows)
         print(format_markdown(result))
         return 0
     finally:
-        for path_str in created_files:
-            _unlink_if_exists(path_str)
         try:
             client.call_tool('control', {'mode': 'off'})
         except Exception:
             pass
         client.close()
+        for path_str in created_files:
+            try:
+                _unlink_if_exists(path_str)
+            except OSError:
+                pass
+
+
+SETTLED = 'wait --settled (1 probe)'
+
+
+def settled_rows(timings):
+    """One row per probe of a settled wait: its capture over that probe, never the whole wait."""
+    if not timings or not timings.get('probe_ms'):
+        return []
+    caps, probes = timings['capture_ms'], timings['probe_ms']
+    if len(caps) != len(probes):
+        return []  # cannot pair them; incomplete() then refuses a decision
+    return [{'kind': SETTLED, 'capture_ms': [cap], 'total_ms': probe} for cap, probe in zip(caps, probes)]
+
+
+def incomplete(rows, kinds, minimum=ITERATIONS):
+    counts = {kind: 0 for kind in [*kinds, SETTLED]}
+    for row in rows:
+        counts[row['kind']] = counts.get(row['kind'], 0) + 1
+    return {kind: n for kind, n in counts.items() if n < minimum}
 
 
 def _self_test():
+    # 0. The settled denominator is each probe, not the whole wait (which includes sleeps).
+    reply = {'capture_ms': [40.0, 60.0], 'probe_ms': [80.0, 100.0], 'total_ms': 2000.0}
+    rows = settled_rows(reply)
+    assert [(r['capture_ms'], r['total_ms']) for r in rows] == [([40.0], 80.0), ([60.0], 100.0)], rows
+    assert abs(summarise(rows)['kinds'][0]['share'] - 50.0 / 90.0) < 1e-12  # median 50 of median 90, not of 2000
+    assert settled_rows({'capture_ms': [1.0], 'probe_ms': [1.0, 2.0], 'total_ms': 5.0}) == []
+    # 0b. Missing timings never reach a decision.
+    assert incomplete([], ['screenshot output']) == {'screenshot output': 0, SETTLED: 0}
+    assert incomplete([{'kind': SETTLED, 'capture_ms': [1.0], 'total_ms': 2.0}] * ITERATIONS, []) == {}
+
     # 1. Exact 0.30 boundary must pass the >= 0.30 gate.
     exact = summarise([
         {'kind': 'exact_boundary', 'capture_ms': [30.0], 'total_ms': 100.0},

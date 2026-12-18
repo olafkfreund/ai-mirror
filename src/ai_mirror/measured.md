@@ -67,4 +67,15 @@ Measured 2026-12-18 on p620, Hyprland 0.57.0, two 2560x1440 outputs at scale 1, 
 | screenshot window compare=true | 30 | 249.5 (234.6-263.4) | 309.1 (295.4-323.1) | 0.807 |
 | wait --settled (1 probe) | 113 | 59.1 (46.7-75.5) | 104.0 (87.7-125.1) | 0.568 |
 
-Gate (owner decision Q1: 0.30): every call kind is at or above it, so stage 2, a capture helper, gets its own spec revision and plan for approval. A full output costs about 300 ms in `grim` and 40 ms for everything else; a 400x300 region about 72 ms and 40 ms. Re-measure on your host.
+Gate (owner decision Q1: 0.30): every call kind is at or above it, so stage 2 gets its own spec revision and plan for approval.
+
+What grim's time is, on DP-1 (2560x1440, 15 runs each, output discarded, load average about 13):
+
+| grim argv | median |
+|---|---:|
+| `-g <DP-1> -t ppm` (unscaled raw pixels) | 66 ms |
+| `-g <DP-1> -l 0` (unscaled, PNG stored) | 63 ms |
+| `-g <DP-1> -s 0.5 -t ppm` (scaled raw) | 257 ms |
+| `-g <DP-1> -s 0.5` (what the server runs, PNG level 6) | 715 ms |
+
+The grab is about 65 ms; grim's software scaling and PNG compression are the rest. So the stage-2 revision (`spec/2026-12-18-150-frame-reuse-stage2.md`, branch `feat/150e-frame-reuse-stage2`, owner decisions 2026-12-18) captures unscaled PPM and scales (box average) and encodes in-process, instead of the C capture helper the first spec proposed. A full output costs about 300 ms in `grim` and 40 ms for everything else; a 400x300 region about 72 ms and 40 ms. Re-measure on your host.
