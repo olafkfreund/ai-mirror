@@ -1,6 +1,7 @@
 import os
 from unittest.mock import Mock, patch
 
+from test_capture_password import decode_png_rgb, make_ppm
 from test_invariants import Base, grant
 from ai_mirror import a11y, control, events, host, image, mask, mcp, ocr
 
@@ -123,6 +124,18 @@ class Masking(Base):
     def test_slow(self):
         with patch.object(control.time, 'monotonic', side_effect=[0, .401]):
             self.refused()
+
+    def test_unmarked_portrait_capture_masks_private_window(self):
+        self.ppm = make_ppm(1440, 2560, (255, 255, 255))
+        monitor = dict(name='portrait', x=-80, y=0, w=1440, h=2560)
+        with patch.object(host, 'monitor', return_value=monitor):
+            result = control.screenshot(self.dest, output='portrait', max_size=3840)
+
+        self.assertEqual((result['width'], result['height']), (1440, 2560))
+        self.assertEqual(result['masked'], [{'class': '<withheld>', 'box': [-76, 4, 4, 4]}])
+        _, _, pixels = decode_png_rgb(self.dest.read_bytes())
+        start = (2 * 1440 + 1) * 3
+        self.assertEqual(pixels[start:start + 30], b'\xff' * 3 + b'\0' * 24 + b'\xff' * 3)
 
     def test_masked_pixels_and_marks(self):
         self.rows.append(dict(address='0xb', workspace='1', at=[-80, 0], size=[80, 20]))

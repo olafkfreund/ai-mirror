@@ -498,6 +498,8 @@ each step's red and green runs, writes the step's docs, and commits.
 - Step 10 (Codex): every `openlayer` during a masked capture refuses, not only one over the area. The event carries only a namespace, so a transient layer's bounds cannot be checked. The CLI flag is `--no-mask-private`.
 - Step 11 (Codex): `tests/test_mcp_stdio.py` was also changed, because its discovery test pins the exact MCP `control` schema, which now has `handoff`, `reason` and `limit`. The grant records `grant_id` and `grant_generation`, so revocation cleanup finds the grant's accessibility record after a handoff has bumped the generation.
 - GitHub Codex review, after the PRs opened: on #151, an unobservable accessibility tree confirmed `wait element absent` → fixed in 25e8aad (agy). On #153, layer-departure history did not survive a handoff → fixed in 64f72c4 (Codex). Each had a failing regression test first.
+- GitHub review fix (2026-12-18): a matched button release whose target window closed after button-down takes the existing `closed` path, instead of failing the pointer hit test (Codex GitHub review on #151). Red: the new `test_hit_test` case failed with `wrong_target` after 2 of 3 lines. Green, and the full suite passes.
+- GitHub review fix (2026-12-18, PR B): the image helpers accept up to 3840 px on either side, capped at 3840² pixels, so a masked screenshot of a portrait output (1440x2560) works. Before, any height over 2160 was rejected. An oversized PPM header is still rejected before its pixels are copied (Codex GitHub review on #153). Red: the new 1440x2560 masking test raised `ValueError: invalid image dimensions`. Green, and the full suite passes.
 
 ## Evidence
 
