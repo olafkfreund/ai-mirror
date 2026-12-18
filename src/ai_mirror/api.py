@@ -651,7 +651,8 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         dest = Path(args.get('out') or control.root() / 'shot.png').absolute()
         return control.screenshot(dest, args.get('output'), args.get('region'), args.get('max_size'),
                                   args.get('window'), track_layout=args.get('_track_layout', False),
-                                  capture_watch=args.get('_capture_watch'), marks=args.get('marks'))
+                                  capture_watch=args.get('_capture_watch'), marks=args.get('marks'),
+                                  mask_private=args.get('mask_private', True))
     if op == 'shell_state':
         from . import shell
         return shell.state()

@@ -495,6 +495,7 @@ each step's red and green runs, writes the step's docs, and commits.
 - Step 6 (Codex): it also touched `control.py`, `host.py` and `ocr.py`, to pass the remaining deadline through the shared capture path (`check_display(timeout)`, `visible_workspaces(timeout)`), and `a11y.py`. Because `wait.poll` now re-raises `sensitive` and the other gate codes, `a11y_act` readbacks go through `_poll_readback`, which keeps a refused readback after a landed action as a delivery warning. All four files are in `files:`. The CLI takes `--element`, `--text` and `--settled` as JSON; the manager wrote the docs.
 - Live checks: the installed Nixarchy shell still runs the old overlay, so O3 used this branch's `ai-mirror-overlay` package for the session. Started from a shell, it needed `QT_QUICK_BACKEND=software` (no EGL). The first O1 attempt aimed at Chromium's address bar and was refused with `wrong_target: covered`, because the `nixi-companion` layer sits over that point. That is a correct refusal; the check then used the page's own field.
 - PR B: the owner asked on 2026-12-18 to start the next wave before PR A merges. `feat/149b-mask-handoff` is therefore cut from `feat/149-targeting-wait-privacy` (PR #151), and the PR is stacked on it. Steps 10 and 11 stay with Codex as `coders:` lists; agy does the `agy-diff-b` review.
+- Step 10 (Codex): every `openlayer` during a masked capture refuses, not only one over the area. The event carries only a namespace, so a transient layer's bounds cannot be checked. The CLI flag is `--no-mask-private`.
 
 ## Evidence
 
@@ -531,6 +532,9 @@ each step's red and green runs, writes the step's docs, and commits.
 - O3: live, 2026-12-17, this branch's standalone overlay (`QT_QUICK_BACKEND=software`): grim of the window corner every ~33 ms during a mark click; the red outline is on screen at 64-98 ms while the title is still the old one, and the title reads `clicked` by 330 ms (the click landed after the outline)
 - O4: live, 2026-12-17: `screenshot window=<chromium> marks=true` → 18 marks with `frame f1`; `input frame=f1 [click mark=<Press me>]` → `ok: true`, `hit.reason: window`; the title became `clicked - Chromium`
 - O7: src/ai_mirror/measured.md (in-process medians: Chromium 18.1 → 15.1 ms, gnome-text-editor 65.3 → 56.5 ms with an unchanged walk; CLI wall time unchanged)
+- 10 red: `PYTHONPATH=tests python3 -B -m unittest test_masking test_privacy_hardening test_window_capture` with the new tests on 443ea1e → FAILED (failures=23, errors=2)
+- 10: same command → OK; `python3 -B -m unittest discover -s tests` → OK
+- O5: tests/test_masking.py
 - O7 before: `a11y-find --role button --limit 5`, median of 20 on c38ad41's package → Chromium 262 ms, gnome-text-editor 300 ms
 
 ## Review triage

@@ -394,6 +394,17 @@ ai-mirror mcp
 `screenshot` and `ocr` check for private windows before the capture and again
 after it. If one has appeared, the capture is dropped with `sensitive`.
 
+**Masking.** An MCP `screenshot` with `mask_private` (default true) blacks out a
+visible private window instead of refusing. This applies only when this server holds control and the
+event reader is running and caught up. The window must be tiled, not fullscreen, not
+focused, and have the pointer outside it. A floating or pinned private window, or one with unknown geometry,
+still refuses. The capture goes to memory first and is refused if it takes
+over 400 ms, if the private windows change, or if any window, focus, workspace,
+monitor or layer event arrives during it. Each box is filled black with 2 px of padding before
+the PNG is written, and the reply lists `masked: [{class: "<withheld>", box}]`.
+Marks skip masked boxes. `ocr`, `compare` and `wait settled` keep refusing. CLI:
+`--no-mask-private`; the CLI holds no event reader, so it always refuses.
+
 - **MCP while you hold control:** the event reader also catches a private window
   that opened and closed during the capture. If events were lost, or the reader
   is not connected, the capture is dropped too; try again. A capture of one

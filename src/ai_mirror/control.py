@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import re
 import select
@@ -1526,7 +1527,7 @@ def _window_capture(window, *, deadline=None):
             'visible': on_screen, 'view_only': not on_screen or covered, 'note': note}
 
 
-def _marked_capture(ppm, rect, window, mode):
+def _marked_capture(ppm, rect, window, mode, excluded=()):
     from . import a11y, image, ocr
 
     pixels = image.read_ppm(ppm)
@@ -1538,6 +1539,10 @@ def _marked_capture(ppm, rect, window, mode):
         if mode != 'ocr' or exc.code != 'unavailable':
             raise
         marks = []
+    def allowed(box):
+        return not any(privacy.overlaps(box, mask) for mask in excluded)
+
+    marks = [mark for mark in marks if allowed(mark['box'])]
     if mode == 'ocr' and len(marks) < 200:
         rows = host.windows()
         covered = {m['address'] for m in marks}
@@ -1556,7 +1561,7 @@ def _marked_capture(ppm, rect, window, mode):
                 address = window
                 if address is None:
                     address, _ = host.window_at(box[0]+box[2]//2, box[1]+box[3]//2, rows, layers)
-                if address in candidates:
+                if address in candidates and allowed(box):
                     marks.append(dict(box=box, address=address, role='text', name=line['text'][:80]))
     marks.sort(key=lambda m: (m['box'][1], m['box'][0]))
     indexed = {f'e{i}': mark for i, mark in enumerate(marks[:200], 1)}
@@ -1566,11 +1571,11 @@ def _marked_capture(ppm, rect, window, mode):
         right, bottom = min(pw, round((left+bw-x)*pw/w)), min(ph, round((top+bh-y)*ph/h))
         pixels = image.outline(pixels, [dx, dy, max(1, right-dx), max(1, bottom-dy)])
         pixels = image.label(pixels, dx, dy, key)
-    return image.to_png(pixels), indexed
+    return pixels, indexed
 
 
 def screenshot(dest: Path, output: str | None = None, region=None, max_size=None, window=None,
-               track_layout: bool = False, capture_watch=None, marks=None) -> dict:
+               track_layout: bool = False, capture_watch=None, marks=None, mask_private=True) -> dict:
     """Capture global layout pixels with grim, or one window; return frame metadata.
 
     `capture_watch()` starts watching for windows that open during the capture and
@@ -1606,12 +1611,32 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     # including the one mcp.py base64s. ocr.read captures with its own grim and
     # makes these same checks; change both together. The code is its own, so an agent can tell a
     # refusal that will never succeed from a capture that merely failed.
+    from . import events
+
+    area = [x, y, width, height]
+    state = read_state()
+    recorder = events.RECORDER
+    snapshot = recorder.snapshot()
+
     def check_area():
-        refusal = privacy.refuse((x, y, width, height), host.windows(), host.visible_workspaces())
-        if refusal:
-            raise MirrorError('sensitive', refusal)
-    if window is None:
-        check_area()
+        rows = host.windows()
+        visible = host.visible_workspaces()
+        private = [row for row in rows if privacy.of(row) and
+                   (row.get('pinned') or row.get('workspace') is None or str(row['workspace']) in visible)]
+        if not private:
+            return []
+        # A missing cursor makes every intersecting box refuse without a desktop probe.
+        if privacy.maskable(area, private, None, None) == []:
+            return []
+        if not (mask_private and events.RUNNING and events.held(state) and events.caught_up()):
+            raise MirrorError('sensitive', 'a private window is visible or its geometry is unknown')
+        boxes = privacy.maskable(area, private, host.focused_address(), host.cursor_position())
+        if isinstance(boxes, str):
+            raise MirrorError('sensitive', boxes)
+        return boxes
+
+    boxes = check_area() if window is None else []
+    padded = [[u-2, v-2, w+4, h+4] for u, v, w, h in boxes]
     options = target or ['-g', f'{x},{y} {width}x{height}']
     scale = 1.0
     if max_size is not None:
@@ -1620,17 +1645,47 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         scale = min(4.0 if region is not None and max(width, height) <= 960 else 1.0, max_size / max(width, height))
         options += ['-s', str(scale)]
     dest.parent.mkdir(parents=True, exist_ok=True)
-    state = read_state()
     host.check_display()
-    sink = ['-t', 'ppm', '-'] if marks else [str(dest)]
-    result = subprocess.run(['grim', *options, *sink], capture_output=True, text=not marks, timeout=30,
-                            stdin=subprocess.DEVNULL)
-    if result.returncode:
-        raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
+    if boxes:
+        start = time.monotonic()
+        process = _grim_stdout(options=options)
+        try:
+            ppm, _ = process.communicate(timeout=.4)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise MirrorError('sensitive', 'masked capture took too long') from None
+        if time.monotonic() - start > .4:
+            raise MirrorError('sensitive', 'masked capture took too long')
+        if process.returncode:
+            raise MirrorError('unavailable', 'grim capture failed')
+    else:
+        sink = ['-t', 'ppm', '-'] if marks else [str(dest)]
+        result = subprocess.run(['grim', *options, *sink], capture_output=True, text=not marks, timeout=30,
+                                stdin=subprocess.DEVNULL)
+        if result.returncode:
+            raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
+        if marks:
+            ppm = result.stdout
 
     def check_capture():
         if window is None:
-            check_area()
+            if check_area() != boxes:
+                raise MirrorError('sensitive', 'private windows changed during capture')
+            if boxes:
+                if not events.caught_up():
+                    raise MirrorError('sensitive', 'capture events are still pending')
+                got = recorder.since(snapshot[0], events.SIZE)
+                # openlayer carries only a namespace. A transient layer has no recoverable box.
+                unsafe = {'openwindow', 'closewindow', 'movewindow', 'changefloatingmode', 'fullscreen',
+                          'activewindow', 'workspace', 'focusedmon', 'monitoradded', 'monitorremoved',
+                          'openlayer', 'gap'}
+                current = read_state()
+                if (not events.held(current) or current.get('generation') != state.get('generation')
+                        or recorder.generation != state.get('generation')
+                        or recorder.snapshot()[1] != snapshot[1] or got['dropped']
+                        or any(e['event'].removesuffix('v2') in unsafe for e in got['events'])):
+                    raise MirrorError('sensitive', 'desktop changed during masked capture')
         else:
             after = _window_capture(window)
         if check_opened:
@@ -1640,15 +1695,29 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
 
     try:
         check_capture()
+        masks = []
+        if boxes:
+            pixels = image.read_ppm(ppm)
+            pw, ph = struct.unpack('>II', pixels[:8])
+            for u, v, w, h in padded:
+                left, top = (u-x)*pw//width, (v-y)*ph//height
+                right, bottom = math.ceil((u+w-x)*pw/width), math.ceil((v+h-y)*ph/height)
+                masks.append([left, top, right-left, bottom-top])
+                pixels = image.fill(pixels, masks[-1])
+            extra['masked'] = [{'class': '<withheld>', 'box': box} for box in boxes]
+            if marks:
+                ppm = f'P6\n{pw} {ph}\n255\n'.encode() + pixels[8:]
         if marks:
-            png_data, extra['marks'] = _marked_capture(result.stdout, [x, y, width, height], window, marks)
+            pixels, extra['marks'] = _marked_capture(ppm, area, window, marks, padded)
+            for mask in masks:
+                pixels = image.fill(pixels, mask)
             check_capture()
     except Exception:
-        if not marks:
+        if not marks and not boxes:
             dest.unlink(missing_ok=True)
         raise
-    if marks:
-        dest.write_bytes(png_data)
+    if marks or boxes:
+        dest.write_bytes(image.to_png(pixels))
     if track_layout:
         extra['_layout'] = layout
         if window is not None:
@@ -1660,10 +1729,12 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
             'output': name, 'scale': scale, **extra}
 
 
-def _grim_stdout(stable, scale):
+def _grim_stdout(stable=None, scale=None, *, options=None):
     guard.check('grim stdout capture', 'control._grim_stdout')
     host.check_display()
-    return subprocess.Popen(['grim', '-T', stable, '-s', str(scale), '-t', 'ppm', '-'],
+    if options is None:
+        options = ['-T', stable, '-s', str(scale)]
+    return subprocess.Popen(['grim', *options, '-t', 'ppm', '-'],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
