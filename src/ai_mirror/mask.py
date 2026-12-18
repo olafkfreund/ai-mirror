@@ -22,9 +22,12 @@ MAX_DEPTH = 64
 
 def _a11y_enabled(deadline=None) -> bool:
     try:
-        return all(a11y.bus_property(prop, **({'timeout': capture_budget(deadline, 5)} if deadline is not None else {})) is True for prop in a11y.A11Y_PROPS)
+        values = {prop: a11y.bus_property(prop, **({'timeout': capture_budget(deadline, 5)} if deadline is not None else {}))
+                  for prop in a11y.A11Y_PROPS}
     except (MirrorError, OSError):
         return False
+    # at-spi2-core 2.62.1 has no ScreenReaderEnabled; enable_bus skips it, so its absence is not "off".
+    return values['IsEnabled'] is True and values['ScreenReaderEnabled'] in (True, None)
 
 
 def _win_key(win: dict):

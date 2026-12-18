@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from test_invariants import Base
 from test_capture_password import decode_png_rgb, make_ppm, ppm_pixels, rgb_at
-from ai_mirror import control, host, mask, ocr
+from ai_mirror import a11y, control, host, mask, ocr
 
 
 class PreviewMask(Base):
@@ -46,3 +46,16 @@ class PreviewMask(Base):
         width, _, pixels = decode_png_rgb(dest.read_bytes())
         self.assertEqual(rgb_at(pixels, width, 335, 264), (0, 0, 0))
         self.assertNotEqual(rgb_at(pixels, width, 336, 264), (0, 0, 0))
+
+
+class BusEnabled(Base):
+    # Found live: at-spi2-core 2.62.1 has no ScreenReaderEnabled, so every vetting and every
+    # password check said not_checked on this host and the preview could only show a placeholder.
+    def test_missing_screen_reader_property_is_not_off(self):
+        for values, expected in [({'IsEnabled': True, 'ScreenReaderEnabled': None}, True),
+                                 ({'IsEnabled': True, 'ScreenReaderEnabled': True}, True),
+                                 ({'IsEnabled': True, 'ScreenReaderEnabled': False}, False),
+                                 ({'IsEnabled': False, 'ScreenReaderEnabled': None}, False),
+                                 ({'IsEnabled': None, 'ScreenReaderEnabled': None}, False)]:
+            with patch.object(a11y, 'bus_property', side_effect=lambda prop, **_: values[prop]):
+                self.assertIs(mask._a11y_enabled(), expected, values)

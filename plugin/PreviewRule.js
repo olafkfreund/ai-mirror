@@ -65,3 +65,16 @@ function decide(state, now, hidden, screencasts, toplevel) {
 
   return "live"
 }
+
+// Hyprland's screencast event data is "STATE,TYPE": TYPE "monitor", "region" or "window" on 0.57
+// (wf-recorder -o shows as "region"), "0" monitor or "1" window before. A window share cannot contain
+// the overlay's layer surface, and the preview's own capture of its toplevel is one; every other type
+// can, so it counts, unknown types included. Returns +1, -1 or 0 for the share count.
+function screencastDelta(data) {
+  if (typeof data !== "string") return 0
+  var parts = data.split(",")
+  if (parts.length < 2 || parts[1] === "window" || parts[1] === "1") return 0
+  if (parts[0] === "1") return 1
+  if (parts[0] === "0") return -1
+  return 0
+}

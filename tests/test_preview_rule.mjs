@@ -12,6 +12,7 @@ vm.runInContext(src, ctx)
 
 const decide = vm.runInContext("decide", ctx)
 const normalize = vm.runInContext("normalize", ctx)
+const screencastDelta = vm.runInContext("screencastDelta", ctx)
 
 const NOW = 1700000000
 
@@ -208,4 +209,22 @@ test("decide matches addresses across prefixed and uppercase forms", () => {
     decide(baseState({ address: "55a1b2c3d4e0" }), NOW, false, 0, baseToplevel({ address: "0X55A1B2C3D4E0" })),
     "live",
   )
+})
+
+test("every share but a window share counts as a screencast", () => {
+  // Hyprland 0.57 names the type; older versions number it.
+  assert.equal(screencastDelta("1,monitor"), 1)
+  assert.equal(screencastDelta("0,monitor"), -1)
+  assert.equal(screencastDelta("1,0"), 1)
+  assert.equal(screencastDelta("0,0"), -1)
+  // wf-recorder -o DP-3 on 0.57, measured; unknown types count too.
+  assert.equal(screencastDelta("1,region"), 1)
+  assert.equal(screencastDelta("0,region"), -1)
+  assert.equal(screencastDelta("1,something-new"), 1)
+  // The preview's own toplevel capture is a window share; it must not hide the preview.
+  assert.equal(screencastDelta("1,window"), 0)
+  assert.equal(screencastDelta("0,window"), 0)
+  assert.equal(screencastDelta("1,1"), 0)
+  assert.equal(screencastDelta(""), 0)
+  assert.equal(screencastDelta(undefined), 0)
 })
