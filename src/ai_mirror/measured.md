@@ -41,3 +41,13 @@ calls in one process, before (c38ad41) and after the Collection-backed search.
 From the CLI the call takes about 260 ms (Chromium) and 300-320 ms (editor) both
 before and after: process start-up dominates, so the gain shows only in the
 long-running MCP server.
+
+## Layer keyboard interactivity (#150)
+
+`host.layer_keyboard()` (`hyprctl repl` with a fixed Lua snippet over `hl.get_layers()`)
+on Hyprland 0.57.0, 2026-12-18: median 16.7 ms, min 14.5, max 17.8 over 21 calls. Values
+seen on this host: `omarchy-background`, `omarchy-bar`, `omarchy-dock`,
+`omarchy-notifications` and `omarchy-ai-mirror-frame` are 0 (none); `nixi-companion` was 2
+(on-demand) earlier the same day. nixpkgs Hyprland 0.56.2 has `hl.get_layers` but no
+`keyboard_interactivity` field, so the read returns `None` there and the old rule applies.
+Re-measure on your host.

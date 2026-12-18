@@ -233,6 +233,7 @@ Revert the merge commit. `baseline_windows` is an extra key in the state file th
 - Step 2: `run_batch`'s delivery note for a layer target no longer calls it "the topmost surface on screen". A surface that never takes the keyboard (interactivity 0) may now sit above it.
 - Step 3: both focus refusals end in "; input was NOT sent." (the plan's wording without it). A refusal says nothing was sent, and `_partial` strips that clause, so a partial-batch error keeps the hint.
 - Step 6: the second output is created by name, `hyprctl output create headless FIXTURE2`, like the existing `FIXTURE` output, and not as `HEADLESS-2`. In the guest an unnamed headless output is called `HEADLESS-1`, so the plan's name never appeared and the first run timed out waiting for it.
+- Step 7: the docs describe the endings as the code does. `idle` is the inactivity deadline. `expired` is a handoff's time limit or a lapsed pending request. Step 5's text had put the inactivity deadline under `expired`. The reason set the test pins is unchanged.
 
 ## Evidence
 
@@ -246,6 +247,10 @@ Revert the merge commit. `baseline_windows` is an extra key in the state file th
 - 4: `PYTHONPATH=tests python3 -B -m unittest test_moved_window test_hit_test` → OK (14 tests); full suite OK
 - 6: `env -i HOME="$HOME" USER="$USER" PATH="$PATH" TERM=dumb nix run .#compositor-check` → exit 0; `one-grant task verified (confirmation dialog opens: 1)`, with popup, zenity refusal and retarget, toast (None branch on 0.56.2) and workspace 9 on FIXTURE2 asserted inline
 - O5: `nix run .#compositor-check` → exit 0, `one-grant task verified (confirmation dialog opens: 1)`
+- 7: `python3 -B -m unittest discover -s tests` → OK; docs/usage.md "What one grant covers" and the `input` row read against `_ended`, `_blocked_by` and `_focus_refusal`; measured.md layer_keyboard median 16.7 ms over 21 calls on 0.57.0
+- O1: tests/test_grant_scope.py; compositor `one-grant task verified (confirmation dialog opens: 1)`
+- O2: tests/test_focus_refusal.py; compositor popup and zenity sub-steps (4cc2a47)
+- O3: tests/test_moved_window.py; compositor workspace 9 on FIXTURE2 (4cc2a47)
 
 ## Review triage
 

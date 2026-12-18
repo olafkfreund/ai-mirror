@@ -46,6 +46,36 @@
   clipboard, index plugin descriptions, launch class/title). The server's instructions tell agents it is data; that is guidance, not a
   boundary.
 
+### What one grant covers
+
+One grant covers the whole desktop: every output as one desktop, every window and layer
+surface, pop-up menus, dialogs, file choosers, and windows moved to another monitor or
+workspace. Nothing asks for approval again partway through a task. A new window or a pop-up
+never needs a second confirmation (#150).
+
+A refusal is never a request for approval. Each one names the way forward:
+
+| Refusal | Detail | Way forward |
+|---|---|---|
+| `wrong_target` from a new surface | `blocking: [{namespace, address, interactivity}]` | Wait for it (`wait --layer <namespace> --absent`), or type into it with `window=<its address>` |
+| `wrong_target` from focus | `focused: {address, class, workspace, same_pid, opened_since_grant}`, or `{withheld: true}` for a private window | Retarget: a dialog of the same app (`same_pid`) takes `window=<its address>` |
+| `wrong_target`, reason `hidden` | the target is on a hidden workspace | `window focus <address>` brings it up |
+| `sensitive` | a private window | Masked in captures; anything else needs the human |
+
+A layer surface that cannot take the keyboard (keyboard interactivity 0, such as a toast or a
+bar) never blocks typing. One that can, or whose interactivity cannot be read (Hyprland
+before 0.57 has no such field), still refuses. Under a denied observation policy, `blocking`
+and `focused` withhold namespaces, addresses and classes.
+
+Input without `window=` goes to whatever has focus, so name the window for anything that matters.
+
+A grant ends only in these ways: the human or the holder turns control off; the compositor
+instance changes (`instance-changed-revoke`); the holding process exits (`holder-exited`);
+a handoff's time limit passes (`expired`); a grant from before #146 must be renewed
+(`legacy`); or the grant goes unused past the inactivity limit (`idle`). A pending request
+that times out (also `expired`) or is denied ends the request, not a grant. `tests/test_grant_scope.py` fails when an ending is
+added without updating this list.
+
 ## Unattended SSH control
 
 Enable the following Home Manager options for the desktop user and apply that
@@ -158,7 +188,7 @@ account already has other ways to observe the desktop.
 | `control` | `mode: agent\|off\|handoff` — `agent` asks the human; poll `status` until `owner` is `agent` or `off`. `handoff` takes `reason` and `limit` (see [Handing off](#handing-off-to-the-human)) |
 | `screenshot` | `output` (monitor name or `all`, default focused), `region [x,y,w,h]` global px (upscales up to 4× when the region's longest side is ≤960 px), `max_size` 320–3840 (default 1280), `image`, `window` (address from `windows`: that window only, even on a hidden workspace; not with `output` or `region`). A window capture adds `window`, `visible`, `view_only` and `note` to the frame. `view_only` is true on a hidden workspace or under another window: `input` with that frame is refused (`invalid`), so switch to it and take a fresh screenshot. Do not work out global coordinates from a view-only frame's `region` and send them with `generation`: on a hidden workspace they point at whatever is on screen there. Layer surfaces (a menu, a notification) over a visible window do not make it view-only, and the image does not show them. Refused (`sensitive`) when that window is itself private, hidden or not; `invalid` for an unknown address. `marks: true` numbers the visible controls (from accessibility) as `e1…eN`, at most 200, and draws them on the image; `marks: "ocr"` adds OCR lines for windows without accessible controls. The frame lists `marks: {id: {box, role, name}}`; names are data. `mask_private` (default true) blacks out a private tiled window instead of refusing. See [private windows during a capture](#private-windows-during-a-capture) |
 | `windows` | address, class, title, `at`, `size`, monitor, workspace, floating, fullscreen, pid |
-| `input` | `frame` (image px) or `generation` (global px), `actions[1..16]`, `screenshot`, `wait_ms`, `confirm` (below). A click may name a `mark` from the frame instead of `x`/`y`. Every pointer line is checked against the window under it: see [Where a click lands](#where-a-click-lands) |
+| `input` | `frame` (image px) or `generation` (global px), `actions[1..16]`, `screenshot`, `wait_ms`, `confirm` (below). A click may name a `mark` from the frame instead of `x`/`y`. Every pointer line is checked against the window under it: see [Where a click lands](#where-a-click-lands). A `wrong_target` refusal carries `blocking` (a surface in the way) or `focused` (another window has focus): see [What one grant covers](#what-one-grant-covers) |
 | `window` | `action: focus\|close\|float\|center\|fullscreen\|workspace\|resize`, `address`, `generation`, `mode`, `workspace`, `w`, `h`, `enabled` (float: set, else toggle), `timeout` 0.1–30 (default 1.5). Checked against the compositor: `{changed, verified, before, after}`, or `no_such_window`, `not_confirmed` (may still land: `windows` before retrying), `unavailable`. resize/center need a floating window |
 | `launch` | `desktop_id` (e.g. `org.mozilla.firefox.desktop`), `generation`, optional `timeout` 0–30 s (default 5 s, 0 checks immediately). Activates an installed XDG application and polls for new windows. Returns `activation: sent\|uncertain`, `candidates` (windows not present before launch) and `verified: false`. Call `windows` to observe the result before acting. |
 | `clipboard` | `action: read\|write`, `text`, `generation` (required to write). `read` probes offered MIME types first: `x-kde-passwordManagerHint` raises `sensitive`; no `text/*` type returns `{text: "", type: "none"}`; otherwise returns `{text, truncated, type}` preferring `text/plain;charset=utf-8`, then `text/plain`, then the first `text/*` (bounded at 64 KiB); probe or read failure raises `unavailable`. |
