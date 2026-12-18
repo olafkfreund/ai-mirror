@@ -450,6 +450,17 @@ safe: an ask it cannot show lapses and denies.
 - 7: `python3 -B -m unittest discover -s tests` → OK (after the owner's unreadable-focus decision)
 - 5: `python3 -B -m unittest discover -s tests` → OK (after the Claude review fixes, Codex run 2f988edf)
 - 5 red: `python3 -B -m unittest discover -s tests -p 'test_risk_*.py'` with the new tests against 8403fa3's risk.py → FAILED (failures=23)
+- O1: `python3 -B -m unittest discover -s tests -p test_risk_ask.py` → Ran 28 tests in 1.161s OK 
+- O1: `python3 -B -m unittest discover -s tests -p test_confirm_wiring.py` → Ran 15 tests in 0.002s OK 
+- O2: `python3 -B -m unittest discover -s tests -p test_risk_ask.py` → Ran 28 tests in 1.137s OK 
+- O3: `python3 -B -m unittest discover -s tests -p test_risk_ask.py` → Ran 28 tests in 1.146s OK 
+- O4: `python3 -B -m unittest discover -s tests -p test_risk_words.py` → Ran 7 tests in 0.003s OK 
+- O5: `python3 -B -m unittest discover -s tests -p test_risk_input.py` → Ran 25 tests in 0.748s OK 
+- O6: `python3 -B -m unittest discover -s tests -p test_a11y_password.py` → Ran 6 tests in 0.131s OK 
+- O7: `python3 -B -m unittest discover -s tests -p test_capture_password.py` → Ran 12 tests in 0.071s OK 
+- O8: `python3 -B -m unittest discover -s tests -p test_audit.py` → Ran 15 tests in 0.210s OK 
+- O9: `python3 -B -m unittest discover -s tests -p test_docs_limits.py` → Ran 6 tests in 0.003s OK 
+- O5: `nix run .#compositor-check` (graphical variables unset) at 2c5dc18 → exit 0; Ask before a risky batch: yes delivers, no sends nothing, a changed front window is wrong_target.
 
 ## Review triage
 
