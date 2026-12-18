@@ -11,12 +11,19 @@ _FONT = {
         (7,5,7,5,7),(7,5,7,1,7)))}
 }
 
+# The screenshot max_size also caps 4x region zoom. Limit RGB frames to 3840² pixels.
+_MAX_SIDE = 3840
+
+
+def _valid_dimensions(w, h):
+    return 0 < w <= _MAX_SIDE and 0 < h <= _MAX_SIDE
+
 
 def _size(img):
     if len(img) < 8:
         raise ValueError("invalid image")
     w, h = struct.unpack(">II", img[:8])
-    if not w or not h or w > 3840 or h > 2160 or len(img) != 8 + w*h*3:
+    if not _valid_dimensions(w, h) or len(img) != 8 + w*h*3:
         raise ValueError("invalid image dimensions or data")
     return w, h
 
@@ -37,12 +44,11 @@ def read_ppm(data):
         tokens.append(data[start:i])
     if tokens[0] != b"P6" or tokens[3] != b"255": raise ValueError("unsupported PPM")
     w, h = int(tokens[1]), int(tokens[2])
-    if w <= 0 or h <= 0 or w > 3840 or h > 2160: raise ValueError("invalid image dimensions")
+    if not _valid_dimensions(w, h): raise ValueError("invalid image dimensions")
     if i >= len(data) or data[i] not in b" \t\r\n": raise ValueError("invalid PPM separator")
     i += 1
-    pixels = data[i:]
-    if len(pixels) != w*h*3: raise ValueError("invalid PPM pixel data")
-    return struct.pack(">II", w, h) + pixels
+    if len(data) - i != w*h*3: raise ValueError("invalid PPM pixel data")
+    return struct.pack(">II", w, h) + data[i:]
 
 
 def _rect(img, rect):

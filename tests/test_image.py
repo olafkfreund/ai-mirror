@@ -33,7 +33,9 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(image.fill(a,(-3,-3,5,5)), make(20,20))
 
     def test_dimension_limit(self):
-        with self.assertRaises(ValueError): image.to_png(make(3841,1))
+        for dimensions in ((3841, 1), (1, 3841)):
+            with self.subTest(dimensions=dimensions), self.assertRaises(ValueError):
+                image.to_png(make(*dimensions))
 
     def test_label_white_on_black_box(self):
         img = make(30, 20, b"\xff" * (30 * 20 * 3))
@@ -98,6 +100,11 @@ class ImageTests(unittest.TestCase):
         ):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 image.read_ppm(data)
+
+    def test_read_ppm_rejects_oversized_header_before_payload(self):
+        for dimensions in (b"1000000 1", b"1 1000000", b"1000000 1000000"):
+            with self.subTest(dimensions=dimensions), self.assertRaisesRegex(ValueError, "invalid image dimensions"):
+                image.read_ppm(b"P6\n" + dimensions + b"\n255\n")
 
 
 if __name__ == "__main__": unittest.main()
