@@ -322,7 +322,8 @@ def compare_capture(args, observation=None):
     result, png, img = control.comparison_capture(args['window'], max_size)
     encoded = base64.b64encode(png).decode()
     keys = ('window', 'stable_id', 'output', 'scale', 'width', 'height', 'visible', 'view_only')
-    identity = (observation.policy['revision'], generation, *(result[k] for k in keys), *result['region'])
+    identity = (observation.policy['revision'], generation, *(result[k] for k in keys), *result['region'],
+                *result.get('_target', result)['region'])
     previous = COMPARISON
     if previous is None:
         streak = 0

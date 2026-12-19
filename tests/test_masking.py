@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 
 from test_capture_password import decode_png_rgb, make_ppm
 from test_invariants import Base, grant
+from test_image import raw_capture
 from ai_mirror import a11y, control, events, host, image, mask, mcp, ocr
 
 
@@ -170,6 +171,34 @@ class Masking(Base):
                 else:
                     self.assertEqual(rgb, (200, 150, 100), f'unexpected black at ({x}, {y})')
 
+    def test_masked_budget_covers_raw_attempt_and_fallback(self):
+        from test_capture_password import FakeGrimProcess
+
+        self.private = dict(address='0xa', private='password', workspace='1', at=[10, 10],
+                            size=[10, 10], floating=False, pinned=False, fullscreen=0)
+        self.rows[:] = [self.private]
+        monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 640, 'h': 480, 'scale': 1}]
+        now = [0.0]
+
+        def raw(*a, **kw):
+            now[0] = .3
+            return FakeGrimProcess(make_ppm(320, 240))
+
+        def legacy_done(timeout):
+            self.assertLessEqual(timeout, .1 + 1e-9)
+            now[0] = .6
+            return make_ppm(320, 240), b''
+        legacy = Mock(returncode=0)
+        legacy.communicate.side_effect = legacy_done
+        # The raw attempt is timely (0.3 s) but has the wrong size; the fallback may not start a new 0.4 s budget.
+        with patch.object(host, 'monitors', return_value=monitors), \
+                raw_capture(raw), \
+                patch.object(control.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(control, '_grim_stdout', return_value=legacy):
+            with self.assertRaisesRegex(control.MirrorError, 'sensitive'):
+                control.screenshot(self.dest, region=[0, 0, 640, 480], max_size=320)
+        self.assertFalse(self.dest.exists())
+
     def test_downscaled_masked_capture_times_out_at_0_4s(self):
         from test_capture_password import FakeGrimProcess
 
@@ -178,8 +207,7 @@ class Masking(Base):
         self.rows[:] = [self.private]
         monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 640, 'h': 480, 'scale': 1}]
         with patch.object(host, 'monitors', return_value=monitors), \
-                patch.object(control, '_capture_timed',
-                             side_effect=lambda *a, **kw: FakeGrimProcess(make_ppm(640, 480))), \
+                raw_capture(lambda *a, **kw: FakeGrimProcess(make_ppm(640, 480))), \
                 patch.object(control.time, 'monotonic', side_effect=[0.0, 0.401]):
             with self.assertRaisesRegex(control.MirrorError, 'sensitive'):
                 control.screenshot(self.dest, region=[0, 0, 640, 480], max_size=320)

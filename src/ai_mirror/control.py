@@ -1835,16 +1835,17 @@ def _crop_ppm(data: bytes, crop_w: int, crop_h: int) -> bytes:
     return f'P6\n{crop_w} {crop_h}\n255\n'.encode('ascii') + pixels
 
 
-def _capture_unscaled_ppm(raw_options, expected_size, *, timeout=5.0,
+def _capture_unscaled_ppm(raw_options, expected_size, *, timeout=5.0, deadline=None,
                           timeout_error=('unavailable', 'grim capture timed out')):
     from . import mask
 
+    guard.check('grim raw capture', 'control._capture_unscaled_ppm')
     expected_w, expected_h = expected_size
     limit = expected_w * expected_h * 3 + 64
     process = _capture_timed([*raw_options, '-t', 'ppm', '-'], stream=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        ppm = _read_ppm(process, limit=limit, timeout=timeout, timeout_error=timeout_error)
+        ppm = _read_ppm(process, limit=limit, timeout=timeout, deadline=deadline, timeout_error=timeout_error)
     except _ReadLimitError as exc:
         dims = _ppm_dimensions(exc.head)
         if dims is not None and dims != expected_size:
@@ -1986,6 +1987,8 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     through_png_started = time.perf_counter() if through_png_timings is not None else None
     ppm = None
     crop_w, crop_h = width, height
+    # One masked-capture budget covers the raw attempt and any fallback (#150).
+    masked_start = time.monotonic()
     if factor is not None:
         crop_w = (width // factor) * factor
         crop_h = (height // factor) * factor
@@ -1994,16 +1997,22 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
         timeout = .4 if boxes else 5.0
         timeout_error = (('sensitive', 'masked capture took too long') if boxes
                          else ('unavailable', 'grim capture timed out'))
-        ppm = _capture_unscaled_ppm(raw_options, expected_size, timeout=timeout, timeout_error=timeout_error)
+        ppm = _capture_unscaled_ppm(raw_options, expected_size, timeout=timeout,
+                                    deadline=masked_start + .4 if boxes else None,
+                                    timeout_error=timeout_error)
+        if ppm is not None and boxes and time.monotonic() - masked_start > .4:
+            raise MirrorError('sensitive', 'masked capture took too long')
         if ppm is None:
             factor = None
             crop_w, crop_h = width, height
     if factor is None:
         if boxes:
-            start = time.monotonic()
+            start = masked_start
+            if time.monotonic() - start > .4:
+                raise MirrorError('sensitive', 'masked capture took too long')
             process = _grim_stdout(options=options)
             try:
-                ppm, _ = process.communicate(timeout=.4)
+                ppm, _ = process.communicate(timeout=max(0, start + .4 - time.monotonic()))
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.communicate()
@@ -2113,9 +2122,10 @@ def _grim_stdout(stable=None, scale=None, *, options=None):
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
-def _read_ppm(process, *, limit=8 * 1024 * 1024, timeout=5.0,
+def _read_ppm(process, *, limit=8 * 1024 * 1024, timeout=5.0, deadline=None,
               timeout_error=('unavailable', 'grim capture timed out')):
-    deadline = time.monotonic() + timeout
+    if deadline is None:
+        deadline = time.monotonic() + timeout
     data = bytearray()
     try:
         while True:
@@ -2156,9 +2166,10 @@ def comparison_capture(window: str, max_size: int = 1280) -> tuple[dict, bytes, 
     from . import mask
     boxes, pw_status = mask.password_boxes(rect, window=window)
     through_png_timings = THROUGH_PNG_TIMINGS.get()
-    through_png_started = time.perf_counter() if through_png_timings is not None else None
     if factor is not None:
         host.check_display()
+    through_png_started = time.perf_counter() if through_png_timings is not None else None
+    if factor is not None:
         ppm = _capture_unscaled_ppm(['-T', before['stable_id']], (width, height))
         if ppm is None:
             factor = None

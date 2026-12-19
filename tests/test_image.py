@@ -14,6 +14,21 @@ from ai_mirror import image  # noqa: E402
 def make(w, h, pixels=None):
     return struct.pack(">II", w, h) + (pixels or b"\0" * w*h*3)
 
+def raw_capture(fake):
+    """Stub grim under the downscaled raw path and let only that path's guard seam through."""
+    import contextlib
+    from unittest.mock import patch
+    from ai_mirror import control
+    real = control.guard.check
+
+    def check(seam, stub):
+        if stub != 'control._capture_unscaled_ppm':
+            real(seam, stub)
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch.object(control, '_capture_timed', side_effect=fake))
+    stack.enter_context(patch.object(control.guard, 'check', check))
+    return stack
+
 
 class ImageTests(unittest.TestCase):
     def test_ppm_comments_and_payload(self):
@@ -69,6 +84,8 @@ class ImageTests(unittest.TestCase):
                 image.downscale(make(w, h), factor)
         with self.assertRaises(ValueError):
             image.downscale(img, 5)
+        with self.assertRaises(ValueError):
+            image.downscale(img, True)
 
     def test_changed_box_and_clipped_fill(self):
         a=make(20,20); b=bytearray(a); b[8+(10*20+9)*3]=1

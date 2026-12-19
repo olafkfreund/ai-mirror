@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from test_image import raw_capture
 from test_invariants import Base
 from test_a11y_password import FakeAccessible, FakeAtspi, FakeComponent
 from test_capture_comparison import ME
@@ -576,7 +577,7 @@ class CapturePasswordTests(Base):
             return subprocess.CompletedProcess(['grim', *argv], 0, stdout=raw_ppm, stderr=b'')
 
         dest = control.root() / 'downscaled_pw.png'
-        with patch.object(control, '_capture_timed', side_effect=fake_capture), \
+        with raw_capture(fake_capture), \
                 patch.object(host, 'check_display'):
             shot = control.screenshot(dest, window='0xa', max_size=320)
             comp_meta, comp_png, comp_img = control.comparison_capture('0xa', max_size=320)

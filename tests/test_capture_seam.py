@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from test_capture_password import FakeGrimProcess, make_ppm
 from test_invariants import Base
+from test_image import raw_capture
 from test_window_capture import win
 
 from ai_mirror import control, events, guard, host, image, mask, mcp, ocr, wait
@@ -61,7 +62,7 @@ class CaptureSeam(Base):
         self.now += seconds
 
     def check_seam(self, seam, stub):
-        if stub != 'control._grim_stdout':
+        if stub not in ('control._grim_stdout', 'control._capture_unscaled_ppm'):
             raise guard.Blocked(seam)
 
     def run_process(self, argv, **kwargs):
@@ -89,7 +90,7 @@ class CaptureSeam(Base):
                     start = subprocess.Popen if stream else subprocess.run
                     return start(['grim', *argv], **kwargs)
 
-                scope.enter_context(patch.object(control, '_capture_timed', direct))
+                scope.enter_context(raw_capture(direct))
                 return mcp._call_tool(name, args)
             return mcp.call_tool(name, args)
 

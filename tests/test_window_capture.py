@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from ai_mirror import api, cli, control, host, mcp, ocr
 
 from test_invariants import Base
+from test_image import raw_capture
 
 
 def win(address, workspace='1', at=(100, 50), size=(800, 600), stable='18000005', **extra):
@@ -183,7 +184,7 @@ class WindowCapture(Base):
                         patch.object(host, 'visible_workspaces', return_value={'1'}), \
                         patch.object(host, 'monitors', return_value=monitors), \
                         patch.object(host, 'check_display'), \
-                        patch.object(control, '_capture_timed', side_effect=fake_capture):
+                        raw_capture(fake_capture):
                     got = control.screenshot(control.root() / f's_{w}.png', region=[13, 27, w, h], max_size=max_size)
                 self.assertEqual(seen, [['-g', f'13,27 {crop_w}x{crop_h}', '-t', 'ppm', '-']])
                 self.assertEqual(got['scale'], 1 / factor)
@@ -199,8 +200,7 @@ class WindowCapture(Base):
                 patch.object(host, 'visible_workspaces', return_value={'1'}), \
                 patch.object(host, 'monitors', return_value=monitors), \
                 patch.object(host, 'check_display'), \
-                patch.object(control, '_capture_timed',
-                             side_effect=lambda *a, **kw: FakeGrimProcess(make_ppm(1920, 40))):
+                raw_capture(lambda *a, **kw: FakeGrimProcess(make_ppm(1920, 40))):
             got = control.screenshot(control.root() / 'odd.png', region=[13, 27, 1921, 41], max_size=1280)
         self.assertEqual(got['region'], [13, 27, 1920, 40])
         self.assertEqual((got['width'], got['height']), (960, 20))
@@ -226,7 +226,7 @@ class WindowCapture(Base):
                 patch.object(host, 'visible_workspaces', return_value={'1'}), \
                 patch.object(host, 'monitors', return_value=monitors), \
                 patch.object(host, 'check_display'), \
-                patch.object(control, '_capture_timed', side_effect=fake_capture):
+                raw_capture(fake_capture):
             got = control.screenshot(control.root() / 'thin.png', region=[0, 0, 2000, 1], max_size=1000)
         self.assertIn('-s', seen[0])
         self.assertGreaterEqual(got['width'], 1)
@@ -253,7 +253,7 @@ class WindowCapture(Base):
                 patch.object(host, 'monitors', return_value=monitors), \
                 patch.object(host, 'monitor', return_value=monitors[0]), \
                 patch.object(host, 'check_display'), \
-                patch.object(control, '_capture_timed', side_effect=fake_capture):
+                raw_capture(fake_capture):
             got = control.screenshot(control.root() / 'hidpi_host.png', output='DP-1', max_size=1280)
         self.assertEqual(len(seen), 1)
         self.assertIn('-s', seen[0])
@@ -279,7 +279,7 @@ class WindowCapture(Base):
                         patch.object(host, 'visible_workspaces', return_value={'1'}), \
                         patch.object(host, 'monitors', return_value=monitors), \
                         patch.object(host, 'check_display'), \
-                        patch.object(control, '_capture_timed', side_effect=fake_capture):
+                        raw_capture(fake_capture):
                     got = control.screenshot(control.root() / f'fb_{label}.png',
                                              region=[0, 0, 640, 480], max_size=320)
                 self.assertEqual(len(seen), 2)
@@ -306,7 +306,7 @@ class WindowCapture(Base):
                 patch.object(host, 'visible_workspaces', return_value={'1'}), \
                 patch.object(host, 'monitors', return_value=monitors), \
                 patch.object(host, 'check_display'), \
-                patch.object(control, '_capture_timed', side_effect=fake_capture):
+                raw_capture(fake_capture):
             got = control.screenshot(dest, window='0xa', max_size=320)
         self.assertEqual(seen, [['-T', '18000005', '-t', 'ppm', '-']])
         self.assertTrue(got['view_only'])

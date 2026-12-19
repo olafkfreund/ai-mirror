@@ -139,7 +139,7 @@ def changed_box(a, b, block=8):
 
 
 def downscale(img, factor):
-    if not isinstance(factor, int) or factor not in (1, 2, 3, 4):
+    if type(factor) is not int or factor not in (1, 2, 3, 4):
         raise ValueError("downscale factor must be an integer from 1 to 4")
     w, h = _size(img, max_side=16384)
     out_w, out_h = w // factor, h // factor

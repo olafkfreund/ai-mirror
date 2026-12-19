@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from ai_mirror import control, guard, host, mcp
+from test_image import raw_capture
 from test_invariants import Base
 from test_window_capture import win
 
@@ -218,7 +219,7 @@ class DownscaledComparison(Base):
             self.assertTrue(stream)
             return FakeGrimProcess(next(frames))
 
-        with patch.object(control, '_capture_timed', side_effect=fake_capture):
+        with raw_capture(fake_capture):
             first = mcp.call_tool('screenshot', {'compare': True, 'window': '0xa', 'generation': 1, 'max_size': 1280})
             second = mcp.call_tool('screenshot', {'compare': True, 'window': '0xa', 'generation': 1, 'max_size': 1280})
         self.assertFalse(first['isError'], first)
@@ -235,6 +236,25 @@ class DownscaledComparison(Base):
         self.assertEqual((w, h), (960, 20))
         self.assertEqual(rgb_at(pixels, w, 0, 0), base_rgb)
 
+    def test_resize_within_one_block_rebaselines(self):
+        from test_capture_password import FakeGrimProcess, make_ppm
+
+        sizes = iter([(1920, 40), (1921, 41)])
+
+        def fake_capture(argv, *, stream=False, **kw):
+            return FakeGrimProcess(make_ppm(*self.rows[0]['size'], (9, 9, 9)))
+
+        statuses = []
+        with raw_capture(fake_capture):
+            for size in sizes:
+                self.rows[0] = win('0xa', at=(13, 27), size=size, stable='18000005')
+                got = mcp.call_tool('screenshot', {'compare': True, 'window': '0xa', 'generation': 1, 'max_size': 1280})
+                self.assertFalse(got['isError'], got)
+                meta = json.loads(got['content'][0]['text'])
+                self.assertEqual(meta['region'], [13, 27, 1920, 40])
+                statuses.append(meta['comparison']['status'])
+        self.assertEqual(statuses, ['baseline', 'baseline'])
+
     def test_unexpected_ppm_size_falls_back_once(self):
         from test_capture_password import FakeGrimProcess, make_ppm
 
@@ -250,7 +270,7 @@ class DownscaledComparison(Base):
             fallback_calls.append((stable, scale))
             return FakeGrimProcess(make_ppm(320, 240))
 
-        with patch.object(control, '_capture_timed', side_effect=fake_capture), \
+        with raw_capture(fake_capture), \
                 patch.object(control, '_grim_stdout', side_effect=fake_grim_stdout):
             meta, _png, _img = control.comparison_capture('0xa', max_size=320)
         self.assertEqual(seen, [['-T', '18000005', '-t', 'ppm', '-']])
@@ -287,3 +307,5 @@ class Reader(Base):
     def test_spawn_guard(self):
         with self.assertRaises(guard.Blocked):
             control._grim_stdout('18000005', 1.0)
+        with self.assertRaises(guard.Blocked):
+            control._capture_unscaled_ppm(['-T', '18000005'], (2, 2))

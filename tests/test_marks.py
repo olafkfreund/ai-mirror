@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from ai_mirror import a11y, control, host, mcp
 from test_invariants import Base
+from test_image import raw_capture
 
 
 class Marks(Base):
@@ -111,7 +112,7 @@ class Marks(Base):
                 patch.object(host, 'check_display'), \
                 patch.object(mask, 'password_boxes', return_value=(pw_box, 'hidden')), \
                 patch.object(a11y, 'interactive_in', return_value=[mark]), \
-                patch.object(control, '_capture_timed', side_effect=lambda *a, **kw: FakeGrimProcess(raw_ppm)):
+                raw_capture(lambda *a, **kw: FakeGrimProcess(raw_ppm)):
             result = control.screenshot(dest, region=[0, 0, 640, 480], max_size=320, marks=True)
         self.assertEqual(result['scale'], 0.5)
         self.assertIn('e1', result['marks'])
