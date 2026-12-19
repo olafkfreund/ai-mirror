@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 150
 spec: spec/2026-12-18-150-frame-reuse-stage2.md
 coders:
