@@ -192,6 +192,8 @@ Revert the merge commit: grim gets `-s` again and replies return to grim's PNG. 
 - 3 OCR: `tesseract` on a 1223x1384 scratch window at max_size 922 (1.5x requested) → before (grim -s, 815x922): 4 of 4 lines readable; after (factor 2, 612x692): misreads ("Domscaled", "Passueord", "inage"). Rounding the factor up loses resolution at non-integer reductions; returned to the owner
 - 2 red (exact factors): `PYTHONPATH=tests python3 -B -m unittest test_window_capture.WindowCapture.test_non_integer_reduction_keeps_grim_scaling_and_size` on 2dfc52f → FAILED (errors=1)
 - 2 (exact factors): `python3 -B -m unittest discover -s tests` → Ran 1052 tests, OK
+- O2 (exact factors, 836e504): `tests/measure_capture.py --server <master ebdaa67> --save before.json`, then `--server <branch> --baseline before.json` → 362.5 → 233.3 ms (0.644 of before; pass at ≤ 0.70): pass
+- 3 OCR (window captures, 1225x1384 fixed-text scratch window): 1.5x (max_size 922) → both builds 816x922, identical tesseract text; exact 2x (max_size 692) → both 612x692, after misreads more than before (before: "Domscaled", "inage"; after adds "si-mirror", "Passueord ficlds", "Lazy"). The box mean is softer than grim's own scaling; the `ocr` tool is unaffected (its own grim capture at -s 2). Returned to the owner
 
 ## Review triage
 
