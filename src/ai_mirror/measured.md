@@ -51,3 +51,39 @@ seen on this host: `omarchy-background`, `omarchy-bar`, `omarchy-dock`,
 (on-demand) earlier the same day. nixpkgs Hyprland 0.56.2 has `hl.get_layers` but no
 `keyboard_interactivity` field, so the read returns `None` there and the old rule applies.
 Re-measure on your host.
+
+## AT-SPI events (#150)
+
+**Host:** p620, Hyprland 0.57.0, at-spi2-core 2.62.1, 2026-12-19. Measured with
+`tests/measure_atspi.py`: 20 trials per probe, once with events (`AI_MIRROR_ATSPI=1`) and once
+polling (`AI_MIRROR_ATSPI=0`), on scratch windows on workspace 9. A click is timed from the call
+to the reply. A `focus_changed` trial presses Return on a button that opens a dialog, and is timed
+from the call to the confirmation.
+
+| App | Mode | `a11y_act click` on a checkbox | Click median | `input` Return, `confirm: focus_changed` | Median |
+|---|---|---|---:|---|---:|
+| GTK3 3.24 | events | verified, where `element` (`state:checked`), 20/20 | 18.8 ms | confirmed 20/20 | 72.4 ms |
+| GTK3 3.24 | polling | `verified: null` (plain read-back), 20/20 | 8.4 ms | confirmed 20/20 | 101.2 ms |
+| GTK4 4.24 | both | `unsupported`: a check button exposes no actions | — | not run: `a11y_act focus` is `unavailable`, and Enter on an unknown focus asks | — |
+| Chromium | events | verified, where `element`, 20/20 | 26.9 ms | not run (no dialog in the page) | — |
+| Chromium | polling | `verified: null`, 20/20 | 10.9 ms | — | — |
+| Firefox | events | `verified: null`, where `window`, 20/20 | 22.3 ms | not run | — |
+| Firefox | polling | `verified: null`, 20/20 | 9.9 ms | — | — |
+| foot | both | no accessible tree | — | — | — |
+| Qt | — | not installed on this host | — | — | — |
+
+What the events buy is a verdict, not speed:
+- Polling answers a click in about 9 ms with "unknown".
+- Events answer in about 20 ms with what changed. GTK3 and Chromium report the checkbox's own state.
+- Firefox only shows other activity in the same window, which is not proof.
+- `focus_changed` gains 28% (101 to 72 ms). The floor is the dialog mapping, not the poll interval.
+
+Guest (step 5, `nix run .#compositor-check`, GTK3, 20 trials) medians:
+- `wait element`: 35.3 ms with events, 233.0 ms polling.
+- `wait text` (OCR): 1151.5 ms with events, 1104.8 ms polling.
+- `wait element` names no window, so events cannot wake it, and the cause of that difference is unverified.
+- Both are recorded as measured, not held to a bar (plan revision 2026-12-18).
+
+The plan's pass bar is not met:
+- GTK4 cannot be clicked through accessibility at all.
+- GTK3's `focus_changed` median with events is 72% of polling's, not at most half.
