@@ -136,6 +136,13 @@ class CaptureSeam(Base):
                 # A settled wait times each probe, so the gate can divide by one probe.
                 self.assertEqual(len(timings['probe_ms']), payload['polls'] if label == 'settled' else 0)
                 self.assertIsNone(control.PROBE_TIMINGS.get())
+                # through_png_ms applies to screenshot and compare, never to settled, ocr, refusal or error.
+                expected_png = 1 if label in ('image', 'file', 'compare') else 0
+                self.assertEqual(len(timings['through_png_ms']), expected_png)
+                if expected_png:
+                    self.assertGreaterEqual(timings['through_png_ms'][0], timings['capture_ms'][0])
+                    self.assertGreaterEqual(timings['total_ms'], timings['through_png_ms'][0])
+                self.assertIsNone(control.THROUGH_PNG_TIMINGS.get())
 
     def test_stream_timing_includes_last_byte_and_exit(self):
         # Use the real process type behind the patched constructor. The child
@@ -167,3 +174,41 @@ class CaptureSeam(Base):
             control.CAPTURE_TIMINGS.reset(token)
         capture_ms, = timings
         self.assertGreaterEqual(capture_ms, 120)
+
+    def test_downscaled_argv_uses_unscaled_ppm_and_through_png_timings(self):
+        # 640x480 region at max_size=320 (factor 2) with all host outputs at scale 1.
+        raw_ppm = make_ppm(640, 480)
+        seen = []
+
+        def fake_stream(argv, **kwargs):
+            self.assertEqual(argv[0], 'grim')
+            seen.append(argv)
+            return FakeGrimProcess(raw_ppm)
+
+        def fake_run(argv, **kwargs):
+            self.assertEqual(argv[0], 'grim')
+            seen.append(argv)
+            return SimpleNamespace(returncode=0, stdout=raw_ppm if '-t' in argv else PNG, stderr=b'')
+
+        monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1}]
+        args = {'region': [0, 0, 640, 480], 'max_size': 320}
+        with patch.object(host, 'monitors', return_value=monitors), \
+                patch.object(subprocess, 'Popen', side_effect=fake_stream), \
+                patch.object(subprocess, 'run', side_effect=fake_run):
+            plain = self.reply('screenshot', args, None)
+            self.assertFalse(plain['isError'], plain)
+            self.assertNotIn('timings', plain)
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(seen[0], ['grim', '-g', '0,0 640x480', '-t', 'ppm', '-'])
+            self.assertNotIn('-s', seen[0])
+
+            seen.clear()
+            timed = self.reply('screenshot', args, '1')
+            self.assertFalse(timed['isError'], timed)
+            self.assertEqual(len(seen), 1)
+            timings = timed.pop('timings')
+            self.assertEqual(len(timings['capture_ms']), 1)
+            self.assertEqual(len(timings['through_png_ms']), 1)
+            self.assertGreaterEqual(timings['through_png_ms'][0], timings['capture_ms'][0])
+            self.assertEqual(json.dumps(timed).encode(), json.dumps(plain).encode())
+            self.assertIsNone(control.THROUGH_PNG_TIMINGS.get())

@@ -279,8 +279,10 @@ def _recently_changed(since) -> bool:
 
 
 def paint_ppm(data: bytes, boxes: list[tuple[int, int, int, int]],
-              rect: tuple[int, int, int, int]) -> bytes:
+              rect: tuple[int, int, int, int], block: int = 1) -> bytes:
     """Paint global-layout `boxes` black in a P6 PPM image covering `rect`."""
+    if type(block) is not int or block < 1:
+        raise ValueError('block must be a positive integer')
     width, height, _maxval, offset = parse_ppm(data)
     if not boxes:
         return data
@@ -298,6 +300,11 @@ def paint_ppm(data: bytes, boxes: list[tuple[int, int, int, int]],
         py1 = max(0, min(height, math.ceil((by + bh - ry) * height / rh)))
         if px1 <= px0 or py1 <= py0:
             continue
+        if block > 1:
+            px0 = (px0 // block) * block
+            py0 = (py0 // block) * block
+            px1 = min(width, ((px1 + block - 1) // block) * block)
+            py1 = min(height, ((py1 + block - 1) // block) * block)
         span = (px1 - px0) * 3
         black = b'\x00' * span
         for y in range(py0, py1):

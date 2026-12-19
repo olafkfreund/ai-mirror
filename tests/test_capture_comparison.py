@@ -174,6 +174,91 @@ class Comparison(Base):
         abort.assert_called_once_with()
 
 
+class DownscaledComparison(Base):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, mcp, 'COMPARISON', None)
+        mcp.COMPARISON = None
+        self.state = {'owner': 'agent', 'held_by': ME, 'generation': 1,
+                      'instance': os.environ[host.SIG],
+                      'idle_deadline': control.monotonic() + control.IDLE_LIMIT}
+        self.monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1}]
+        self.rows = [win('0xa', at=(13, 27), size=(1921, 41), stable='18000005'),
+                     win('0xb', at=(13, 27), size=(1921, 41), stable='99999999')]
+        for obj, name, value in (
+            (control, 'SERVER', ME),
+            (control, 'read_state', lambda: self.state),
+            (control, '_load', lambda: self.state),
+            (host, 'windows', lambda: self.rows),
+            (host, 'monitors', lambda: self.monitors),
+            (host, 'visible_workspaces', lambda: {'1'}),
+            (host, 'check_display', lambda: None),
+        ):
+            self.enterContext(patch.object(obj, name, value))
+        self.enterContext(patch.dict(mcp.FRAMES, {}, clear=True))
+
+    def test_covered_window_comparison_crops_and_maps_changed_box(self):
+        from test_capture_password import FakeGrimProcess, decode_png_rgb, make_ppm, rgb_at
+
+        base_rgb = (20, 120, 220)
+        first_ppm = make_ppm(1921, 41, base_rgb)
+        # Change a 2x2 block at raw (32, 16) -> output (16, 8) -> changed_box block [16..24) x [8..16)
+        # -> global [13 + 32, 27 + 16, 16, 16] = [45, 43, 16, 16].
+        second_buf = bytearray(first_ppm)
+        header_end = first_ppm.index(b'\n255\n') + len(b'\n255\n')
+        for dy in range(2):
+            for dx in range(2):
+                off = header_end + ((16 + dy) * 1921 + (32 + dx)) * 3
+                second_buf[off:off + 3] = b'\xff\x00\x00'
+        frames = iter([first_ppm, bytes(second_buf)])
+        seen = []
+
+        def fake_capture(argv, *, stream=False, **kw):
+            seen.append(argv)
+            self.assertTrue(stream)
+            return FakeGrimProcess(next(frames))
+
+        with patch.object(control, '_capture_timed', side_effect=fake_capture):
+            first = mcp.call_tool('screenshot', {'compare': True, 'window': '0xa', 'generation': 1, 'max_size': 1280})
+            second = mcp.call_tool('screenshot', {'compare': True, 'window': '0xa', 'generation': 1, 'max_size': 1280})
+        self.assertFalse(first['isError'], first)
+        self.assertFalse(second['isError'], second)
+        self.assertEqual(seen, [['-T', '18000005', '-t', 'ppm', '-'], ['-T', '18000005', '-t', 'ppm', '-']])
+        meta1 = json.loads(first['content'][0]['text'])
+        meta2 = json.loads(second['content'][0]['text'])
+        self.assertTrue(meta1['view_only'])
+        self.assertEqual(meta1['region'], [13, 27, 1920, 40])
+        self.assertEqual((meta1['width'], meta1['height']), (960, 20))
+        self.assertEqual(meta2['comparison']['status'], 'changed')
+        self.assertEqual(meta2['comparison']['changed_box'], [45, 43, 16, 16])
+        w, h, pixels = decode_png_rgb(base64.b64decode(first['content'][1]['data']))
+        self.assertEqual((w, h), (960, 20))
+        self.assertEqual(rgb_at(pixels, w, 0, 0), base_rgb)
+
+    def test_unexpected_ppm_size_falls_back_once(self):
+        from test_capture_password import FakeGrimProcess, make_ppm
+
+        self.rows[:] = [win('0xa', at=(10, 20), size=(640, 480), stable='18000005')]
+        seen = []
+        fallback_calls = []
+
+        def fake_capture(argv, *, stream=False, **kw):
+            seen.append(argv)
+            return FakeGrimProcess(make_ppm(320, 240))
+
+        def fake_grim_stdout(stable, scale):
+            fallback_calls.append((stable, scale))
+            return FakeGrimProcess(make_ppm(320, 240))
+
+        with patch.object(control, '_capture_timed', side_effect=fake_capture), \
+                patch.object(control, '_grim_stdout', side_effect=fake_grim_stdout):
+            meta, _png, _img = control.comparison_capture('0xa', max_size=320)
+        self.assertEqual(seen, [['-T', '18000005', '-t', 'ppm', '-']])
+        self.assertEqual(fallback_calls, [('18000005', 0.5)])
+        self.assertEqual((meta['width'], meta['height']), (320, 240))
+        self.assertEqual(meta['region'], [10, 20, 640, 480])
+
+
 class Reader(Base):
     def process(self, script):
         return subprocess.Popen([sys.executable, '-c', script], stdout=subprocess.PIPE,

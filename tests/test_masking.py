@@ -153,3 +153,34 @@ class Masking(Base):
         expected = image.fill(expected, [120, 8, 8, 8])
         self.assertEqual(image.read_ppm(self.ocr_input), expected)
         self.assertEqual(self.dest.read_bytes(), image.to_png(expected))
+
+    def test_paint_ppm_block_rounds_outward_for_off_grid_pixel(self):
+        ppm = make_ppm(12, 12, (200, 150, 100))
+        rect = (100, 200, 12, 12)
+        # One-pixel box at relative (5, 7) with block=3 -> rounds outward to [3, 6) x [6, 9).
+        painted = mask.paint_ppm(ppm, [(105, 207, 1, 1)], rect, block=3)
+        w, h, _maxval, offset = mask.parse_ppm(painted)
+        pixels = painted[offset:]
+        for y in range(h):
+            for x in range(w):
+                idx = (y * w + x) * 3
+                rgb = (pixels[idx], pixels[idx + 1], pixels[idx + 2])
+                if 3 <= x < 6 and 6 <= y < 9:
+                    self.assertEqual(rgb, (0, 0, 0), f'expected black at ({x}, {y})')
+                else:
+                    self.assertEqual(rgb, (200, 150, 100), f'unexpected black at ({x}, {y})')
+
+    def test_downscaled_masked_capture_times_out_at_0_4s(self):
+        from test_capture_password import FakeGrimProcess
+
+        self.private = dict(address='0xa', private='password', workspace='1', at=[10, 10],
+                            size=[10, 10], floating=False, pinned=False, fullscreen=0)
+        self.rows[:] = [self.private]
+        monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 640, 'h': 480, 'scale': 1}]
+        with patch.object(host, 'monitors', return_value=monitors), \
+                patch.object(control, '_capture_timed',
+                             side_effect=lambda *a, **kw: FakeGrimProcess(make_ppm(640, 480))), \
+                patch.object(control.time, 'monotonic', side_effect=[0.0, 0.401]):
+            with self.assertRaisesRegex(control.MirrorError, 'sensitive'):
+                control.screenshot(self.dest, region=[0, 0, 640, 480], max_size=320)
+        self.assertFalse(self.dest.exists())

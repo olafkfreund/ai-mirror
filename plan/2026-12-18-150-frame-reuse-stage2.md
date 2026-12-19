@@ -175,6 +175,8 @@ None yet.
 
 ## Evidence
 - 1: `PYTHONPATH=tests python3 -B -m unittest test_image` → OK (14 tests); manager's independent check on 97x61 images with edge values, factors 2-4 → 0 mismatches against (sum + f²//2) // f²; 2560x1440 at factor 2 → 66 ms median
+- 2 red: `PYTHONPATH=tests python3 -B -m unittest test_capture_password.CapturePasswordTests.test_downscaled_final_png_off_grid_box_is_exact_black test_capture_seam.CaptureSeam.test_downscaled_argv_uses_unscaled_ppm_and_through_png_timings` on ed058f2 with step 2's tests → FAILED (failures=1, errors=1)
+- 2: `PYTHONPATH=tests python3 -B -m unittest test_masking test_capture_password test_marks test_capture_seam test_window_capture test_capture_comparison` → OK; `python3 -B -m unittest discover -s tests` → Ran 1049 tests, OK
 
 ## Review triage
 

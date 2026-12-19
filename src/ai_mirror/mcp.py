@@ -495,16 +495,19 @@ def _a11y_nodes(generation):
 def call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
     if os.environ.get('AI_MIRROR_TIMINGS') != '1':
         return _call_tool(name, args, cancel, delivery, unattended=unattended)
-    capture_ms, probe_ms = [], []
+    capture_ms, probe_ms, through_png_ms = [], [], []
     token = control.CAPTURE_TIMINGS.set(capture_ms)
     probe_token = control.PROBE_TIMINGS.set(probe_ms)
+    through_png_token = control.THROUGH_PNG_TIMINGS.set(through_png_ms)
     started = time.perf_counter()
     try:
         response = _call_tool(name, args, cancel, delivery, unattended=unattended)
         response['timings'] = {'capture_ms': capture_ms, 'probe_ms': probe_ms,
+                               'through_png_ms': through_png_ms,
                                'total_ms': (time.perf_counter() - started) * 1000}
         return response
     finally:
+        control.THROUGH_PNG_TIMINGS.reset(through_png_token)
         control.PROBE_TIMINGS.reset(probe_token)
         control.CAPTURE_TIMINGS.reset(token)
 

@@ -161,6 +161,162 @@ class WindowCapture(Base):
         args = cli.build_parser().parse_args(['screenshot', '--window', '0xa'])
         self.assertEqual(args.window, '0xa')
 
+    def test_downscaled_dimensions_crop_and_scale(self):
+        from test_capture_password import FakeGrimProcess, make_ppm
+
+        monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 3840, 'h': 2160, 'scale': 1}]
+        cases = (
+            (2560, 40, 1280, 2, 2560, 40, 1280, 20),
+            (3840, 40, 1280, 3, 3840, 39, 1280, 13),
+            (1921, 41, 1280, 2, 1920, 40, 960, 20),
+        )
+        for w, h, max_size, factor, crop_w, crop_h, out_w, out_h in cases:
+            with self.subTest(w=w, h=h, max_size=max_size):
+                seen = []
+
+                def fake_capture(argv, *, stream=False, **kw):
+                    seen.append(argv)
+                    self.assertTrue(stream)
+                    return FakeGrimProcess(make_ppm(crop_w, crop_h))
+
+                with patch.object(host, 'windows', return_value=[]), \
+                        patch.object(host, 'visible_workspaces', return_value={'1'}), \
+                        patch.object(host, 'monitors', return_value=monitors), \
+                        patch.object(host, 'check_display'), \
+                        patch.object(control, '_capture_timed', side_effect=fake_capture):
+                    got = control.screenshot(control.root() / f's_{w}.png', region=[13, 27, w, h], max_size=max_size)
+                self.assertEqual(seen, [['-g', f'13,27 {crop_w}x{crop_h}', '-t', 'ppm', '-']])
+                self.assertEqual(got['scale'], 1 / factor)
+                self.assertEqual(got['region'], [13, 27, crop_w, crop_h])
+                self.assertEqual((got['width'], got['height']), (out_w, out_h))
+                self.assertLessEqual(max(got['width'], got['height']), max_size)
+
+    def test_downscaled_input_maps_exact_on_odd_extent_and_nonzero_origin(self):
+        from test_capture_password import FakeGrimProcess, make_ppm
+
+        monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1}]
+        with patch.object(host, 'windows', return_value=[]), \
+                patch.object(host, 'visible_workspaces', return_value={'1'}), \
+                patch.object(host, 'monitors', return_value=monitors), \
+                patch.object(host, 'check_display'), \
+                patch.object(control, '_capture_timed',
+                             side_effect=lambda *a, **kw: FakeGrimProcess(make_ppm(1920, 40))):
+            got = control.screenshot(control.root() / 'odd.png', region=[13, 27, 1921, 41], max_size=1280)
+        self.assertEqual(got['region'], [13, 27, 1920, 40])
+        self.assertEqual((got['width'], got['height']), (960, 20))
+        with patch.dict(mcp.FRAMES, {'f1': got}, clear=True):
+            for ix, iy in ((0, 0), (1, 1), (479, 10), (959, 19)):
+                out = mcp.from_frame({'frame': 'f1', 'actions': [{'type': 'click', 'x': ix, 'y': iy}]})
+                self.assertEqual((out['actions'][0]['x'], out['actions'][0]['y']), (13 + 2 * ix, 27 + 2 * iy))
+
+    def test_thin_region_below_factor_uses_legacy_path(self):
+        from ai_mirror import image
+        from test_capture_password import make_ppm
+
+        monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1}]
+        seen = []
+        png = image.to_png(image.read_ppm(make_ppm(1000, 1)))
+
+        def fake_capture(argv, *, stream=False, **kw):
+            seen.append(argv)
+            self.assertFalse(stream)
+            return SimpleNamespace(returncode=0, stdout=png, stderr=b'')
+
+        with patch.object(host, 'windows', return_value=[]), \
+                patch.object(host, 'visible_workspaces', return_value={'1'}), \
+                patch.object(host, 'monitors', return_value=monitors), \
+                patch.object(host, 'check_display'), \
+                patch.object(control, '_capture_timed', side_effect=fake_capture):
+            got = control.screenshot(control.root() / 'thin.png', region=[0, 0, 2000, 1], max_size=1000)
+        self.assertIn('-s', seen[0])
+        self.assertGreaterEqual(got['width'], 1)
+        self.assertGreaterEqual(got['height'], 1)
+
+    def test_host_scale_2_output_keeps_legacy_argv_for_scale_1_target(self):
+        from ai_mirror import image
+        from test_capture_password import make_ppm
+
+        monitors = [
+            {'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1},
+            {'id': 2, 'name': 'DP-2', 'x': 2560, 'y': 0, 'w': 1920, 'h': 1080, 'scale': 2},
+        ]
+        seen = []
+        png = image.to_png(image.read_ppm(make_ppm(1280, 720)))
+
+        def fake_capture(argv, *, stream=False, **kw):
+            seen.append(argv)
+            self.assertFalse(stream)
+            return SimpleNamespace(returncode=0, stdout=png, stderr=b'')
+
+        with patch.object(host, 'windows', return_value=[]), \
+                patch.object(host, 'visible_workspaces', return_value={'1'}), \
+                patch.object(host, 'monitors', return_value=monitors), \
+                patch.object(host, 'monitor', return_value=monitors[0]), \
+                patch.object(host, 'check_display'), \
+                patch.object(control, '_capture_timed', side_effect=fake_capture):
+            got = control.screenshot(control.root() / 'hidpi_host.png', output='DP-1', max_size=1280)
+        self.assertEqual(len(seen), 1)
+        self.assertIn('-s', seen[0])
+        self.assertEqual((got['width'], got['height']), (1280, 720))
+
+    def test_unexpected_ppm_size_falls_back_once_to_legacy_path(self):
+        from ai_mirror import image
+        from test_capture_password import FakeGrimProcess, make_ppm
+
+        monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1}]
+        fallback_png = image.to_png(image.read_ppm(make_ppm(320, 240)))
+        for label, bad_ppm in (('smaller', make_ppm(320, 240)), ('larger', make_ppm(1280, 960))):
+            with self.subTest(kind=label):
+                seen = []
+
+                def fake_capture(argv, *, stream=False, **kw):
+                    seen.append(argv)
+                    if stream:
+                        return FakeGrimProcess(bad_ppm)
+                    return SimpleNamespace(returncode=0, stdout=fallback_png, stderr=b'')
+
+                with patch.object(host, 'windows', return_value=[]), \
+                        patch.object(host, 'visible_workspaces', return_value={'1'}), \
+                        patch.object(host, 'monitors', return_value=monitors), \
+                        patch.object(host, 'check_display'), \
+                        patch.object(control, '_capture_timed', side_effect=fake_capture):
+                    got = control.screenshot(control.root() / f'fb_{label}.png',
+                                             region=[0, 0, 640, 480], max_size=320)
+                self.assertEqual(len(seen), 2)
+                self.assertEqual(seen[0], ['-g', '0,0 640x480', '-t', 'ppm', '-'])
+                self.assertIn('-s', seen[1])
+                self.assertEqual((got['width'], got['height']), (320, 240))
+
+    def test_covered_window_downscaled_uses_target_flag_and_returns_target_pixels(self):
+        from test_capture_password import FakeGrimProcess, decode_png_rgb, make_ppm, rgb_at
+
+        rows = [win('0xa', at=(10, 20), size=(641, 481), stable='18000005'),
+                win('0xb', at=(10, 20), size=(641, 481), stable='99999999')]
+        monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1}]
+        target_rgb = (12, 134, 210)
+        seen = []
+
+        def fake_capture(argv, *, stream=False, **kw):
+            seen.append(argv)
+            self.assertTrue(stream)
+            return FakeGrimProcess(make_ppm(641, 481, target_rgb))
+
+        dest = control.root() / 'covered_win.png'
+        with patch.object(host, 'windows', return_value=rows), \
+                patch.object(host, 'visible_workspaces', return_value={'1'}), \
+                patch.object(host, 'monitors', return_value=monitors), \
+                patch.object(host, 'check_display'), \
+                patch.object(control, '_capture_timed', side_effect=fake_capture):
+            got = control.screenshot(dest, window='0xa', max_size=320)
+        self.assertEqual(seen, [['-T', '18000005', '-t', 'ppm', '-']])
+        self.assertTrue(got['view_only'])
+        self.assertEqual(got['scale'], 1 / 3)
+        self.assertEqual(got['region'], [10, 20, 639, 480])
+        w, h, pixels = decode_png_rgb(dest.read_bytes())
+        self.assertEqual((w, h), (213, 160))
+        self.assertEqual(rgb_at(pixels, w, 0, 0), target_rgb)
+        self.assertEqual(rgb_at(pixels, w, 212, 159), target_rgb)
+
 
 if __name__ == '__main__':
     unittest.main()
