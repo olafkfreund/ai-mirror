@@ -7,6 +7,8 @@ twice: #12's control gate, where ControlTests already takes control and would
 have written org.a11y.Status on the real bus, and 584d8ee before it. Both were
 caught by a person reading a diff, which does not scale to a third.
 
+The AT-SPI event listener process is guarded at spawn so tests use pipe fixtures.
+
 Reads are deliberately NOT guarded. A window query or an accessibility walk
 observes without disturbing anything, and index.nav()'s enable=False read has
 to keep working; guarding those would put a mock in front of every harmless

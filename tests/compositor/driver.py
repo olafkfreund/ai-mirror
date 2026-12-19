@@ -78,7 +78,7 @@ def run_ask() -> None:
 
 def run_scenario(pixel_check: str) -> None:
     global session_deadline
-    session_deadline = time.monotonic() + 100
+    session_deadline = time.monotonic() + 240  # the AT-SPI latency pairs add about 80 s of waits
     confirm = layer("omarchy-ai-mirror-confirm")
     takes_keyboard = ("journalctl -u fixture-target -o cat --no-pager "
                       "| grep -F 'fixture focus ' | tail -1 | grep -Fq 'fixture focus false'")

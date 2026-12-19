@@ -68,7 +68,7 @@ class Base(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         # A fixed signature: CI has no Hyprland, and p620's real one must not leak in.
-        env = patch.dict(os.environ, {'XDG_RUNTIME_DIR': temp.name, 'HYPRLAND_INSTANCE_SIGNATURE': 'test_sig'})
+        env = patch.dict(os.environ, {'AI_MIRROR_ATSPI': '0', 'XDG_RUNTIME_DIR': temp.name, 'HYPRLAND_INSTANCE_SIGNATURE': 'test_sig'})
         env.start()
         self.addCleanup(env.stop)
         # The seams that would change the real desktop refuse from here. A test

@@ -914,7 +914,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
             if confirm is None or not _readback_allowed(can_observe):
                 return _send_input(actions, lines, owners, window, generation, cancel, unattended, None,
                                    pointer_frame)[0]
-            _, timeout, before, finish = confirm
+            confirm_name, timeout, before, finish = confirm
 
             def probe():
                 try:
@@ -925,7 +925,15 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
 
             out, b0 = _send_input(actions, lines, owners, window, generation, cancel, unattended, probe,
                                   pointer_frame)
-            return {**out, 'confirm': finish(b0)} if _readback_allowed(can_observe) else out
+            if not _readback_allowed(can_observe):
+                return out
+            if confirm_name == 'focus_changed' and window:
+                started = time.monotonic()
+                with wait._atspi_wake(window, cancel=cancel, budget=timeout) as wake:
+                    spent = time.monotonic() - started  # setup comes out of the confirm's timeout
+                    res = finish(b0, wake=wake, spent=spent) if wake is not None else finish(b0, spent=spent)
+                    return {**out, 'confirm': res}
+            return {**out, 'confirm': finish(b0)}
         if op == 'window':
             result = _window(args, cancel=cancel, can_observe=can_observe)
             control.note_preview(args['address'], generation)

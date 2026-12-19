@@ -158,7 +158,7 @@ class Review(Base):
             self.focus_on(self.twin)        # a slow probe: the focus moves inside the same window meanwhile
             return None
 
-        spec = ('focus_changed', 1.0, before, lambda b0: {'result': 'not_confirmed'})
+        spec = ('focus_changed', 1.0, before, lambda b0, **_: {'result': 'not_confirmed'})
         with patch.object(wait, 'confirmation', return_value=spec):
             self.send([{'type': 'type', 'text': 'a\nb'}], 'confirm', confirm={'focus_changed': True})
         self.assertEqual(order, ['probe'])
@@ -166,7 +166,7 @@ class Review(Base):
 
     def test_f4_a_batch_that_does_not_ask_still_gets_its_baseline_and_result(self):
         self.focus_on(self.to)
-        spec = ('focus_changed', 1.0, lambda _budget: 'b0', lambda b0: {'result': 'confirmed', 'b0': b0})
+        spec = ('focus_changed', 1.0, lambda _budget: 'b0', lambda b0, **_: {'result': 'confirmed', 'b0': b0})
         with patch.object(wait, 'confirmation', return_value=spec):
             out = self.send([{'type': 'type', 'text': 'plain'}], confirm={'focus_changed': True})
         self.assertEqual((self.sent(), out['confirm']), (['T plain'], {'result': 'confirmed', 'b0': 'b0'}))
