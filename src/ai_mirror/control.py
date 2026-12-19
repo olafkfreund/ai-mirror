@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from . import guard, host, image, privacy
@@ -1754,6 +1755,53 @@ def _marked_capture(ppm, rect, window, mode, excluded=()):
     return pixels, indexed
 
 
+CAPTURE_TIMINGS: ContextVar[list[float] | None] = ContextVar('capture_timings', default=None)
+# One wait probe (capture plus comparison), so the frame-reuse gate can divide by a probe, not a whole wait.
+PROBE_TIMINGS: ContextVar[list[float] | None] = ContextVar('probe_timings', default=None)
+
+
+class _TimedCapture:
+    def __init__(self, process, timings, started):
+        self.process = process
+        self.timings = timings
+        self.started = started
+
+    def __getattr__(self, name):
+        return getattr(self.process, name)
+
+    def _finish(self):
+        if self.started is not None:
+            self.timings.append((time.perf_counter() - self.started) * 1000)
+            self.started = None
+
+    def communicate(self, *args, **kwargs):
+        result = self.process.communicate(*args, **kwargs)
+        self._finish()
+        return result
+
+    def wait(self, *args, **kwargs):
+        result = self.process.wait(*args, **kwargs)
+        self._finish()
+        return result
+
+
+def _capture_timed(argv, *, stream=False, **run_kwargs):
+    argv = ['grim', *argv]
+    timings = CAPTURE_TIMINGS.get()
+    if stream:
+        if timings is None:
+            return subprocess.Popen(argv, **run_kwargs)
+        started = time.perf_counter()
+        return _TimedCapture(subprocess.Popen(argv, **run_kwargs), timings, started)
+    if timings is None:
+        return subprocess.run(argv, **run_kwargs)
+    started = time.perf_counter()
+    try:
+        return subprocess.run(argv, **run_kwargs)
+    finally:
+        timings.append((time.perf_counter() - started) * 1000)
+
+
 def screenshot(dest: Path, output: str | None = None, region=None, max_size=None, window=None,
                track_layout: bool = False, capture_watch=None, marks=None, mask_private=True) -> dict:
     """Capture global layout pixels with grim, or one window; return frame metadata.
@@ -1849,7 +1897,7 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
             raise MirrorError('unavailable', 'grim capture failed')
     else:
         sink = ['-t', 'ppm', '-'] if buffered else ['-']
-        result = subprocess.run(['grim', *options, *sink], capture_output=True, text=False, timeout=30,
+        result = _capture_timed([*options, *sink], capture_output=True, text=False, timeout=30,
                                 stdin=subprocess.DEVNULL)
         if result.returncode:
             raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
@@ -1921,8 +1969,8 @@ def _grim_stdout(stable=None, scale=None, *, options=None):
     host.check_display()
     if options is None:
         options = ['-T', stable, '-s', str(scale)]
-    return subprocess.Popen(['grim', *options, '-t', 'ppm', '-'],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return _capture_timed([*options, '-t', 'ppm', '-'], stream=True,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
 def _read_ppm(process):
