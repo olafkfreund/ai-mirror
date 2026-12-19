@@ -190,6 +190,8 @@ Revert the merge commit: grim gets `-s` again and replies return to grim's PNG. 
 - 3: `python3 -B tests/measure_capture.py --self-test` → OK
 - O2: `tests/measure_capture.py --window <scratch> --server <master ebdaa67 build> --save before.json`, then `--server <branch build> --baseline before.json` → full-output screenshot total_ms median 366.0 → 236.4 ms (0.646 of before; pass at ≤ 0.70): pass
 - 3 OCR: `tesseract` on a 1223x1384 scratch window at max_size 922 (1.5x requested) → before (grim -s, 815x922): 4 of 4 lines readable; after (factor 2, 612x692): misreads ("Domscaled", "Passueord", "inage"). Rounding the factor up loses resolution at non-integer reductions; returned to the owner
+- 2 red (exact factors): `PYTHONPATH=tests python3 -B -m unittest test_window_capture.WindowCapture.test_non_integer_reduction_keeps_grim_scaling_and_size` on 2dfc52f → FAILED (errors=1)
+- 2 (exact factors): `python3 -B -m unittest discover -s tests` → Ran 1052 tests, OK
 
 ## Review triage
 

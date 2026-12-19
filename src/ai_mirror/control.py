@@ -1773,8 +1773,9 @@ def _in_process_factor(width: int, height: int, max_size: int | None) -> int | N
     longest = max(width, height)
     if max_size >= longest:
         return None
-    factor = (longest + max_size - 1) // max_size
-    if factor not in (2, 3, 4):
+    # Exact multiples only: rounding a 1.5x request up to 2x lost resolution OCR needs (#150).
+    factor, rest = divmod(longest, max_size)
+    if rest or factor not in (2, 3, 4):
         return None
     if width < factor or height < factor or width > 16384 or height > 16384:
         return None

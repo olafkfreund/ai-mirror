@@ -184,8 +184,8 @@ class DownscaledComparison(Base):
                       'instance': os.environ[host.SIG],
                       'idle_deadline': control.monotonic() + control.IDLE_LIMIT}
         self.monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1}]
-        self.rows = [win('0xa', at=(13, 27), size=(1921, 41), stable='18000005'),
-                     win('0xb', at=(13, 27), size=(1921, 41), stable='99999999')]
+        self.rows = [win('0xa', at=(13, 27), size=(1920, 41), stable='18000005'),
+                     win('0xb', at=(13, 27), size=(1920, 41), stable='99999999')]
         for obj, name, value in (
             (control, 'SERVER', ME),
             (control, 'read_state', lambda: self.state),
@@ -202,14 +202,14 @@ class DownscaledComparison(Base):
         from test_capture_password import FakeGrimProcess, decode_png_rgb, make_ppm, rgb_at
 
         base_rgb = (20, 120, 220)
-        first_ppm = make_ppm(1921, 41, base_rgb)
+        first_ppm = make_ppm(1920, 41, base_rgb)
         # Change a 2x2 block at raw (32, 16) -> output (16, 8) -> changed_box block [16..24) x [8..16)
         # -> global [13 + 32, 27 + 16, 16, 16] = [45, 43, 16, 16].
         second_buf = bytearray(first_ppm)
         header_end = first_ppm.index(b'\n255\n') + len(b'\n255\n')
         for dy in range(2):
             for dx in range(2):
-                off = header_end + ((16 + dy) * 1921 + (32 + dx)) * 3
+                off = header_end + ((16 + dy) * 1920 + (32 + dx)) * 3
                 second_buf[off:off + 3] = b'\xff\x00\x00'
         frames = iter([first_ppm, bytes(second_buf)])
         seen = []
@@ -220,8 +220,8 @@ class DownscaledComparison(Base):
             return FakeGrimProcess(next(frames))
 
         with raw_capture(fake_capture):
-            first = mcp.call_tool('screenshot', {'compare': True, 'window': '0xa', 'generation': 1, 'max_size': 1280})
-            second = mcp.call_tool('screenshot', {'compare': True, 'window': '0xa', 'generation': 1, 'max_size': 1280})
+            first = mcp.call_tool('screenshot', {'compare': True, 'window': '0xa', 'generation': 1, 'max_size': 960})
+            second = mcp.call_tool('screenshot', {'compare': True, 'window': '0xa', 'generation': 1, 'max_size': 960})
         self.assertFalse(first['isError'], first)
         self.assertFalse(second['isError'], second)
         self.assertEqual(seen, [['-T', '18000005', '-t', 'ppm', '-'], ['-T', '18000005', '-t', 'ppm', '-']])
@@ -239,7 +239,7 @@ class DownscaledComparison(Base):
     def test_resize_within_one_block_rebaselines(self):
         from test_capture_password import FakeGrimProcess, make_ppm
 
-        sizes = iter([(1920, 40), (1921, 41)])
+        sizes = iter([(1920, 40), (1920, 41)])
 
         def fake_capture(argv, *, stream=False, **kw):
             return FakeGrimProcess(make_ppm(*self.rows[0]['size'], (9, 9, 9)))
@@ -248,7 +248,7 @@ class DownscaledComparison(Base):
         with raw_capture(fake_capture):
             for size in sizes:
                 self.rows[0] = win('0xa', at=(13, 27), size=size, stable='18000005')
-                got = mcp.call_tool('screenshot', {'compare': True, 'window': '0xa', 'generation': 1, 'max_size': 1280})
+                got = mcp.call_tool('screenshot', {'compare': True, 'window': '0xa', 'generation': 1, 'max_size': 960})
                 self.assertFalse(got['isError'], got)
                 meta = json.loads(got['content'][0]['text'])
                 self.assertEqual(meta['region'], [13, 27, 1920, 40])

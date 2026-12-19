@@ -169,7 +169,7 @@ class WindowCapture(Base):
         cases = (
             (2560, 40, 1280, 2, 2560, 40, 1280, 20),
             (3840, 40, 1280, 3, 3840, 39, 1280, 13),
-            (1921, 41, 1280, 2, 1920, 40, 960, 20),
+            (1920, 41, 960, 2, 1920, 40, 960, 20),
         )
         for w, h, max_size, factor, crop_w, crop_h, out_w, out_h in cases:
             with self.subTest(w=w, h=h, max_size=max_size):
@@ -201,7 +201,7 @@ class WindowCapture(Base):
                 patch.object(host, 'monitors', return_value=monitors), \
                 patch.object(host, 'check_display'), \
                 raw_capture(lambda *a, **kw: FakeGrimProcess(make_ppm(1920, 40))):
-            got = control.screenshot(control.root() / 'odd.png', region=[13, 27, 1921, 41], max_size=1280)
+            got = control.screenshot(control.root() / 'odd.png', region=[13, 27, 1920, 41], max_size=960)
         self.assertEqual(got['region'], [13, 27, 1920, 40])
         self.assertEqual((got['width'], got['height']), (960, 20))
         with patch.dict(mcp.FRAMES, {'f1': got}, clear=True):
@@ -231,6 +231,29 @@ class WindowCapture(Base):
         self.assertIn('-s', seen[0])
         self.assertGreaterEqual(got['width'], 1)
         self.assertGreaterEqual(got['height'], 1)
+
+    def test_non_integer_reduction_keeps_grim_scaling_and_size(self):
+        from ai_mirror import image
+        from test_capture_password import make_ppm
+
+        monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1}]
+        seen = []
+        png = image.to_png(image.read_ppm(make_ppm(800, 600)))
+
+        def fake_capture(argv, *, stream=False, **kw):
+            seen.append(argv)
+            return SimpleNamespace(returncode=0, stdout=png, stderr=b'')
+
+        # 1200 / 800 is a 1.5x reduction: grim scales to the requested size; nothing rounds up to 2x.
+        with patch.object(host, 'windows', return_value=[]), \
+                patch.object(host, 'visible_workspaces', return_value={'1'}), \
+                patch.object(host, 'monitors', return_value=monitors), \
+                patch.object(host, 'check_display'), \
+                raw_capture(fake_capture):
+            got = control.screenshot(control.root() / 'onehalf.png', region=[0, 0, 1200, 900], max_size=800)
+        self.assertEqual(seen, [['-g', '0,0 1200x900', '-s', str(800 / 1200), '-']])
+        self.assertEqual(got['region'], [0, 0, 1200, 900])
+        self.assertEqual((got['width'], got['height']), (800, 600))
 
     def test_host_scale_2_output_keeps_legacy_argv_for_scale_1_target(self):
         from ai_mirror import image
@@ -290,8 +313,8 @@ class WindowCapture(Base):
     def test_covered_window_downscaled_uses_target_flag_and_returns_target_pixels(self):
         from test_capture_password import FakeGrimProcess, decode_png_rgb, make_ppm, rgb_at
 
-        rows = [win('0xa', at=(10, 20), size=(641, 481), stable='18000005'),
-                win('0xb', at=(10, 20), size=(641, 481), stable='99999999')]
+        rows = [win('0xa', at=(10, 20), size=(960, 481), stable='18000005'),
+                win('0xb', at=(10, 20), size=(960, 481), stable='99999999')]
         monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1}]
         target_rgb = (12, 134, 210)
         seen = []
@@ -299,7 +322,7 @@ class WindowCapture(Base):
         def fake_capture(argv, *, stream=False, **kw):
             seen.append(argv)
             self.assertTrue(stream)
-            return FakeGrimProcess(make_ppm(641, 481, target_rgb))
+            return FakeGrimProcess(make_ppm(960, 481, target_rgb))
 
         dest = control.root() / 'covered_win.png'
         with patch.object(host, 'windows', return_value=rows), \
@@ -311,11 +334,11 @@ class WindowCapture(Base):
         self.assertEqual(seen, [['-T', '18000005', '-t', 'ppm', '-']])
         self.assertTrue(got['view_only'])
         self.assertEqual(got['scale'], 1 / 3)
-        self.assertEqual(got['region'], [10, 20, 639, 480])
+        self.assertEqual(got['region'], [10, 20, 960, 480])
         w, h, pixels = decode_png_rgb(dest.read_bytes())
-        self.assertEqual((w, h), (213, 160))
+        self.assertEqual((w, h), (320, 160))
         self.assertEqual(rgb_at(pixels, w, 0, 0), target_rgb)
-        self.assertEqual(rgb_at(pixels, w, 212, 159), target_rgb)
+        self.assertEqual(rgb_at(pixels, w, 319, 159), target_rgb)
 
 
 if __name__ == '__main__':
