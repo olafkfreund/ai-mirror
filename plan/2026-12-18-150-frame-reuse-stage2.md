@@ -137,3 +137,10 @@ None yet.
 ## Evidence
 
 ## Review triage
+- codex r1: 6 findings
+- codex r1 F1 [blocker] masking then averaging turns a masked pixel's neighbours grey, and the 64 threshold accepts non-black => fixed (spec/2026-12-18-150-frame-reuse-stage2.md)
+- codex r1 F2 [blocker] the quarter-byte approximation cannot pass the flat-colour test or give the approved mean => fixed (spec/2026-12-18-150-frame-reuse-stage2.md)
+- codex r1 F3 [blocker] the 8 MiB read cap and the 3840 side limit reject unscaled captures => fixed (spec/2026-12-18-150-frame-reuse-stage2.md)
+- codex r1 F4 [blocker] reporting 1/factor while keeping the uncropped region makes input, marks and comparison transforms disagree => fixed (spec/2026-12-18-150-frame-reuse-stage2.md)
+- codex r1 F5 capture_ms would time grim alone while scaling and encoding moved outside it => fixed (spec/2026-12-18-150-frame-reuse-stage2.md)
+- codex r1 F6 the OCR comparison ran ocr's own upscaled capture, not the changed screenshots => fixed (spec/2026-12-18-150-frame-reuse-stage2.md)
