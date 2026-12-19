@@ -346,6 +346,7 @@ def compare_capture(args, observation=None):
         observation.check()
         _comparison_grant(generation, control._load())
 
+    control.note_preview(args['window'], generation)
     frame, content = _frame_content(result, encoded, comparison, publish=publish)
     COMPARISON = {'identity': identity, 'image': img, 'frame': frame, 'unchanged_streak': streak}
     return content

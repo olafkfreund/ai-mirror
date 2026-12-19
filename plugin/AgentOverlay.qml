@@ -1,7 +1,9 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Hyprland
 import Quickshell.Wayland
+import "PreviewRule.js" as PreviewRule
 
 // Owns the one confirm dialog. The shell creates an overlay once, but a bar
 // widget once per bar, so a dialog in the widget opened three on three
@@ -17,6 +19,16 @@ Item {
                                   && controlState.request.authorization !== "remote-policy"
   // Display only, like the bar: state.json is the gate, these just follow it (#78).
   readonly property bool agent: controlState !== null && controlState.owner === "agent"
+  // Count monitor shares (PreviewRule.screencastDelta): overlapping shares keep the preview hidden.
+  property int screencasts: 0
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (event.name !== "screencast") return
+      root.screencasts = Math.max(0, root.screencasts + PreviewRule.screencastDelta(event.data))
+    }
+  }
+
   property var audio: null
   readonly property bool currentAudio: agent && audio !== null
                                       && audio.generation === controlState.generation
@@ -184,6 +196,7 @@ Item {
   Variants {
     model: Quickshell.screens
     PanelWindow {
+      id: frame
       required property var modelData
       screen: modelData
       anchors { top: true; bottom: true; left: true; right: true }
@@ -198,6 +211,13 @@ Item {
         color: "transparent"
         border.width: root.agent ? 4 : 0
         border.color: root.appearance.urgent
+
+        PreviewView {
+          controlState: root.controlState
+          focusedOutput: frame.screen != null && Hyprland.focusedMonitor?.name === frame.screen.name
+          screencasts: root.screencasts
+          appearance: root.appearance
+        }
 
         Rectangle {
           visible: root.hasTarget

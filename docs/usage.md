@@ -522,6 +522,18 @@ before `limit` runs out. Expiry, the server exiting or `control off` end the gra
 The agent polls `status` (or `wait --owner agent`) and re-reads the generation
 after you resume. Unattended SSH grants cannot hand off.
 
+## Live preview
+
+While an agent holds control, the overlay shows a small live view, up to 336 px, in the bottom-left of the focused monitor. It shows the window the agent last addressed, if that window is on a workspace you are not looking at. You can follow the work without switching, focusing or clicking anything.
+
+- **What it shows.** The view is live only while the server's vetting of that window is under 5 seconds old. Each action the agent sends to the window renews it. The window must have no private-window rule and no password field, and its class and title must still match. Otherwise the preview shows a placeholder ("Private window", "Password field" or "Window preview unavailable"). A window on a visible workspace gets no preview, since you can already see it.
+- **Hide it.** Press `programs.ai-mirror.preview.key` (default `SUPER + SHIFT + P`), middle-click the bar widget, or run `ai-mirror preview toggle` (also `show` and `hide`). The choice is kept in `$XDG_RUNTIME_DIR/ai-mirror/overlay.json` until you change it.
+- **It goes away by itself** when control ends, during a handoff, and while any monitor or region share is running (a screencast, or a one-shot screenshot such as `grim`, which blinks it off for a moment). A window-only share does not hide it, because a window share cannot contain the overlay. Hyprland cannot list the shares already running, so if the shell restarts during a share, the preview does not know about that share.
+- **It never takes input.** It sits inside the frame surface: it never takes keyboard focus, never refuses typing, and is never a click target.
+- **The agent never sees it.** The agent's own full-output captures black out the preview's box.
+
+Measured on Hyprland 0.57.0 (`src/ai_mirror/measured.md`): a window on a hidden workspace renders live, and the overlay uses about 4% of one core more while it is live. On 0.56.2 a hidden window is not rendered, so the preview shows the placeholder.
+
 ## Private windows during a capture
 
 `screenshot` and `ocr` check for private windows before the capture and again

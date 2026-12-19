@@ -120,8 +120,11 @@ def masked_capture(region, stable, window, scene, *, scale=SCALE, deadline=None)
     rows, shown = scene or (None, None)
     rect = tuple(region)
     boxes, status = mask.password_boxes(rect, windows=rows, visible=shown, window=window, deadline=deadline)
+    footprints = mask.preview_footprints(control.read_state(), deadline=deadline) if stable is None else []
     ppm = capture(region, stable, scale=scale, deadline=deadline)
     boxes, status = mask.after_capture(rect, boxes, status, window=window, deadline=deadline)
+    if stable is None:
+        boxes = boxes + footprints + mask.preview_footprints(control.read_state(), deadline=deadline)
     return (mask.paint_ppm(ppm, boxes, rect) if boxes else ppm), status
 
 

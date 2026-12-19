@@ -40,7 +40,7 @@ class CaptureSeam(Base):
         self.enterContext(patch.object(wait.time, 'sleep', self.advance))
         self.enterContext(patch.dict(wait.READ_INTERVALS, settled=.1))
         self.rows = self.enterContext(patch.object(host, 'windows', return_value=[win('0xa')]))
-        self.enterContext(patch.object(host, 'monitors', return_value=[{'id': 1, 'name': 'DP-1'}]))
+        self.enterContext(patch.object(host, 'monitors', return_value=[{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440}]))
         self.enterContext(patch.object(host, 'visible_workspaces', return_value={'1'}))
         self.enterContext(patch.object(host, 'check_display'))
         self.enterContext(patch.object(control, 'watch'))
