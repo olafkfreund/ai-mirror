@@ -184,6 +184,9 @@ Revert the merge commit: grim gets `-s` again and replies return to grim's PNG. 
 - 2: `PYTHONPATH=tests python3 -B -m unittest test_masking test_capture_password test_marks test_capture_seam test_window_capture test_capture_comparison` → OK; `python3 -B -m unittest discover -s tests` → Ran 1049 tests, OK
 - 2 red (review fixes): the four new tests (`test_masked_budget_covers_raw_attempt_and_fallback`, `test_resize_within_one_block_rebaselines`, `Reader.test_spawn_guard`, `test_downscale_dimensions` with a bool factor) on 6d16ba0 → FAILED (failures=3, errors=1)
 - 2 (review fixes): `python3 -B -m unittest discover -s tests` → Ran 1051 tests, OK; `nix flake check` → exit 0
+- 3: `python3 -B tests/measure_capture.py --self-test` → OK
+- O2: `tests/measure_capture.py --window <scratch> --server <master ebdaa67 build> --save before.json`, then `--server <branch build> --baseline before.json` → full-output screenshot total_ms median 366.0 → 236.4 ms (0.646 of before; pass at ≤ 0.70): pass
+- 3 OCR: `tesseract` on a 1223x1384 scratch window at max_size 922 (1.5x requested) → before (grim -s, 815x922): 4 of 4 lines readable; after (factor 2, 612x692): misreads ("Domscaled", "Passueord", "inage"). Rounding the factor up loses resolution at non-integer reductions; returned to the owner
 
 ## Review triage
 
