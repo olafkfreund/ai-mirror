@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 150
 spec: spec/2026-12-18-150-frame-reuse-stage2.md
 coders:
@@ -102,7 +102,8 @@ Decided in this plan:
 2. **`mask.py`, `control.py`, `mcp.py`: the downscaled path (agy).**
    - `mask.paint_ppm(data, boxes, rect, block=1)`: each box's pixel rectangle is rounded outward to multiples of `block` before painting. `block=1` is today's behaviour.
    - `control.screenshot`, around `control.py:1869-1960`:
-     - When `scale < 1`, `factor = ceil(1 / scale)` is 2, 3 or 4, and every output on the host has `scale` 1:
+     - When the area's longest side is exactly 2, 3 or 4 times `max_size` (`factor = longest // max_size`, with no remainder), and every output on the host has `scale` 1:
+       - (Owner decision 2026-12-19, after the step 3 OCR check: rounding a 1.5x request up to 2x returned 612x692 instead of 815x922 and OCR misread words. Every other reduction keeps grim's own scaling at the requested size.)
        - for an output or region: crop `width` and `height` down to multiples of `factor`, keeping `x` and `y`, and capture with `-g` on the cropped rect and `-t ppm -`, with no `-s`;
        - for a window: keep `-T <stable_id>` with `-t ppm -`, require the PPM to be exactly the window's size, then crop the pixels in memory to whole blocks and crop the frame region to match.
      - Read with a byte cap of `w × h × 3 + 64` for the expected size, keeping today's deadline (0.4 s on the masked path, 5 s otherwise).
@@ -127,6 +128,7 @@ Decided in this plan:
        - a thin region whose short side is below the factor still returns at least one pixel or is refused cleanly;
        - an output at scale 2 anywhere on the host keeps today's argv, even when the target output is at scale 1;
        - an unexpected PPM size falls back to today's path once;
+       - a 1.5x requested reduction keeps today's argv and output size;
        - a covered window, captured through the downscaled path, returns the target window's pixels (`-T`), for screenshot and comparison;
        - the masked path still times out at 0.4 s.
    - Verify by `PYTHONPATH=tests python3 -B -m unittest test_masking test_capture_password test_marks test_capture_seam test_window_capture test_capture_comparison`, then `python3 -B -m unittest discover -s tests`.
@@ -146,7 +148,7 @@ Decided in this plan:
      - it refuses a decision when either side lacks 30 screenshot samples;
      - it never requires `through_png_ms` of settled probes.
    - Its self-test covers each of these.
-   - **OCR.** Save one before and one after screenshot PNG of the same fixed scratch scene, full output and a 1.5x requested reduction. Run tesseract on each and record that the after lines contain the before lines. Record both paths.
+   - **OCR.** Save one before and one after screenshot PNG of the same fixed scratch scene, at an exact 2x reduction (the new path) and at a 1.5x requested reduction (which must now keep grim's path and its size). Run tesseract on each and record that the after lines contain the before lines. Record both paths.
    - `measured.md`: the table with before and after.
    - `docs/usage.md`: one sentence that downscaled captures report `scale` as 1/n and a region cropped to whole blocks.
    - Verify by the table meeting O2, the OCR comparison recorded, and `nix flake check`, the builds and `nix run .#compositor-check` passing.
@@ -177,6 +179,7 @@ Revert the merge commit: grim gets `-s` again and replies return to grim's PNG. 
   - The comparison identity also includes the uncropped window region (`_target`).
   - One 0.4 s masked budget covers the raw attempt and any fallback.
   - The comparison `through_png_ms` starts after the display check.
+- Step 2, after step 3's OCR check (plan re-approval): the in-process path runs only for an exact factor 2, 3 or 4 (`longest == factor * max_size`), not `ceil(1 / scale)`. Step 2 gains a test that a 1.5x request keeps today's argv and size, and step 3 repeats the OCR check at an exact 2x request as well as the 1.5x one.
 
 ## Evidence
 - 1: `PYTHONPATH=tests python3 -B -m unittest test_image` → OK (14 tests); manager's independent check on 97x61 images with edge values, factors 2-4 → 0 mismatches against (sum + f²//2) // f²; 2560x1440 at factor 2 → 66 ms median
