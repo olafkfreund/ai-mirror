@@ -46,7 +46,7 @@ Approved decisions, from `spec/2026-12-18-150-frame-reuse-stage2.md` (approved 2
 - **One transform.** The captured region is cropped to whole blocks, so `extent = factor × image size` exactly and `scale = 1 / factor` is true for input, marks and comparison boxes.
 - **Timing.** The seam reports `through_png_ms`, from grim's start to the encoded PNG, next to `capture_ms`, which stays grim alone. Settled probes produce no PNG, so `through_png_ms` does not apply to them; they keep `capture_ms` and `probe_ms`.
 - **The O2 gate is end to end, as the spec says.** Compare the whole MCP call (`total_ms`) for a full-output screenshot, with the median after at most 0.70 × the median before (unrounded).
-  - "Before" is master pinned at the commit this branch starts from (`8771ab4^`, with #155-#157 merged), on the same scratch window.
+  - "Before" is `origin/master` at the moment step 3 runs, with its SHA recorded in the evidence, measured on the same scratch window.
   - Under a grant, master masks the preview footprint on every full-output screenshot, so its capture is the buffered path: grim scales, then Python encodes at level 6. `capture_ms` there ends before encoding, so only `total_ms` covers the same work on both sides.
 - **Unchanged:** upscaling (region zoom up to 4, OCR's `SCALE = 2`) stays on grim. No C helper, no held session.
 
