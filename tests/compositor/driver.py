@@ -181,10 +181,11 @@ try:
     if not isolation_only:
         start_qml("toast", f"{qml}/toast.qml")
         run_scenario(pixel_check)
-        print(fixture.succeed(
-            "journalctl -u fixture-scenario -o cat --no-pager | grep -F 'one-grant task verified'",
-            timeout=query,
-        ))
+        for marker in ("one-grant task verified", "live preview verified"):
+            print(fixture.succeed(
+                f"journalctl -u fixture-scenario -o cat --no-pager | grep -F {shlex.quote(marker)}",
+                timeout=query,
+            ))
     fixture.succeed("systemctl stop fixture-shell fixture-target", timeout=query)
     fixture.wait_until_succeeds(
         f"{hyprctl} layers -j | jq -e 'all(..|objects; .namespace? != \"omarchy-ai-mirror-frame\")'",

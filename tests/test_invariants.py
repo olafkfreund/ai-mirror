@@ -1,6 +1,7 @@
 """Regression suite for host control. Needs no Wayland session."""
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -16,6 +17,14 @@ from ai_mirror import a11y, api, control, guard, host, index, input, mcp, privac
 LAYOUT = [{'name': 'DP-2', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1, 'focused': False},
           {'name': 'DP-1', 'x': 2560, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1, 'focused': False},
           {'name': 'HDMI-A-1', 'x': 1849, 'y': 1440, 'w': 1920, 'h': 1080, 'scale': 1, 'focused': True}]
+
+
+class PluginInvariants(unittest.TestCase):
+    def test_panel_window_count(self):
+        plugin = Path(__file__).resolve().parents[1] / "plugin"
+        declarations = sum(len(re.findall(r"\bPanelWindow\s*\{", path.read_text()))
+                           for path in plugin.glob("*.qml"))
+        self.assertEqual(declarations, 3)
 
 
 class FakeHelper(control.Helper):
@@ -65,6 +74,10 @@ class Base(unittest.TestCase):
         # The seams that would change the real desktop refuse from here. A test
         # that genuinely needs one calls guard.disarm().
         guard.arm()
+        # Preview vetting reads the desktop and AT-SPI after successful actions.
+        self.preview_probe = patch.object(control, 'note_preview')
+        self.preview_probe.start()
+        self.addCleanup(self.preview_probe.stop)
         self.enterContext(patch.object(host, 'layer_keyboard', return_value=None))
         # Tests run under a temp XDG_RUNTIME_DIR, so no Hyprland lock exists to find.
         alive = patch.object(control, '_instance_running', lambda sig: True)

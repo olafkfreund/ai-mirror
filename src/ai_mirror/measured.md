@@ -94,3 +94,50 @@ wake-ups no slower than polling), `tests/measure_atspi.py` reports:
 - Firefox: not applicable; it shows window activity only.
 - foot: not applicable; it has no accessible tree.
 The original bar (focus_changed at most half of polling) was not met; see the plan's deviations.
+## Capture cost (#150, frame reuse stage 1)
+
+Measured 2026-12-18 on p620, Hyprland 0.57.0, two 2560x1440 outputs at scale 1, under an owner-confirmed grant, with a scratch `foot` window parked on workspace 9. Command: `python3 -I tests/measure_capture.py --window <scratch address> --server bin/ai-mirror` (30 calls per kind, `AI_MIRROR_TIMINGS=1`). `share` is median(capture_ms) / median(total_ms).
+
+| Call kind | n | capture_ms median (min-max) | total_ms median (min-max) | share |
+|---|---:|---:|---:|---:|
+| screenshot output (image=true) | 30 | 297.5 (285.7-308.1) | 336.7 (324.6-351.5) | 0.884 |
+| screenshot output (image=false) | 30 | 297.0 (281.0-321.1) | 339.9 (320.3-362.3) | 0.874 |
+| screenshot region 400x300 (image=true) | 30 | 72.0 (59.2-80.0) | 112.1 (96.3-120.6) | 0.642 |
+| screenshot region 400x300 (image=false) | 30 | 71.8 (60.4-80.3) | 110.9 (97.1-122.6) | 0.647 |
+| screenshot window (image=true) | 30 | 286.1 (272.6-300.1) | 327.0 (310.3-341.9) | 0.875 |
+| screenshot window (image=false) | 30 | 283.1 (269.2-309.9) | 323.8 (308.1-351.1) | 0.874 |
+| screenshot window compare=true | 30 | 249.5 (234.6-263.4) | 309.1 (295.4-323.1) | 0.807 |
+| wait --settled (1 probe) | 113 | 59.1 (46.7-75.5) | 104.0 (87.7-125.1) | 0.568 |
+
+Gate (owner decision Q1: 0.30): every call kind is at or above it, so stage 2 gets its own spec revision and plan for approval.
+
+What grim's time is, on DP-1 (2560x1440, 15 runs each, output discarded, load average about 13):
+
+| grim argv | median |
+|---|---:|
+| `-g <DP-1> -t ppm` (unscaled raw pixels) | 66 ms |
+| `-g <DP-1> -l 0` (unscaled, PNG stored) | 63 ms |
+| `-g <DP-1> -s 0.5 -t ppm` (scaled raw) | 257 ms |
+| `-g <DP-1> -s 0.5` (what the server runs, PNG level 6) | 715 ms |
+
+The grab is about 65 ms; grim's software scaling and PNG compression are the rest. So the stage-2 revision (`spec/2026-12-18-150-frame-reuse-stage2.md`, branch `feat/150e-frame-reuse-stage2`, owner decisions 2026-12-18) captures unscaled PPM and scales (box average) and encodes in-process, instead of the C capture helper the first spec proposed. A full output costs about 300 ms in `grim` and 40 ms for everything else; a 400x300 region about 72 ms and 40 ms. Re-measure on your host.
+
+## Live preview (#150)
+
+Measured 2026-12-18 on p620, Hyprland 0.57.0, under an owner-confirmed CLI grant. The branch overlay ran as a second `quickshell 0.3.2` instance (the host's). A scratch GTK3 window sat tiled on hidden workspace 9 (2560x1440, not 1920x1080). The agent's `a11y-act set_text` renewed the vetting every 2 s.
+
+- **Hidden-workspace window:** renders live (the fixture's green background in the 336 px box). On Hyprland 0.56.2 in the compositor guest it is not rendered, and the placeholder shows.
+- **CPU of the overlay process,** 30 s each, three runs:
+
+  | Run | Live | Hidden |
+  |---|---:|---:|
+  | 1 | 4.33% | 0.23% |
+  | 2 | 4.47% | 0.27% |
+  | 3 | 4.17% | 0.20% |
+
+  The difference is about 4.1% of one core, under the 5% ceiling. The frame rate was not measured.
+- **Hide and show.** From the overlay's decision log, after `ai-mirror preview hide` it reached `none` in about 160 ms, and after `toggle` it was `live` again in about 175 ms.
+- **Screencast.** `wf-recorder -o DP-3` is a `region` share on 0.57 (`screencastv2>>1,region,DP-3`). The overlay reached `none` within about 60 ms and was `live` again after the recording stopped.
+- **One-shot captures.** Each `grim` is a `monitor` or `region` share, so the preview blinks off for each one, about 7 ms.
+- **The preview's own capture** of its toplevel is a `window` share (`screencastv2>>1,window,<title>`). Counting it hid the preview in a loop, so window shares are not counted.
+- `control off` removed the preview from the state and the overlay drew nothing.

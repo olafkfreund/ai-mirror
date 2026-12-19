@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from . import guard, host, image, privacy
@@ -465,6 +466,55 @@ def holds_grant(state: dict, *, mcp: bool | None = None) -> bool:
     return (SERVER is not None and holder == SERVER) if mcp else (SERVER is None and holder is None)
 
 
+def note_preview(window, generation, *, pid=None):
+    from . import mask
+
+    before = _load()
+    if before.get('generation') != generation or not holds_grant(before):
+        return
+    vetted_at = now()
+    try:
+        rows = host.windows()
+    except (MirrorError, *_IPC_ERRORS):
+        return
+    if window is not None:
+        matches = [row for row in rows if row.get('address') == window]
+    else:
+        matches = [row for row in rows if type(pid) is int and pid > 0 and row.get('pid') == pid]
+    if len(matches) != 1:
+        return
+    row = matches[0]
+    address = row['address']
+    # Runs on the request thread (libatspi is not thread-safe), so a typing stream skips the
+    # password walk for an unchanged window vetted under 2 s ago; the overlay treats 5 s as fresh.
+    last = before.get('preview') or {}
+    if ((last.get('address'), last.get('title'), last.get('class')) == (address, row.get('title'), row.get('class'))
+            and 0 <= vetted_at - last.get('vetted_at', 0) < 2):
+        return
+    verdict = 'private'
+    if not privacy.of(row):
+        verdict = 'unknown'
+        try:
+            x, y = row['at']
+            width, height = row['size']
+            rect = (x, y, width, height)
+            if all(type(v) is int for v in rect) and width > 0 and height > 0:
+                boxes, status = mask.password_boxes(rect, windows=rows, window=address, require_window=True)
+                if status == 'none' and not boxes:
+                    verdict = 'none'
+                elif status == 'hidden' or (boxes and status == 'none'):
+                    verdict = 'password'
+        except (MirrorError, *_IPC_ERRORS):
+            pass
+    preview = {'address': address, 'title': row.get('title'), 'class': row.get('class'),
+               'mask': verdict, 'vetted_at': vetted_at}
+    with locked('control'):
+        state = _load()
+        if (_key(state) == _key(before) and holds_grant(state)
+                and state.get('preview', {}).get('vetted_at', 0) <= vetted_at):
+            _write(state | {'preview': preview})
+
+
 def release_if_held(server: dict | None, generation: int | None = None) -> bool:
     """An exiting server can end only its matching grant or request."""
     if server is None:
@@ -535,6 +585,7 @@ def set_owner(mode: str, by: str, *, reason: str = '', limit: int = 120, unatten
             if old.get('enabled_by') == REMOTE_POLICY or not old.get('grant_id'):
                 raise MirrorError('invalid', 'handoff needs a fresh human-confirmed grant')
             handoff = {'id': secrets.token_hex(8), 'reason': reason, 'until': monotonic() + limit}
+            old.pop('preview', None)
             state = _write(old | {'owner': 'handoff', 'generation': old['generation'] + 1, 'handoff': handoff})
         signal_helpers(old, helpers_only=True)
         if HELPER.generation == old['generation']:
@@ -1591,6 +1642,9 @@ def run_batch(lines: list[str], generation: int, helper: Helper = HELPER,
                 exc = MirrorError('stale_generation', 'control changed during the batch')
             raise _partial(exc, delivered, lines, owners) from None
         raise
+    addressed = window or (last_hit or {}).get('address')
+    if addressed:
+        note_preview(addressed, generation)
     result = {'ok': True, 'acked': len(lines), 'generation': generation}
     if window is None and last_hit:
         result['hit'] = last_hit
@@ -1701,6 +1755,53 @@ def _marked_capture(ppm, rect, window, mode, excluded=()):
     return pixels, indexed
 
 
+CAPTURE_TIMINGS: ContextVar[list[float] | None] = ContextVar('capture_timings', default=None)
+# One wait probe (capture plus comparison), so the frame-reuse gate can divide by a probe, not a whole wait.
+PROBE_TIMINGS: ContextVar[list[float] | None] = ContextVar('probe_timings', default=None)
+
+
+class _TimedCapture:
+    def __init__(self, process, timings, started):
+        self.process = process
+        self.timings = timings
+        self.started = started
+
+    def __getattr__(self, name):
+        return getattr(self.process, name)
+
+    def _finish(self):
+        if self.started is not None:
+            self.timings.append((time.perf_counter() - self.started) * 1000)
+            self.started = None
+
+    def communicate(self, *args, **kwargs):
+        result = self.process.communicate(*args, **kwargs)
+        self._finish()
+        return result
+
+    def wait(self, *args, **kwargs):
+        result = self.process.wait(*args, **kwargs)
+        self._finish()
+        return result
+
+
+def _capture_timed(argv, *, stream=False, **run_kwargs):
+    argv = ['grim', *argv]
+    timings = CAPTURE_TIMINGS.get()
+    if stream:
+        if timings is None:
+            return subprocess.Popen(argv, **run_kwargs)
+        started = time.perf_counter()
+        return _TimedCapture(subprocess.Popen(argv, **run_kwargs), timings, started)
+    if timings is None:
+        return subprocess.run(argv, **run_kwargs)
+    started = time.perf_counter()
+    try:
+        return subprocess.run(argv, **run_kwargs)
+    finally:
+        timings.append((time.perf_counter() - started) * 1000)
+
+
 def screenshot(dest: Path, output: str | None = None, region=None, max_size=None, window=None,
                track_layout: bool = False, capture_watch=None, marks=None, mask_private=True) -> dict:
     """Capture global layout pixels with grim, or one window; return frame metadata.
@@ -1775,7 +1876,11 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     dest.parent.mkdir(parents=True, exist_ok=True)
     from . import mask
     password, pw_status = mask.password_boxes(area, windows=rows, visible=visible, window=window)
-    buffered = bool(marks or boxes or password)
+    def footprints_in_area(current):
+        return [box for box in mask.preview_footprints(current) if privacy.overlaps(area, box)]
+
+    footprints = footprints_in_area(state) if window is None else []
+    buffered = bool(marks or boxes or password or footprints)
     host.check_display()
     if boxes:
         start = time.monotonic()
@@ -1792,7 +1897,7 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
             raise MirrorError('unavailable', 'grim capture failed')
     else:
         sink = ['-t', 'ppm', '-'] if buffered else ['-']
-        result = subprocess.run(['grim', *options, *sink], capture_output=True, text=False, timeout=30,
+        result = _capture_timed([*options, *sink], capture_output=True, text=False, timeout=30,
                                 stdin=subprocess.DEVNULL)
         if result.returncode:
             raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
@@ -1828,7 +1933,12 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     password_after, pw_status = mask.after_capture(area, password, pw_status, window=window)
     if password_after and not buffered:
         raise MirrorError('sensitive', 'a password field appeared during capture')
-    excluded = padded + password_after
+    if window is None:
+        after = footprints_in_area(read_state())
+        if after and not buffered:
+            raise MirrorError('sensitive', 'the preview became visible during capture')
+        footprints += after
+    excluded = padded + password_after + footprints
     if excluded:
         ppm = mask.paint_ppm(ppm, excluded, area)
     if boxes:
@@ -1847,6 +1957,8 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
             extra['_target'] = prepared
     with dest.open('rb') as png:
         image_width, image_height = struct.unpack('>II', png.read(24)[16:24])
+    if window is not None and holds_grant(state):
+        note_preview(window, state['generation'])
     return {'path': str(dest), 'generation': state.get('generation', 0), 'owner': state.get('owner', 'off'),
             'width': image_width, 'height': image_height, 'region': [x, y, width, height],
             'output': name, 'scale': scale, 'password_fields': pw_status, **extra}
@@ -1857,8 +1969,8 @@ def _grim_stdout(stable=None, scale=None, *, options=None):
     host.check_display()
     if options is None:
         options = ['-T', stable, '-s', str(scale)]
-    return subprocess.Popen(['grim', *options, '-t', 'ppm', '-'],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return _capture_timed([*options, '-t', 'ppm', '-'], stream=True,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
 def _read_ppm(process):

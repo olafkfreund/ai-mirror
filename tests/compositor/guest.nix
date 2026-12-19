@@ -23,6 +23,7 @@ let
         pkgs.gobject-introspection
       ]
     }
+    export GDK_BACKEND=wayland
     export PYTHONPATH=${ai-mirror}/lib
     exec ${
       pkgs.python3.withPackages (p: [ p.pygobject3 ])
