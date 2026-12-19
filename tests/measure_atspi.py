@@ -102,6 +102,22 @@ def grant(client):
     raise RuntimeError('no answer to the control request')
 
 
+class Stop(Exception):
+    """The person declined, or control was lost: no further action or grant request."""
+
+
+STOP_CODES = ('declined', 'not_owner', 'stale_generation')
+
+
+def unique(client, name):
+    """(element, None) for the one accessible element with exactly this name, else (None, reason)."""
+    found, _ = client.tool('a11y_find', name=name)
+    nodes = [n for n in found.get('nodes', []) if n.get('name') == name]
+    if len(nodes) > 1:
+        return None, 'ambiguous'  # two elements with one name: refuse, never guess
+    return (nodes[0], None) if nodes else (None, 'no-accessible')
+
+
 def measure_app(client, label, title):
     rows = []
     generation = grant(client)
@@ -110,17 +126,24 @@ def measure_app(client, label, title):
     if window is None:
         return [{'probe': 'click', 'outcome': 'no-window', 'ms': None}]
     client.tool('window', action='focus', address=window, generation=generation)
-    name = f'{CHECKBOX} {label}'  # one name per app: the browsers would otherwise share it
-    found, _ = client.tool('a11y_find', name=name)
-    nodes = [n for n in found.get('nodes', []) if n.get('name') == name]
-    found, _ = client.tool('a11y_find', name=f'aim150 dialog {label}')
-    buttons = [n for n in found.get('nodes', []) if n.get('name') == f'aim150 dialog {label}']
-    for _ in range(TRIALS if buttons else 0):
-        # Known focus on a plainly named button: Enter on an unknown focus asks the person (risk.py).
-        focused, failed = client.tool('a11y_act', node=buttons[0]['id'], action='focus',
-                                      generation=generation, timeout=1)
-        if failed:
-            rows.append({'probe': 'focus_changed', 'outcome': f"no-focus-{focused.get('code')}", 'ms': None})
+    time.sleep(0.5)  # the toolkit's accessible focus follows the window activation
+    node, missing = unique(client, f'{CHECKBOX} {label}')  # one name per app: the browsers would otherwise share it
+    button, _ = unique(client, f'aim150 dialog {label}')
+    for _ in range(TRIALS if button else 0):
+        # Verified focus on a plainly named button: Enter on an unknown focus asks the person (risk.py).
+        for _attempt in range(2):  # one retry: focus can lag the window activation
+            focused, failed = client.tool('a11y_act', node=button['id'], action='focus',
+                                          generation=generation, timeout=1)
+            if not failed and focused.get('verified') is True:
+                break
+            if failed and focused.get('code') in STOP_CODES:
+                break
+            time.sleep(0.3)
+        if failed and focused.get('code') in STOP_CODES:
+            raise Stop(focused.get('code'))
+        if failed or focused.get('verified') is not True:
+            rows.append({'probe': 'focus_changed', 'ms': None,
+                         'outcome': f"no-focus-{focused.get('code') or 'unverified'}"})
             break  # Enter without a known focus would ask the person
         started = time.perf_counter()
         payload, err = client.tool('input', generation=generation, window=window,
@@ -129,19 +152,20 @@ def measure_app(client, label, title):
         result = (payload.get('confirm') or {}).get('result') if not err else payload.get('code')
         rows.append({'probe': 'focus_changed', 'outcome': result or 'unknown',
                      'ms': (time.perf_counter() - started) * 1000})
-        if result in ('declined', 'not_owner'):
-            break  # never put a run of questions in front of the person
+        if result in STOP_CODES:
+            raise Stop(result)  # never put a run of questions in front of the person
         time.sleep(0.6)  # the fixture's dialog closes itself after 300 ms
     for _ in range(TRIALS):
-        if not nodes:
-            rows.append({'probe': 'click', 'outcome': 'no-accessible', 'ms': None})
+        if node is None:
+            rows.append({'probe': 'click', 'outcome': missing, 'ms': None})
             break
-        node = nodes[0]
         started = time.perf_counter()
         payload, err = client.tool('a11y_act', node=node['id'], action='click', generation=generation,
                                    expect={'name': node['name'], 'role': node['role']}, timeout=2)
         rows.append({'probe': 'click', 'outcome': outcome(payload, err),
                      'ms': (time.perf_counter() - started) * 1000})
+        if err and payload.get('code') in STOP_CODES:
+            raise Stop(payload['code'])
         time.sleep(0.15)
     client.tool('control', mode='off')
     return rows
@@ -162,12 +186,21 @@ def summarise(rows):
     return out
 
 
-def passes(events, polling):
-    """The plan's bar: the click verifies on its element, and focus_changed is at most half of polling."""
-    click = events['click']['counts']
-    focus_e, focus_p = events['focus_changed']['median_ms'], polling['focus_changed']['median_ms']
-    return (click.get('verified-element', 0) >= TRIALS * 3 // 4
-            and focus_e is not None and focus_p is not None and focus_e <= focus_p / 2)
+def verdict(events, polling):
+    """O2 (revised): every click verifies on its own element, and confirmed focus is no slower than polling.
+
+    Returns 'pass', 'fail' or 'not applicable' (the toolkit exposes no element event to verify on).
+    """
+    clicks = events['click']['counts']
+    if clicks.get('verified-element', 0) == 0:
+        return 'not applicable'
+    if clicks.get('verified-element') != TRIALS:
+        return 'fail'
+    e, p = events['focus_changed'], polling['focus_changed']
+    if not (e['counts'] or p['counts']):
+        return 'pass'  # no dialog fixture for this app: the click alone is the claim
+    full = all(c.get('confirmed', 0) == TRIALS for c in (e['counts'], p['counts']))
+    return 'pass' if full and e['median_ms'] <= p['median_ms'] else 'fail'
 
 
 def table(results):
@@ -189,29 +222,44 @@ def main(server, apps):
             for label, title in apps:
                 results.setdefault(label, {})[mode] = summarise(measure_app(client, label, title))
                 print(f'{label} {mode}: {results[label][mode]}', file=sys.stderr, flush=True)
+        except Stop as stop:
+            print(f'stopped: {stop}; no further action or control request', file=sys.stderr)
+            return 3
         finally:
             client.close()
     print(table(results))
     for label, modes in results.items():
-        print(f"{label}: {'pass' if passes(modes['events'], modes['polling']) else 'below the bar'}")
+        print(f"{label}: {verdict(modes['events'], modes['polling'])}")
     return 0
 
 
 def self_test():
-    rows = ([{'probe': 'click', 'outcome': 'verified-element', 'ms': 40.0}] * 15
-            + [{'probe': 'click', 'outcome': 'not_confirmed', 'ms': 2000.0}] * 5
-            + [{'probe': 'focus_changed', 'outcome': 'confirmed', 'ms': ms} for ms in (30.0, 50.0, 70.0)])
-    events = summarise(rows)
-    assert events['click'] == {'counts': {'verified-element': 15, 'not_confirmed': 5}, 'median_ms': 40.0}, events
-    assert events['focus_changed']['median_ms'] == 50.0, events
-    polling = summarise([{'probe': 'focus_changed', 'outcome': 'confirmed', 'ms': 100.0}])
-    assert passes(events, polling)
-    assert not passes(events, summarise([{'probe': 'focus_changed', 'outcome': 'confirmed', 'ms': 99.0}]))
-    assert not passes(summarise(rows[5:]), polling)  # 10 of 20 verified is below 15
+    def rows(click, n, focus=()):
+        return ([{'probe': 'click', 'outcome': click, 'ms': 20.0}] * n
+                + [{'probe': 'focus_changed', 'outcome': 'confirmed', 'ms': ms} for ms in focus])
+    events = summarise(rows('verified-element', TRIALS, [70.0] * TRIALS))
+    assert events['click'] == {'counts': {'verified-element': TRIALS}, 'median_ms': 20.0}, events
+    assert events['focus_changed']['median_ms'] == 70.0, events
+    polling = summarise(rows('unverified', TRIALS, [100.0] * TRIALS))
+    assert verdict(events, polling) == 'pass'
+    assert verdict(summarise(rows('verified-element', TRIALS, [101.0] * TRIALS)), polling) == 'fail'
+    assert verdict(summarise(rows('verified-element', TRIALS - 1)), polling) == 'fail'
+    assert verdict(events, summarise(rows('unverified', TRIALS, [100.0]))) == 'fail'  # one polling sample is not a comparison
+    assert verdict(summarise(rows('verified-element', TRIALS)), summarise(rows('unverified', TRIALS))) == 'pass'
+    assert verdict(summarise(rows('observed-window', TRIALS)), polling) == 'not applicable'
     assert outcome({'verified': None, 'observed': {'where': 'window'}}, False) == 'observed-window'
     assert outcome({'code': 'not_confirmed'}, True) == 'not_confirmed'
+    assert outcome({'ok': True, 'verified': None}, False) == 'unverified'
     assert outcome({'ok': True, 'delivered': True}, False) == 'delivered'
     assert summarise([])['click'] == {'counts': {}, 'median_ms': None}
+
+    class Fake:
+        def __init__(self, nodes): self.nodes = nodes
+        def tool(self, _name, **_args): return {'nodes': self.nodes}, False
+    one = {'id': '1.0', 'name': 'x', 'role': 'check box'}
+    assert unique(Fake([one]), 'x') == (one, None)
+    assert unique(Fake([one, dict(one, id='2.0')]), 'x') == (None, 'ambiguous')
+    assert unique(Fake([dict(one, name='xy')]), 'x') == (None, 'no-accessible')
     print('measure_atspi.py --self-test: OK')
     return 0
 

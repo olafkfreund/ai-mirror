@@ -928,8 +928,10 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
             if not _readback_allowed(can_observe):
                 return out
             if confirm_name == 'focus_changed' and window:
+                started = time.monotonic()
                 with wait._atspi_wake(window, cancel=cancel, budget=timeout) as wake:
-                    res = finish(b0, wake=wake) if wake is not None else finish(b0)
+                    spent = time.monotonic() - started  # setup comes out of the confirm's timeout
+                    res = finish(b0, wake=wake, spent=spent) if wake is not None else finish(b0, spent=spent)
                     return {**out, 'confirm': res}
             return {**out, 'confirm': finish(b0)}
         if op == 'window':

@@ -530,3 +530,18 @@ class AtspiWaitWake(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ConfirmSetupComesOutOfTimeout(Base):
+    def test_spent_setup_shortens_the_poll_and_counts_as_waited(self):
+        name, timeout, _before, finish = wait.confirmation({'focus_changed': True, 'timeout': 1.0})
+        seen = {}
+
+        def fake_poll(check, budget, **_):
+            seen['budget'] = budget
+            return {'result': 'not_confirmed', 'polls': 1, 'waited_ms': int(budget * 1000)}
+
+        with patch.object(wait, 'poll', side_effect=fake_poll):
+            out = finish('0xa', spent=0.25)
+        self.assertAlmostEqual(seen['budget'], 0.75)
+        self.assertEqual(out['waited_ms'], 1000)  # setup plus the poll: the advertised deadline

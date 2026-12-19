@@ -202,7 +202,8 @@ def confirmation(spec, *, cancel=None) -> tuple:
             def changed(b0):
                 return False, lambda budget: _title_of(value, budget) != b0
 
-    def finish(b0, *, wake=None) -> dict:
+    def finish(b0, *, wake=None, spent: float = 0.0) -> dict:
+        """`spent`: seconds already used by the caller's wake-up setup, taken out of the timeout."""
         if isinstance(b0, Exception):
             return {'result': 'unavailable', 'polls': 0, 'predicate': name,
                     'reason': f'{type(b0).__name__}: {b0}'.strip()[:200],
@@ -211,7 +212,9 @@ def confirmation(spec, *, cancel=None) -> tuple:
         if held_before:
             return {'result': 'not_confirmed', 'polls': 0, 'predicate': name,
                     'waited_ms': 0, 'held_before': True}
-        result = poll(check, timeout, cancel=cancel, wake=wake)
+        result = poll(check, max(0.0, timeout - spent), cancel=cancel, wake=wake)
+        if 'waited_ms' in result:
+            result['waited_ms'] += int(spent * 1000)
         return {'result': result.pop('result'), 'polls': result.pop('polls'),
                 'predicate': name, **result}
 
