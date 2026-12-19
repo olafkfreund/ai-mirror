@@ -44,14 +44,26 @@ Approved decisions, from `spec/2026-12-18-150-frame-reuse-stage2.md` (approved 2
 - **Masks expand outward to whole f×f blocks before scaling.** Every output pixel a mask touches is then exactly black. The repaint after marks stays.
 - **Raw reads.** The cap is sized from the requested area instead of the fixed 8 MiB, and the side limit applies to the output.
 - **One transform.** The captured region is cropped to whole blocks, so `extent = factor × image size` exactly and `scale = 1 / factor` is true for input, marks and comparison boxes.
-- **Timing.** The seam reports `through_png_ms`, from grim's start to the encoded PNG, next to `capture_ms`, which stays grim alone. The target is that interval for a full output at least 30% below today's equivalent.
-  - Today's equivalent is master's `capture_ms` for an unbuffered full-output screenshot, where grim itself writes the PNG.
+- **Timing.** The seam reports `through_png_ms`, from grim's start to the encoded PNG, next to `capture_ms`, which stays grim alone. Settled probes produce no PNG, so `through_png_ms` does not apply to them; they keep `capture_ms` and `probe_ms`.
+- **The O2 gate is end to end, as the spec says.** Compare the whole MCP call (`total_ms`) for a full-output screenshot, with the median after at most 0.70 × the median before (unrounded).
+  - "Before" is master pinned at the commit this branch starts from (`8771ab4^`, with #155-#157 merged), on the same scratch window.
+  - Under a grant, master masks the preview footprint on every full-output screenshot, so its capture is the buffered path: grim scales, then Python encodes at level 6. `capture_ms` there ends before encoding, so only `total_ms` covers the same work on both sides.
 - **Unchanged:** upscaling (region zoom up to 4, OCR's `SCALE = 2`) stays on grim. No C helper, no held session.
 
 Decided in this plan:
-- **Pixel density.** The in-process path runs only when every output the area touches has `scale` 1 (`host.monitors()`), so raw pixels equal layout pixels. Otherwise the capture keeps today's `grim -s` path. Both p620 outputs are at scale 1.
+- **Pixel density.** grim's default output scale is the greatest of all outputs (`grim -h`). So the in-process path runs only when every output on the host has `scale` 1 (`host.monitors()`), and then only when the PPM grim returns has exactly the expected width and height.
+  - Any other case keeps today's `grim -s` path.
+  - A dimension mismatch discards the raw pixels and captures once more through today's path.
+  - Both p620 outputs are at scale 1.
+- **Window captures keep `-T <stable_id>`.** A window may be covered or on a hidden workspace, and a rectangle capture would return whatever is on screen there.
+  - The raw PPM must match the window's size exactly.
+  - It is then cropped in memory to whole blocks at its right and bottom edges, and the frame's region is cropped to match.
+- **Read limits survive.** The raw read keeps the existing deadlines: 0.4 s where the masked path enforces it today, 5 s otherwise.
+  - Its byte cap is `w × h × 3 + 64` for the expected size.
+  - The 3840 side limit applies to the output image. The raw source may be up to the sum of the outputs' widths, for example 5120 for two 2560 outputs.
 - **Box-mean method.** Measured before planning (p620, Python 3.14.10, random pixels): 83 ms for 2560x1440 at factor 2 and 129 ms for 3840x2160 at factor 3, 0 mismatches against the reference in 3000 samples.
-  - Translate each block plane to quotient and remainder bytes, then add the planes as big ints. That cannot carry, because the quotient sum is at most 252 per byte and the remainder sum at most f²(f²-1).
+  - Translate each block plane to quotient and remainder bytes, then add the planes as big ints.
+  - That cannot carry only while both sums fit a byte: the quotient sum is at most f²·(255 // f²) ≤ 255, and the remainder sum at most f²(f²-1), which is 240 at f = 4 and 600 at f = 5. **So the in-process path supports factors 2, 3 and 4 only.** A larger factor (an output reduced more than 4 times, for example `max_size` 320 on 2560) keeps today's `grim -s` path.
   - The remainder sum is mapped through a rounding table and added back.
 - **Estimated cost:** grab about 65 ms, scaling 83 ms, encoding and copies 20-80 ms, so about 170-230 ms against about 300 ms today. A miss at step 3 goes back to the owner.
 
@@ -59,8 +71,8 @@ Decided in this plan:
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 measured.md records capture versus the rest for screenshot, compare and wait settled | step 3: the table re-measured with tests/measure_capture.py, capture_ms and through_png_ms per kind | pre-merge |
-| O2 full-output capture-through-PNG at least 30% below today's on this host | step 3: through_png_ms after against master's capture_ms for the same unbuffered full-output screenshot, 30 calls each, same scratch window | pre-merge |
+| O1 measured.md records capture versus the rest for screenshot, compare and wait settled | step 3: the table re-measured with tests/measure_capture.py: capture_ms and total_ms per kind, through_png_ms for screenshot and compare, probe_ms for settled | pre-merge |
+| O2 full-output capture-through-PNG at least 30% below today's on this host | step 3: median total_ms of 30 full-output screenshots after is at most 0.70 × master's (pinned commit), same scratch window and grant; through_png_ms recorded beside it | pre-merge |
 | O3 masking unchanged on every capture | step 2: every pixel a mask touches is exactly 0 in the decoded final PNG (screenshot and comparison, off-grid one-pixel box, a mark label crossing a mask edge); masking suites unchanged | pre-merge |
 | O4 no capture session exists after this change | tests/test_capture_seam.py: grim runs once per call and nothing is held | pre-merge |
 | O5 replies keep their shape and max_size is honoured | step 2: reply keys unchanged, longest edge at or under max_size, input, marks and comparison boxes map through one transform; step 3: tesseract finds the same lines on the before and after PNGs | pre-merge |
@@ -71,11 +83,13 @@ Decided in this plan:
    - `downscale(img, factor)`:
      - Takes the module's image form (8-byte `>II` header, then RGB) and an int `factor` ≥ 1, and returns `w // factor` × `h // factor`.
      - The caller crops to whole blocks first; a remainder here is dropped.
-     - Factor 1 returns the input. Factors 2-8 use the quotient/remainder plane method above; anything larger is `ValueError`.
+     - Factor 1 returns the input. Factors 2, 3 and 4 use the quotient/remainder plane method above; any other factor is `ValueError` (the caller keeps grim's path).
    - `to_png(img, level=1)`: the zlib level is a parameter, default 1.
-   - `read_ppm(data, max_side=_MAX_SIDE)`: the side limit becomes a parameter. The caller of a raw capture passes the area's side and caps bytes separately.
+   - `read_ppm(data, max_side=_MAX_SIDE)` and `_size(img, max_side=_MAX_SIDE)`: the side limit becomes a parameter in both, since `_size` enforces it again. `downscale` accepts a source up to 16384 a side; its output must be within `_MAX_SIDE`.
    - Tests in `tests/test_image.py`:
-     - Every output byte equals the reference `(sum + f²//2) // f²` for factors 1-4, on random 37x23 and 64x48 images and on mixed edge values (0, 1, 254, 255).
+     - Every output byte equals the reference `(sum + f²//2) // f²` for factors 1-4, on random 37x23 and 64x48 images, on mixed edge values (0, 1, 254, 255), and on adjacent blocks of different flat colours (a carry would show there).
+     - Factor 5 is `ValueError`.
+     - A 5120x1440 source downscaled by 4 is accepted.
      - A flat colour stays exact, and an all-zero block stays 0.
      - Output dimensions are right on odd sizes.
      - `to_png` round-trips through zlib at level 1.
@@ -88,11 +102,11 @@ Decided in this plan:
 2. **`mask.py`, `control.py`, `mcp.py`: the downscaled path (agy).**
    - `mask.paint_ppm(data, boxes, rect, block=1)`: each box's pixel rectangle is rounded outward to multiples of `block` before painting. `block=1` is today's behaviour.
    - `control.screenshot`, around `control.py:1869-1960`:
-     - When `scale < 1` and every output in the area has `scale` 1:
-       - set `factor = ceil(1 / scale)` (at most 8, else today's path);
-       - crop `width` and `height` down to multiples of `factor`, keeping `x` and `y`;
-       - capture with `-g` on the cropped rect and `-t ppm -`, with no `-s`.
-     - Read with a byte cap of `w × h × 3 + 64` and `max_side` of the cropped area, not `_read_ppm`'s 8 MiB.
+     - When `scale < 1`, `factor = ceil(1 / scale)` is 2, 3 or 4, and every output on the host has `scale` 1:
+       - for an output or region: crop `width` and `height` down to multiples of `factor`, keeping `x` and `y`, and capture with `-g` on the cropped rect and `-t ppm -`, with no `-s`;
+       - for a window: keep `-T <stable_id>` with `-t ppm -`, require the PPM to be exactly the window's size, then crop the pixels in memory to whole blocks and crop the frame region to match.
+     - Read with a byte cap of `w × h × 3 + 64` for the expected size, keeping today's deadline (0.4 s on the masked path, 5 s otherwise).
+     - A PPM whose width or height differs from the expected size is discarded, and the capture is taken again through today's `grim -s` path.
      - Order, all on the same cropped `area`:
        1. `paint_ppm(..., block=factor)` on the full-resolution pixels;
        2. `image.downscale`;
@@ -101,7 +115,7 @@ Decided in this plan:
        5. `image.to_png(..., level=1)`.
      - The reply's `scale` is `1 / factor`, and its region is the cropped area. The frame stored for input uses that region, so `mcp.py:378`'s `round(value * extent / pixels)` is exact.
      - Otherwise (`scale ≥ 1`, or an output at another scale) the argv and path are unchanged.
-   - `control.comparison_capture`, around `control.py:2005-2030`: the same crop, raw capture, block-expanded mask and downscale. `scale` is `1 / factor` and the region is cropped. `mcp._global_box` (`mcp.py:297`) maps through it.
+   - `control.comparison_capture`, around `control.py:2005-2030`: a window capture, so `-T` with the same exact-size check, in-memory crop, block-expanded mask and downscale. `scale` is `1 / factor` and the region is cropped. `mcp._global_box` (`mcp.py:297`) maps through it.
    - **Timings.** `screenshot` and `comparison_capture` append to a new `control.THROUGH_PNG_TIMINGS` ContextVar: the interval from just before grim starts to the encoded PNG bytes. `mcp.call_tool` adds `through_png_ms` beside `capture_ms` when `AI_MIRROR_TIMINGS=1`, and nothing otherwise.
    - Tests:
      - `test_masking`: `block` rounding outward, including a one-pixel box off the block grid.
@@ -111,7 +125,10 @@ Decided in this plan:
        - for 2560, 3840 and 1921 wide sources, the longest edge is at or under `max_size`, `scale == 1/factor`, and the region is cropped;
        - an input at image x maps to region x + factor·x, checked at an odd extent and a nonzero origin;
        - a thin region whose short side is below the factor still returns at least one pixel or is refused cleanly;
-       - an output at scale 2 keeps today's argv.
+       - an output at scale 2 anywhere on the host keeps today's argv, even when the target output is at scale 1;
+       - an unexpected PPM size falls back to today's path once;
+       - a covered window, captured through the downscaled path, returns the target window's pixels (`-T`), for screenshot and comparison;
+       - the masked path still times out at 0.4 s.
    - Verify by `PYTHONPATH=tests python3 -B -m unittest test_masking test_capture_password test_marks test_capture_seam test_window_capture test_capture_comparison`, then `python3 -B -m unittest discover -s tests`.
    - Red: before the change, the final-PNG exact-black test with a one-pixel off-grid box and the argv test fail.
    Deps: 1
@@ -122,9 +139,13 @@ Decided in this plan:
    Skills: none
 
 3. **Live re-measurement, OCR on the real PNGs, docs (manager; owner-approved grant).**
-   - **Baseline** (master's build): `tests/measure_capture.py --window <scratch> --server <master ai-mirror>`, 30 unbuffered full-output screenshots, recording `capture_ms`.
-   - **After** (this branch): the same script and window, recording `capture_ms` and `through_png_ms` for every kind.
-   - `measure_capture.py` gains a `--baseline <file>` comparison and the 30% gate. Its self-test covers the gate and refuses a decision with missing samples, as stage 1 does.
+   - **Baseline:** master's build at the pinned commit, through `tests/measure_capture.py --window <scratch> --server <master ai-mirror>`, recording `total_ms` and `capture_ms` for every kind.
+   - **After:** this branch, with the same script, window and grant, recording `total_ms`, `capture_ms`, `through_png_ms` (screenshot and compare) and `probe_ms` (settled).
+   - `measure_capture.py` gains `--baseline <file>`:
+     - it compares unrounded medians of full-output screenshot `total_ms` with `after ≤ 0.70 × before`;
+     - it refuses a decision when either side lacks 30 screenshot samples;
+     - it never requires `through_png_ms` of settled probes.
+   - Its self-test covers each of these.
    - **OCR.** Save one before and one after screenshot PNG of the same fixed scratch scene, full output and a 1.5x requested reduction. Run tesseract on each and record that the after lines contain the before lines. Record both paths.
    - `measured.md`: the table with before and after.
    - `docs/usage.md`: one sentence that downscaled captures report `scale` as 1/n and a region cropped to whole blocks.
@@ -163,3 +184,10 @@ None yet.
 - codex r1 F4 [blocker] reporting 1/factor while keeping the uncropped region makes input, marks and comparison transforms disagree => fixed (spec/2026-12-18-150-frame-reuse-stage2.md)
 - codex r1 F5 capture_ms would time grim alone while scaling and encoding moved outside it => fixed (spec/2026-12-18-150-frame-reuse-stage2.md)
 - codex r1 F6 the OCR comparison ran ocr's own upscaled capture, not the changed screenshots => fixed (spec/2026-12-18-150-frame-reuse-stage2.md)
+- codex r2: 6 findings
+- codex r2 F1 [blocker] cropping by rectangle (-g) would change what a window screenshot captures for a covered or hidden window => fixed (plan/2026-12-18-150-frame-reuse-stage2.md)
+- codex r2 F2 [blocker] the carry-free sum overflows for factors 5-8 (remainder sum 600 at f=5) => fixed (plan/2026-12-18-150-frame-reuse-stage2.md)
+- codex r2 F3 output scale alone does not prove the raw transform; grim uses the greatest output scale => fixed (plan/2026-12-18-150-frame-reuse-stage2.md)
+- codex r2 F4 master's capture_ms ends before Python encoding on the buffered path, so the gate compared unequal intervals => fixed (plan/2026-12-18-150-frame-reuse-stage2.md)
+- codex r2 F5 settled probes produce no PNG, so through_png_ms cannot be required for them => fixed (plan/2026-12-18-150-frame-reuse-stage2.md)
+- codex r2 F6 the bounded reader dropped the 0.4 s masked deadline and _size still enforced the 3840 limit => fixed (plan/2026-12-18-150-frame-reuse-stage2.md)
