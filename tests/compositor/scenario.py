@@ -305,6 +305,155 @@ def one_grant_task(call, grant, events, dialog_opens):
     print(f"one-grant task verified (confirmation dialog opens: {dialog_opens})", flush=True)
 
 
+PREVIEW_TEXT = "Preview fixture marker"
+PREVIEW_COLOR = bytes.fromhex("29ec72")
+
+
+def show_preview():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    window = Gtk.Window(title="Fixture preview")
+    window.set_default_size(320, 180)
+    entry = Gtk.Entry()
+    entry.get_accessible().set_name("Preview fixture entry")
+    css = Gtk.CssProvider()
+    css.load_from_data(b"window.changed { background: #29ec72; }")
+    window.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    box.pack_start(entry, False, False, 12)
+    window.add(box)
+
+    def changed(widget):
+        text = widget.get_text()
+        if text == PREVIEW_TEXT:
+            window.get_style_context().add_class("changed")
+        (root / "preview-text").write_text(text)
+
+    entry.connect("changed", changed)
+    window.show_all()
+    Gtk.main()
+
+
+def check_preview(call, generation, focused):
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+    from ai_mirror import control, host
+
+    def set_visibility(mode):
+        subprocess.run(["ai-mirror", "preview", mode], check=True, timeout=5, stdout=subprocess.DEVNULL)
+
+    set_visibility("hide")
+    form = subprocess.Popen(["fixture-form", "show-preview"])
+    try:
+        def window_row():
+            return next((row for row in call("windows")["windows"] if row["title"] == "Fixture preview"), None)
+
+        window = wait_for(window_row, "mapped preview GTK window")
+        node, = wait_for(lambda: call("a11y_find", name="Preview fixture entry")["nodes"], "GTK preview entry")
+        call("window", action="workspace", address=window["address"], workspace="8", generation=generation)
+        call("window", action="focus", address=focused, generation=generation)
+        wait_for(lambda: active_window() == focused, "focused typing fixture")
+        assert window_row()["workspace"] == "8" and "8" not in host.visible_workspaces()
+        monitor = host.monitor()
+        output = monitor["name"]
+        assert output in ("FIXTURE", "FIXTURE2"), monitor
+        output_region = [monitor[k] for k in ("x", "y", "w", "h")]
+        preview_box = (monitor["x"], monitor["y"] + monitor["h"] - 336, 336, 336)
+        assert monitor["w"] >= 336 and monitor["h"] >= 336, monitor
+
+        def footprint(path, region):
+            image = GdkPixbuf.Pixbuf.new_from_file(str(path))
+            data, stride, channels = image.get_pixels(), image.get_rowstride(), image.get_n_channels()
+            x, y, w, h = region
+            bx, by, bw, bh = preview_box
+            width, height = image.get_width(), image.get_height()
+            left, top = round((bx - x) * width / w), round((by - y) * height / h)
+            right, bottom = round((bx + bw - x) * width / w), round((by + bh - y) * height / h)
+            return [data[i:i + 3] for row in range(top, bottom)
+                    for i in range(row * stride + left * channels, row * stride + right * channels, channels)]
+
+        def owner_pixels():
+            raw = root / "preview-owner.png"
+            subprocess.run(["grim", "-o", output, str(raw)], check=True, timeout=5)
+            return footprint(raw, output_region)
+
+        def agent_pixels():
+            shot = call("screenshot", output=output, image=False)
+            assert shot["output"] == output and shot["region"] == output_region, shot
+            return footprint(shot["path"], shot["region"])
+
+        def preview_ready():
+            preview = control.read_state().get("preview", {})
+            return (preview.get("address") == window["address"] and preview.get("mask") == "none"
+                    and requested_at <= preview["vetted_at"]
+                    and time.time() - preview["vetted_at"] < 5)
+
+        baseline = owner_pixels()
+        set_visibility("show")
+        requested_at = time.time()
+        acted = call("a11y_act", node=node["id"], action="set_text", text=PREVIEW_TEXT,
+                     generation=generation, error=None)
+        # A readback may fail on a hidden workspace; delivery is proven by the fixture itself.
+        assert acted.get("ok") or (acted.get("code") == "not_confirmed" and acted.get("delivered", True)), acted
+        print("preview set_text readback on a hidden workspace:", acted.get("code") or "verified", flush=True)
+        text_file = root / "preview-text"
+        assert wait_for(lambda: text_file.exists() and text_file.read_text() == PREVIEW_TEXT, "fixture text delivered")
+        assert active_window() == focused and "8" not in host.visible_workspaces()
+        wait_for(preview_ready, "fresh vetting for the hidden GTK window")
+
+        def rendered():
+            pixels = owner_pixels()
+            if pixels.count(PREVIEW_COLOR) > 100:
+                return "live fixture"
+            # Both the fixture theme and Standalone.qml have a solid placeholder background.
+            for color in (b"\xee\xee\xee", b"\x17\x19\x1d"):
+                if sum(p == color and p != b for p, b in zip(pixels, baseline)) > 100:
+                    return "not rendered while hidden placeholder"
+            return None
+
+        outcome = wait_for(rendered, "live or fallback preview in the owner capture")
+        if outcome != "live fixture":
+            # The placeholder is also painted while the first live frame is pending.
+            time.sleep(0.5)
+            outcome = rendered()
+        assert outcome and preview_ready(), "preview disappeared before the owner observation"
+        masked = agent_pixels()
+        assert masked and all(pixel == bytes(3) for pixel in masked), "agent preview footprint was not black"
+        assert preview_ready() and rendered(), "preview disappeared before typing"
+
+        call("input", generation=generation, window=focused, actions=[
+            {"type": "type", "text": "preview passed"},
+            {"type": "key", "keys": ["CTRL", "A"]},
+            {"type": "key", "keys": ["CTRL", "C"]},
+        ])
+        wait_for(lambda: call("clipboard", action="read")["text"] == "preview passed", "typing with the preview shown")
+        call("input", generation=generation, window=focused, actions=[{"type": "key", "keys": ["BACKSPACE"]}])
+
+        requested_at = time.time()
+        again = call("a11y_act", node=node["id"], action="set_text", text=PREVIEW_TEXT,
+                     generation=generation, error=None)
+        assert again.get("ok") or again.get("code") == "not_confirmed", again
+        wait_for(preview_ready, "renewed hidden preview")
+        wait_for(rendered, "preview before hiding")
+        set_visibility("hide")
+        # The overlay repaints after the file changes, so the footprint stays masked while control is held.
+        still = agent_pixels()
+        assert still and all(pixel == bytes(3) for pixel in still), "hidden preview footprint was not masked"
+        wait_for(lambda: rendered() is None, "preview gone from the owner capture")
+        assert control.read_state().get("preview", {}).get("address") == window["address"]
+        assert call("control", mode="off")["owner"] == "off"
+        off = control.read_state()
+        assert off["owner"] == "off" and "preview" not in off, off
+        print(f"live preview verified on {output}: {outcome}", flush=True)
+    finally:
+        subprocess.run(["ai-mirror", "preview", "show"], check=True, timeout=5, stdout=subprocess.DEVNULL)
+        form.terminate()
+        form.wait(timeout=5)
+
+
 def exercise_ordinary(call, events):
     denied = call("control", mode="agent")
     assert denied["owner"] == "pending", denied
@@ -344,7 +493,7 @@ def exercise_ordinary(call, events):
     wait_for(lambda: call("clipboard", action="read")["text"] == "resumed",
              "resumed text copied from fixture")
     call("input", generation=generation, window=window, actions=[{"type": "key", "keys": ["BACKSPACE"]}])
-    assert call("control", mode="off")["owner"] == "off"
+    check_preview(call, generation, window)
 
 
 def policy_refused(call, events):
@@ -672,6 +821,9 @@ def check_ask(call):
             app.wait(timeout=5)
 
 
+if sys.argv[1:] == ["show-preview"]:
+    show_preview()
+    sys.exit(0)
 if sys.argv[1:2] == ["show-text"]:
     show_text(sys.argv[2])
     sys.exit(0)

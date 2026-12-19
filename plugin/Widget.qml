@@ -36,6 +36,7 @@ BarWidget {
 
   AgentCommand { id: command }
   AgentCommand { id: observationCommand }
+  AgentCommand { id: previewCommand }
 
   FileView {
     id: observationFile
@@ -154,12 +155,15 @@ BarWidget {
           ? "An agent is reading the screen. It cannot type or click."
           : "ai-mirror: agent control is off. Left-click to ask for agent control.")
       + " " + root.observationHint
-      + (command.error || observationCommand.error ? " " + (command.error || observationCommand.error) : "")
+      + " Middle-click to toggle preview."
+      + (command.error || observationCommand.error || previewCommand.error ? " " + (command.error || observationCommand.error || previewCommand.error) : "")
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.LeftButton)
         command.run(["control", root.on ? "off" : "agent"])
       else if (mouseButton === Qt.RightButton)
         observationCommand.toggleObservation(root.observationMode === "paused")
+      else if (mouseButton === Qt.MiddleButton)
+        previewCommand.run(["preview", "toggle"])
     }
   }
 }

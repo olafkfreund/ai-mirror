@@ -51,3 +51,23 @@ seen on this host: `omarchy-background`, `omarchy-bar`, `omarchy-dock`,
 (on-demand) earlier the same day. nixpkgs Hyprland 0.56.2 has `hl.get_layers` but no
 `keyboard_interactivity` field, so the read returns `None` there and the old rule applies.
 Re-measure on your host.
+
+## Live preview (#150)
+
+Measured 2026-12-18 on p620, Hyprland 0.57.0, under an owner-confirmed CLI grant. The branch overlay ran as a second `quickshell 0.3.2` instance (the host's). A scratch GTK3 window sat tiled on hidden workspace 9 (2560x1440, not 1920x1080). The agent's `a11y-act set_text` renewed the vetting every 2 s.
+
+- **Hidden-workspace window:** renders live (the fixture's green background in the 336 px box). On Hyprland 0.56.2 in the compositor guest it is not rendered, and the placeholder shows.
+- **CPU of the overlay process,** 30 s each, three runs:
+
+  | Run | Live | Hidden |
+  |---|---:|---:|
+  | 1 | 4.33% | 0.23% |
+  | 2 | 4.47% | 0.27% |
+  | 3 | 4.17% | 0.20% |
+
+  The difference is about 4.1% of one core, under the 5% ceiling. The frame rate was not measured.
+- **Hide and show.** From the overlay's decision log, after `ai-mirror preview hide` it reached `none` in about 160 ms, and after `toggle` it was `live` again in about 175 ms.
+- **Screencast.** `wf-recorder -o DP-3` is a `region` share on 0.57 (`screencastv2>>1,region,DP-3`). The overlay reached `none` within about 60 ms and was `live` again after the recording stopped.
+- **One-shot captures.** Each `grim` is a `monitor` or `region` share, so the preview blinks off for each one, about 7 ms.
+- **The preview's own capture** of its toplevel is a `window` share (`screencastv2>>1,window,<title>`). Counting it hid the preview in a loop, so window shares are not counted.
+- `control off` removed the preview from the state and the overlay drew nothing.

@@ -879,7 +879,7 @@ def _states(acc, node_id: str, Atspi) -> list:
 
 
 def act(node_id: str, action: str, text: str | None = None, expect: dict | None = None,
-        timeout: float | None = None, value=None, *, recheck=None, can_observe=None, confirm=None) -> dict:
+        timeout: float | None = None, value=None, *, recheck=None, can_observe=None, confirm=None, on_target_pid=None) -> dict:
     """`confirm(what)` asks the owner before a risky write (#144); it returns on yes and raises on no."""
     from . import risk, wait
 
@@ -918,6 +918,8 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
     def observe():
         return can_observe is None or can_observe()
 
+    if on_target_pid is not None:
+        on_target_pid(_call(lambda: acc.get_process_id()))
     tracing = observe()
     role = _call(acc.get_role_name, '') if tracing else ''
     states_before = _states(acc, node_id, Atspi) if tracing else []
