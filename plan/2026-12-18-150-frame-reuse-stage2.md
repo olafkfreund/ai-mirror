@@ -174,6 +174,7 @@ Revert the merge commit: grim gets `-s` again and replies return to grim's PNG. 
 None yet.
 
 ## Evidence
+- 1: `PYTHONPATH=tests python3 -B -m unittest test_image` → OK (14 tests); manager's independent check on 97x61 images with edge values, factors 2-4 → 0 mismatches against (sum + f²//2) // f²; 2560x1440 at factor 2 → 66 ms median
 
 ## Review triage
 
