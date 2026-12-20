@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from ai_mirror import a11y, control, host, mcp
 from test_invariants import Base
+from test_image import raw_capture
 
 
 class Marks(Base):
@@ -91,3 +92,30 @@ class Marks(Base):
         self.assertEqual(result['marks']['e1'], dict(box=[-70, 12, 14, 16], address='0xa', role='text', name='Go'))
         expected = image.label(image.outline(image.read_ppm(ppm), [5, 6, 7, 8]), 5, 6, 'e1')
         self.assertEqual(dest.read_bytes(), image.to_png(expected))
+
+    def test_downscaled_mark_label_crossing_mask_edge_stays_exact_black(self):
+        from test_capture_password import FakeGrimProcess, decode_png_rgb, make_ppm, rgb_at
+        from ai_mirror import mask
+
+        # 640x480 region downscaled to max_size=320 (factor 2 -> 320x240).
+        # Password box at (21, 31, 1, 1) -> output pixel (10, 15).
+        # Mark button at (18, 28, 2, 2) sits just left/above the mask; its 9x15 label 'e1'
+        # starts at output (9, 14) and draws white pixels right across output (10, 15).
+        # The post-mark repaint must restore output (10, 15) to exact (0, 0, 0).
+        raw_ppm = make_ppm(640, 480, (180, 200, 220))
+        monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 640, 'h': 480, 'scale': 1}]
+        mark = dict(box=[18, 28, 2, 2], address='0xa', role='button', name='Go')
+        pw_box = [(21, 31, 1, 1)]
+        dest = control.root() / 'marks_downscaled.png'
+        with patch.object(host, 'monitors', return_value=monitors), \
+                patch.object(host, 'visible_workspaces', return_value={'1'}), \
+                patch.object(host, 'check_display'), \
+                patch.object(mask, 'password_boxes', return_value=(pw_box, 'hidden')), \
+                patch.object(a11y, 'interactive_in', return_value=[mark]), \
+                raw_capture(lambda *a, **kw: FakeGrimProcess(raw_ppm)):
+            result = control.screenshot(dest, region=[0, 0, 640, 480], max_size=320, marks=True)
+        self.assertEqual(result['scale'], 0.5)
+        self.assertIn('e1', result['marks'])
+        w, h, pixels = decode_png_rgb(dest.read_bytes())
+        self.assertEqual((w, h), (320, 240))
+        self.assertEqual(rgb_at(pixels, w, 10, 15), (0, 0, 0))

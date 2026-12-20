@@ -14,6 +14,9 @@ from pathlib import Path
 
 GATE_THRESHOLD = 0.30
 ITERATIONS = 30
+# Stage 2 (#150): the whole full-output screenshot call must take at most 70% of the baseline's.
+STAGE2_KIND = 'screenshot output (image=true)'
+STAGE2_RATIO = 0.70
 
 
 def summarise(rows):
@@ -28,13 +31,15 @@ def summarise(rows):
       median(capture ms per call) / median(total ms per call), computed before rounding.
     Decision: '>= 0.30' if any call kind reaches GATE_THRESHOLD, else 'keep grim'.
     """
-    by_kind = {}
+    by_kind, through = {}, {}
     for row in rows:
         kind = row['kind']
         cap = row['capture_ms']
         cap_ms = float(sum(cap)) if isinstance(cap, (list, tuple)) else float(cap)
         tot_ms = float(row['total_ms'])
         by_kind.setdefault(kind, []).append((cap_ms, tot_ms))
+        if row.get('through_png_ms'):
+            through.setdefault(kind, []).append(float(sum(row['through_png_ms'])))
 
     summary = []
     for kind, pairs in by_kind.items():
@@ -53,6 +58,7 @@ def summarise(rows):
             'total_min': min(tots),
             'total_max': max(tots),
             'share': share,
+            'through_png_median': statistics.median(through[kind]) if kind in through else None,
         })
 
     passed = any(item['share'] >= GATE_THRESHOLD for item in summary)
@@ -66,14 +72,16 @@ def summarise(rows):
 def format_markdown(result):
     """Format summarise() output as a markdown table and decision line."""
     lines = [
-        '| Call kind | n | capture_ms median (min-max) | total_ms median (min-max) | share |',
-        '|---|---:|---:|---:|---:|',
+        '| Call kind | n | capture_ms median (min-max) | through_png_ms median | total_ms median (min-max) | share |',
+        '|---|---:|---:|---:|---:|---:|',
     ]
     for item in result['kinds']:
         cap_s = f"{item['capture_median']:.1f} ({item['capture_min']:.1f}-{item['capture_max']:.1f})"
         tot_s = f"{item['total_median']:.1f} ({item['total_min']:.1f}-{item['total_max']:.1f})"
+        png = item.get('through_png_median')
+        png_s = '-' if png is None else f'{png:.1f}'
         lines.append(
-            f"| {item['kind']} | {item['n']} | {cap_s} | {tot_s} | {item['share']:.3f} |"
+            f"| {item['kind']} | {item['n']} | {cap_s} | {png_s} | {tot_s} | {item['share']:.3f} |"
         )
     lines.append('')
     lines.append(
@@ -81,6 +89,16 @@ def format_markdown(result):
         f"(gate: median(capture_ms) / median(total_ms) >= {GATE_THRESHOLD:.2f})"
     )
     return '\n'.join(lines)
+
+
+def stage2_gate(before, after, kind=STAGE2_KIND):
+    """Compare unrounded median total_ms; None when either side lacks ITERATIONS samples."""
+    b = [float(r['total_ms']) for r in before if r['kind'] == kind]
+    a = [float(r['total_ms']) for r in after if r['kind'] == kind]
+    if len(b) < ITERATIONS or len(a) < ITERATIONS:
+        return None
+    mb, ma = statistics.median(b), statistics.median(a)
+    return {'before': mb, 'after': ma, 'ratio': ma / mb, 'passed': ma <= STAGE2_RATIO * mb}
 
 
 class _McpClient:
@@ -150,7 +168,7 @@ def _unlink_if_exists(path_str):
         Path(path_str).unlink(missing_ok=True)
 
 
-def main(window, server='ai-mirror'):
+def main(window, server='ai-mirror', save=None, baseline=None):
     env = os.environ.copy()
     env['AI_MIRROR_TIMINGS'] = '1'
     client = _McpClient(env, server)
@@ -203,6 +221,7 @@ def main(window, server='ai-mirror'):
                     rows.append({
                         'kind': kind,
                         'capture_ms': timings['capture_ms'],
+                        'through_png_ms': timings.get('through_png_ms'),
                         'total_ms': timings['total_ms'],
                     })
 
@@ -220,6 +239,17 @@ def main(window, server='ai-mirror'):
             return 2
         result = summarise(rows)
         print(format_markdown(result))
+        if save:
+            Path(save).write_text(json.dumps(rows))
+        if baseline:
+            gate = stage2_gate(json.loads(Path(baseline).read_text()), rows)
+            if gate is None:
+                print('stage 2: too few full-output screenshot samples, no decision', file=sys.stderr)
+                return 2
+            print(f"\nStage 2: full-output screenshot total_ms median {gate['before']:.1f} -> "
+                  f"{gate['after']:.1f} ms ({gate['ratio']:.3f} of before; pass at <= {STAGE2_RATIO:.2f}): "
+                  f"**{'pass' if gate['passed'] else 'miss'}**")
+            return 0 if gate['passed'] else 1
         return 0
     finally:
         try:
@@ -292,6 +322,17 @@ def _self_test():
     assert settled['passed'] is False, settled
     assert abs(settled['kinds'][0]['share'] - 0.24) < 1e-12, settled
 
+    # 4. Stage 2 gate: unrounded medians, 0.70 boundary passes, too few samples refuse.
+    def shots(ms, n=ITERATIONS):
+        return [{'kind': STAGE2_KIND, 'capture_ms': [1.0], 'total_ms': ms}] * n
+    assert stage2_gate(shots(100.0), shots(70.0))['passed'] is True
+    assert stage2_gate(shots(100.0), shots(70.01))['passed'] is False
+    assert stage2_gate(shots(100.0, ITERATIONS - 1), shots(50.0)) is None
+    assert stage2_gate(shots(100.0), shots(50.0, ITERATIONS - 1)) is None
+    # Settled probes carry no through_png_ms and still count as complete.
+    assert incomplete([{'kind': SETTLED, 'capture_ms': [1.0], 'through_png_ms': [], 'total_ms': 2.0}] * ITERATIONS, []) == {}
+    assert summarise(shots(10.0))['kinds'][0]['through_png_median'] is None
+
     md = format_markdown(diff)
     assert 'keep grim' in md
     print('measure_capture.py --self-test: OK')
@@ -303,9 +344,11 @@ if __name__ == '__main__':
     parser.add_argument('--self-test', action='store_true', help='Run summarise() self-tests')
     parser.add_argument('--window', help='address of the scratch fixture window to measure')
     parser.add_argument('--server', default='ai-mirror', help='ai-mirror executable to run as the MCP server')
+    parser.add_argument('--save', help='write the timing rows as JSON, for a later --baseline')
+    parser.add_argument('--baseline', help='rows saved by --save on the baseline build; apply the stage-2 gate')
     ns = parser.parse_args()
     if ns.self_test:
         raise SystemExit(_self_test())
     if not ns.window:
         parser.error('--window is required for a live run')
-    raise SystemExit(main(ns.window, ns.server))
+    raise SystemExit(main(ns.window, ns.server, ns.save, ns.baseline))

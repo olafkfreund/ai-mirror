@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from test_image import raw_capture
 from test_invariants import Base
 from test_a11y_password import FakeAccessible, FakeAtspi, FakeComponent
 from test_capture_comparison import ME
@@ -555,3 +556,42 @@ class CapturePasswordTests(Base):
                 ocr_off = mcp.call_tool('ocr', {'region': [100, 50, 200, 120]})
             self.assertEqual(json.loads(ocr_off['content'][0]['text'])['password_fields'], 'not_checked')
             self.assertEqual(self.bus_writes, [])
+
+    def test_downscaled_final_png_off_grid_box_is_exact_black(self):
+        # 640x480 window downscaled to max_size=320 -> factor 2 -> 320x240 final PNG.
+        # One-pixel off-grid password box at window-relative (21, 31, 1, 1) intersects
+        # output pixel (10, 15) (block [20..22) x [30..32)); that pixel must be exact black.
+        self.win_row = win('0xa', at=(100, 50), size=(640, 480), pid=4242, title='Sign in',
+                           **{'class': 'firefox'})
+        self.windows = [self.win_row]
+        self.pw_comp = WindowOnlyComponent(window_bounds=(21, 31, 1, 1))
+        self.pw_node = PidAccessible('password text', 'Password', component=self.pw_comp)
+        self.frame = PidAccessible('frame', 'Sign in', pid=4242, children=[self.pw_node])
+        self.app = PidAccessible('application', 'Firefox', pid=4242, children=[self.frame])
+        self.atspi = FakeAtspi([self.app])
+        raw_ppm = make_ppm(640, 480)
+
+        def fake_capture(argv, *, stream=False, **kwargs):
+            if stream:
+                return FakeGrimProcess(raw_ppm)
+            return subprocess.CompletedProcess(['grim', *argv], 0, stdout=raw_ppm, stderr=b'')
+
+        dest = control.root() / 'downscaled_pw.png'
+        with raw_capture(fake_capture), \
+                patch.object(host, 'check_display'):
+            shot = control.screenshot(dest, window='0xa', max_size=320)
+            comp_meta, comp_png, comp_img = control.comparison_capture('0xa', max_size=320)
+
+        for label, meta, png_bytes in (
+            ('screenshot', shot, dest.read_bytes()),
+            ('comparison', comp_meta, comp_png),
+        ):
+            with self.subTest(kind=label):
+                self.assertEqual(meta['password_fields'], 'hidden')
+                self.assertEqual(meta['scale'], 0.5)
+                w, h, pixels = decode_png_rgb(png_bytes)
+                self.assertEqual((w, h), (320, 240))
+                self.assertEqual(rgb_at(pixels, w, 10, 15), (0, 0, 0))
+                for nx, ny in ((9, 15), (11, 15), (10, 14), (10, 16)):
+                    self.assertEqual(rgb_at(pixels, w, nx, ny), NON_BLACK)
+        self.assertEqual(rgb_at(comp_img[8:], 320, 10, 15), (0, 0, 0))
