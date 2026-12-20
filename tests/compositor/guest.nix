@@ -170,6 +170,7 @@ pkgs.testers.runNixOSTest {
       formScenario
       pkgs.openssh
       pkgs.grim
+      pkgs.dbus
       pkgs.jq
       pkgs.hyprland
       pkgs.quickshell

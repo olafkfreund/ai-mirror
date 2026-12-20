@@ -16,7 +16,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import __version__, api, control, events, host, image
+from . import __version__, api, atspi_events, control, events, host, image
 from .control import MirrorError
 
 STR = {'type': 'string'}
@@ -969,10 +969,12 @@ def main(*, policy_path: Path | None = None):
             except Exception:
                 pass  # no Hyprland: the tools report it, as before
         events.start()
+        atspi_events.start()
         transport.serve(sys.stdin.fileno(), sys.stdout.fileno())
     except BrokenPipeError:
         pass
     finally:
+        atspi_events.RECORDER.close()
         transport.stop()
         transport.closing.close()
         global COMPARISON

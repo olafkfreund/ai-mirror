@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from ai_mirror import control, events, host, mcp, wait
+from ai_mirror import api, atspi_events, control, events, host, mcp, wait
 
 from test_events import ME, state
 from test_invariants import Base
@@ -341,5 +341,207 @@ class WaitEvents(Base):
         self.assertLess(done_at - notified_at[0], 0.1)
 
 
+class _FakeAtspiRecorder:
+    def __init__(self, *, available=True):
+        self.available = available
+        self.cond = threading.Condition()
+        self.seq = 0
+        self.subscribed = []
+        self.released = []
+        self.wait_calls = []
+
+    def subscribe(self, pid, timeout=0.2):
+        self.subscribed.append(pid)
+        if not self.available:
+            return None
+        with self.cond:
+            return (pid, 1, self.seq)
+
+    def release(self, pid):
+        self.released.append(pid)
+
+    def emit(self):
+        with self.cond:
+            self.seq += 1
+            self.cond.notify_all()
+
+    def wait_event(self, cursor, interval, cancel=None):
+        pid, epoch, seq = cursor
+        self.wait_calls.append((cursor, interval))
+        deadline = time.monotonic() + interval
+        with self.cond:
+            while self.seq == seq:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return cursor
+                self.cond.wait(remaining)
+            return (pid, epoch, self.seq)
+
+
+class AtspiWaitWake(Base):
+    def setUp(self):
+        super().setUp()
+        self.rec = _FakeAtspiRecorder()
+        self.windows = [{'address': '0x111', 'pid': 4242, 'title': 'App'}]
+        self.st = state()
+        for target, name, value in (
+            (atspi_events, 'RECORDER', self.rec),
+            (host, 'windows', lambda **_: self.windows),
+            (control, 'SERVER', ME),
+            (control, '_load', lambda: self.st),
+        ):
+            p = patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_ocr_text_wakes_before_interval(self):
+        found = False
+        probed = threading.Event()
+
+        def fake_run(op, args, **_):
+            probed.set()
+            return {'lines': [{'text': 'Ready'}]} if found else {'lines': []}
+
+        def trigger():
+            nonlocal found
+            self.assertTrue(probed.wait(1.0))
+            time.sleep(0.02)
+            found = True
+            self.rec.emit()
+
+        t = threading.Thread(target=trigger)
+        t.start()
+        with patch.object(api, 'run', side_effect=fake_run):
+            t0 = time.monotonic()
+            out = wait.until({'text': {'window': '0x111', 'query': 'Ready'}, 'timeout': 1.5})
+            elapsed = time.monotonic() - t0
+        t.join(1.0)
+        self.assertEqual(out['result'], 'confirmed')
+        self.assertLess(elapsed, 0.25)
+        self.assertEqual(self.rec.subscribed, [4242])
+        self.assertEqual(self.rec.released, [4242])
+
+    def test_event_without_change_still_polls_to_deadline(self):
+        probed = threading.Event()
+
+        def fake_run(op, args, **_):
+            probed.set()
+            return {'lines': []}
+
+        def trigger():
+            self.assertTrue(probed.wait(1.0))
+            time.sleep(0.01)
+            self.rec.emit()
+
+        t = threading.Thread(target=trigger)
+        t.start()
+        with patch.object(api, 'run', side_effect=fake_run):
+            out = wait.until({'text': {'window': '0x111', 'query': 'Missing'}, 'timeout': 0.15})
+        t.join(1.0)
+        self.assertEqual(out['result'], 'not_confirmed')
+        self.assertEqual(self.rec.subscribed, [4242])
+        self.assertEqual(self.rec.released, [4242])
+
+    def test_targetless_wait_does_not_subscribe(self):
+        with patch.object(api, 'run', return_value={'lines': [{'text': 'OK'}]}):
+            out = wait.until({'text': {'query': 'OK', 'region': [0, 0, 100, 100]}, 'timeout': 0.5})
+        self.assertEqual(out['result'], 'confirmed')
+        self.assertEqual(self.rec.subscribed, [])
+        self.assertEqual(self.rec.released, [])
+
+    def test_recorder_unavailable_falls_back_to_polling(self):
+        self.rec.available = False
+        with patch.object(api, 'run', return_value={'lines': [{'text': 'Ready'}]}):
+            out = wait.until({'text': {'window': '0x111', 'query': 'Ready'}, 'timeout': 0.5})
+        self.assertEqual(out['result'], 'confirmed')
+        # Unavailable: no window query and no subscription at all.
+        self.assertEqual(self.rec.subscribed, [])
+        self.assertEqual(self.rec.released, [])
+        self.assertEqual(self.rec.wait_calls, [])
+
+    def test_release_on_cancelled_exit(self):
+        cancel = threading.Event()
+
+        def fake_run(op, args, **_):
+            cancel.set()
+            return {'lines': []}
+
+        with patch.object(api, 'run', side_effect=fake_run):
+            out = wait.until({'text': {'window': '0x111', 'query': 'Ready'}, 'timeout': 1.0},
+                             cancel=cancel)
+        self.assertEqual(out['result'], 'cancelled')
+        self.assertEqual(self.rec.subscribed, [4242])
+        self.assertEqual(self.rec.released, [4242])
+
+    def test_input_focus_changed_wakes_with_window(self):
+        focused = '0x111'
+        probed = threading.Event()
+
+        def fake_ctl(request, *args, **kwargs):
+            if request == 'activewindow':
+                if focused != '0x111':
+                    return json.dumps({'address': focused})
+                probed.set()
+                return json.dumps({'address': focused})
+            return json.dumps({})
+
+        def trigger():
+            nonlocal focused
+            self.assertTrue(probed.wait(1.0))
+            time.sleep(0.01)
+            focused = '0x222'
+            self.rec.emit()
+
+        t = threading.Thread(target=trigger)
+        t.start()
+        with (patch.object(host, 'ctl', side_effect=fake_ctl),
+              patch.object(api, '_send_input', side_effect=lambda *a, **kw: ({'ok': True}, '0x111'))):
+            out = api.run('input', {
+                'generation': 1,
+                'window': '0x111',
+                'actions': [{'type': 'key', 'keys': ['RETURN']}],
+                'confirm': {'focus_changed': True, 'timeout': 0.5},
+            })
+        t.join(1.0)
+        self.assertEqual(out['confirm']['result'], 'confirmed')
+        self.assertEqual(self.rec.subscribed, [4242])
+        self.assertEqual(self.rec.released, [4242])
+        self.assertTrue(self.rec.wait_calls)
+
+    def test_input_focus_changed_targetless_does_not_subscribe(self):
+        calls = 0
+
+        def fake_ctl(request, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return json.dumps({'address': '0x111' if calls == 1 else '0x222'})
+
+        with (patch.object(host, 'ctl', side_effect=fake_ctl),
+              patch.object(api, '_send_input', side_effect=lambda *a, **kw: ({'ok': True}, '0x111'))):
+            out = api.run('input', {
+                'generation': 1,
+                'actions': [{'type': 'move', 'x': 10, 'y': 10}],
+                'confirm': {'focus_changed': True, 'timeout': 0.5},
+            })
+        self.assertEqual(out['confirm']['result'], 'confirmed')
+        self.assertEqual(self.rec.subscribed, [])
+        self.assertEqual(self.rec.released, [])
+
+
 if __name__ == '__main__':
     unittest.main()
+
+
+class ConfirmSetupComesOutOfTimeout(Base):
+    def test_spent_setup_shortens_the_poll_and_counts_as_waited(self):
+        name, timeout, _before, finish = wait.confirmation({'focus_changed': True, 'timeout': 1.0})
+        seen = {}
+
+        def fake_poll(check, budget, **_):
+            seen['budget'] = budget
+            return {'result': 'not_confirmed', 'polls': 1, 'waited_ms': int(budget * 1000)}
+
+        with patch.object(wait, 'poll', side_effect=fake_poll):
+            out = finish('0xa', spent=0.25)
+        self.assertAlmostEqual(seen['budget'], 0.75)
+        self.assertEqual(out['waited_ms'], 1000)  # setup plus the poll: the advertised deadline
