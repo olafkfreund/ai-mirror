@@ -73,3 +73,5 @@ None yet.
 - O1: `for i in $(seq 20); do PYTHONPATH=tests:src python3 -B -m unittest test_grant_ownership.WatchdogProcess; done` → 20/20 OK
 
 ## Review triage
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 tests unverified in the reviewer sandbox (no writable temp directory); code confirmed against step 1 => rejected: sandbox limit, the runs are in Evidence (20/20 focused, 1070 tests OK, flake exit 0)
