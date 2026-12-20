@@ -518,6 +518,9 @@ class Lifecycle(Base):
 class WatchdogProcess(Base):
     def setUp(self):
         super().setUp()
+        # Runs before Base removes the temp dir (LIFO): a detached watchdog still
+        # taking the control lock there broke the removal once (#158).
+        self.addCleanup(self.wait_for_watchdogs, os.environ['XDG_RUNTIME_DIR'])
         # A named, disposable process stands in for the compositor. The child
         # env carries no real display or bus and all paths live under this test.
         self.env = {'PATH': os.environ['PATH'], 'XDG_RUNTIME_DIR': os.environ['XDG_RUNTIME_DIR'],
@@ -548,6 +551,28 @@ if log.exists():
 ''')
         executable.chmod(0o700)
         self.env['AI_MIRROR_HELPER'] = str(executable)
+
+    def wait_for_watchdogs(self, runtime):
+        """Fail, never kill, if this test's watchdog outlives control by 5 s."""
+        mine = f'XDG_RUNTIME_DIR={runtime}'.encode()
+
+        def alive():
+            pids = []
+            for proc in Path('/proc').iterdir():
+                try:
+                    if not proc.name.isdigit() or proc.stat().st_uid != os.getuid():
+                        continue
+                    if b'_watchdog' in (proc / 'cmdline').read_bytes().split(b'\0') \
+                            and mine in (proc / 'environ').read_bytes().split(b'\0'):
+                        pids.append(int(proc.name))
+                except OSError:
+                    continue
+            return pids
+
+        deadline = time.monotonic() + 5
+        while (pids := alive()) and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertEqual(pids, [], 'grant watchdog still running at cleanup')
 
     def child(self, code, *args):
         proc = subprocess.Popen([sys.executable, '-c', code, *args], env=self.env,

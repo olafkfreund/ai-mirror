@@ -67,4 +67,9 @@ None yet.
 
 ## Evidence
 
+- 1: `for i in $(seq 20); do PYTHONPATH=tests:src python3 -B -m unittest test_grant_ownership.WatchdogProcess; done` → 20/20 OK
+- 1: `python3 -B -m unittest discover -s tests` → Ran 1070 tests, OK; `nix flake check` → exit 0
+- 1: a fake `_watchdog` process with the test's XDG_RUNTIME_DIR fails `wait_for_watchdogs` (list has 1 extra element); after it is killed the check passes
+- O1: `for i in $(seq 20); do PYTHONPATH=tests:src python3 -B -m unittest test_grant_ownership.WatchdogProcess; done` → 20/20 OK
+
 ## Review triage
