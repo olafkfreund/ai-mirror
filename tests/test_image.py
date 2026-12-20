@@ -1,3 +1,4 @@
+import random
 import struct
 import sys
 import time
@@ -13,19 +14,78 @@ from ai_mirror import image  # noqa: E402
 def make(w, h, pixels=None):
     return struct.pack(">II", w, h) + (pixels or b"\0" * w*h*3)
 
+def raw_capture(fake):
+    """Stub grim under the downscaled raw path and let only that path's guard seam through."""
+    import contextlib
+    from unittest.mock import patch
+    from ai_mirror import control
+    real = control.guard.check
+
+    def check(seam, stub):
+        if stub != 'control._capture_unscaled_ppm':
+            real(seam, stub)
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch.object(control, '_capture_timed', side_effect=fake))
+    stack.enter_context(patch.object(control.guard, 'check', check))
+    return stack
+
 
 class ImageTests(unittest.TestCase):
     def test_ppm_comments_and_payload(self):
         self.assertEqual(image.read_ppm(b"P6\n# hi\n2 1\n255\nabc123"), make(2, 1, b"abc123"))
 
     def test_png_roundtrip_and_crcs(self):
-        img=make(2,1,b"abcdef"); png=image.to_png(img); pos=8; chunks=[]
+        img=make(2,1,b"abcdef"); png=image.to_png(img, level=1); pos=8; chunks=[]
+        self.assertEqual(image.to_png(img), png)
         while pos<len(png):
             n=struct.unpack(">I",png[pos:pos+4])[0]; kind=png[pos+4:pos+8]; data=png[pos+8:pos+8+n]
             self.assertEqual(struct.unpack(">I",png[pos+8+n:pos+12+n])[0],zlib.crc32(kind+data)&0xffffffff)
             chunks.append((kind,data)); pos+=12+n
         self.assertEqual([c[0] for c in chunks],[b"IHDR",b"IDAT",b"IEND"])
         self.assertEqual(zlib.decompress(chunks[1][1]),b"\0abcdef")
+        self.assertEqual(chunks[1][1], zlib.compress(b"\0abcdef", 1))
+
+    def test_downscale_matches_reference(self):
+        rng = random.Random(150)
+        samples = (
+            (37, 23, rng.randbytes(37 * 23 * 3)),
+            (64, 48, rng.randbytes(64 * 48 * 3)),
+            (37, 23, bytes(rng.choices((0, 1, 254, 255), k=37 * 23 * 3))),
+        )
+        for factor in (1, 2, 3, 4):
+            colours = b"\xff\x01\xfe", b"\0\0\0", b"\xfe\xff\x01"
+            blocks = b"".join(colour * factor for colour in colours) * factor
+            for w, h, pixels in (*samples, (3 * factor, factor, blocks)):
+                with self.subTest(factor=factor, w=w, h=h):
+                    out_w, out_h = w // factor, h // factor
+                    area = factor * factor
+                    expected = bytearray()
+                    for y in range(out_h):
+                        for x in range(out_w):
+                            for channel in range(3):
+                                total = sum(
+                                    pixels[((y * factor + dy) * w + x * factor + dx) * 3 + channel]
+                                    for dy in range(factor)
+                                    for dx in range(factor)
+                                )
+                                expected.append((total + area // 2) // area)
+                    self.assertEqual(image.downscale(make(w, h, pixels), factor),
+                                     make(out_w, out_h, bytes(expected)))
+            self.assertEqual(image.downscale(make(3 * factor, factor, blocks), factor),
+                             make(3, 1, b"".join(colours)))
+
+    def test_downscale_dimensions(self):
+        img = make(37, 23)
+        self.assertIs(image.downscale(img, 1), img)
+        self.assertEqual(image._size(image.downscale(img, 4)), (9, 5))
+        self.assertEqual(image.downscale(make(5120, 1440), 4), make(1280, 360))
+        for w, h, factor in ((16385, 4, 4), (15364, 4, 4), (1, 4, 4), (3841, 1, 1)):
+            with self.subTest(w=w, h=h, factor=factor), self.assertRaises(ValueError):
+                image.downscale(make(w, h), factor)
+        with self.assertRaises(ValueError):
+            image.downscale(img, 5)
+        with self.assertRaises(ValueError):
+            image.downscale(img, True)
 
     def test_changed_box_and_clipped_fill(self):
         a=make(20,20); b=bytearray(a); b[8+(10*20+9)*3]=1
@@ -105,6 +165,14 @@ class ImageTests(unittest.TestCase):
         for dimensions in (b"1000000 1", b"1 1000000", b"1000000 1000000"):
             with self.subTest(dimensions=dimensions), self.assertRaisesRegex(ValueError, "invalid image dimensions"):
                 image.read_ppm(b"P6\n" + dimensions + b"\n255\n")
+
+    def test_read_ppm_honours_max_side(self):
+        ppm = b"P6\n3841 1\n255\n" + b"\0" * (3841 * 3)
+        with self.assertRaises(ValueError):
+            image.read_ppm(ppm)
+        img = image.read_ppm(ppm, max_side=3841)
+        self.assertEqual(img, make(3841, 1))
+        self.assertEqual(image._size(img, max_side=3841), (3841, 1))
 
 
 if __name__ == "__main__": unittest.main()

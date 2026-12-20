@@ -15,20 +15,20 @@ _FONT = {
 _MAX_SIDE = 3840
 
 
-def _valid_dimensions(w, h):
-    return 0 < w <= _MAX_SIDE and 0 < h <= _MAX_SIDE
+def _valid_dimensions(w, h, max_side):
+    return 0 < w <= max_side and 0 < h <= max_side
 
 
-def _size(img):
+def _size(img, max_side=_MAX_SIDE):
     if len(img) < 8:
         raise ValueError("invalid image")
     w, h = struct.unpack(">II", img[:8])
-    if not _valid_dimensions(w, h) or len(img) != 8 + w*h*3:
+    if not _valid_dimensions(w, h, max_side) or len(img) != 8 + w*h*3:
         raise ValueError("invalid image dimensions or data")
     return w, h
 
 
-def read_ppm(data):
+def read_ppm(data, max_side=_MAX_SIDE):
     if not isinstance(data, bytes):
         raise ValueError("PPM must be bytes")
     i, tokens = 0, []
@@ -44,7 +44,7 @@ def read_ppm(data):
         tokens.append(data[start:i])
     if tokens[0] != b"P6" or tokens[3] != b"255": raise ValueError("unsupported PPM")
     w, h = int(tokens[1]), int(tokens[2])
-    if not _valid_dimensions(w, h): raise ValueError("invalid image dimensions")
+    if not _valid_dimensions(w, h, max_side): raise ValueError("invalid image dimensions")
     if i >= len(data) or data[i] not in b" \t\r\n": raise ValueError("invalid PPM separator")
     i += 1
     if len(data) - i != w*h*3: raise ValueError("invalid PPM pixel data")
@@ -138,9 +138,43 @@ def changed_box(a, b, block=8):
     return x0, y0, x1 - x0, y1 - y0
 
 
-def to_png(img):
+def downscale(img, factor):
+    if type(factor) is not int or factor not in (1, 2, 3, 4):
+        raise ValueError("downscale factor must be an integer from 1 to 4")
+    w, h = _size(img, max_side=16384)
+    out_w, out_h = w // factor, h // factor
+    if not _valid_dimensions(out_w, out_h, _MAX_SIDE):
+        raise ValueError("invalid scaled image dimensions")
+    if factor == 1:
+        return img
+
+    area = factor * factor
+    quotients = bytes(v // area for v in range(256))
+    remainders = bytes(v % area for v in range(256))
+    rounding = bytes((v + area // 2) // area for v in range(256))
+    row_bytes = out_w * 3
+    plane = bytearray(row_bytes * out_h)
+    quotient_sum = remainder_sum = 0
+    # Each byte sums at most area quotients or remainders, so neither sum carries.
+    for dy in range(factor):
+        for dx in range(factor):
+            for y in range(out_h):
+                src = 8 + ((y * factor + dy) * w + dx) * 3
+                dst = y * row_bytes
+                for channel in range(3):
+                    plane[dst + channel:dst + row_bytes:3] = img[
+                        src + channel:src + row_bytes * factor:3 * factor
+                    ]
+            quotient_sum += int.from_bytes(plane.translate(quotients), "big")
+            remainder_sum += int.from_bytes(plane.translate(remainders), "big")
+    rounded = remainder_sum.to_bytes(len(plane), "big").translate(rounding)
+    pixels = (quotient_sum + int.from_bytes(rounded, "big")).to_bytes(len(plane), "big")
+    return struct.pack(">II", out_w, out_h) + pixels
+
+
+def to_png(img, level=1):
     w,h=_size(img); raw=img[8:]
     rows=b"".join(b"\0"+raw[y*w*3:(y+1)*w*3] for y in range(h))
     def chunk(kind,data):
         return struct.pack(">I",len(data))+kind+data+struct.pack(">I",zlib.crc32(kind+data)&0xffffffff)
-    return b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">2I5B",w,h,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(rows))+chunk(b"IEND",b"")
+    return b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">2I5B",w,h,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(rows,level))+chunk(b"IEND",b"")

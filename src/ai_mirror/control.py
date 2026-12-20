@@ -1758,6 +1758,107 @@ def _marked_capture(ppm, rect, window, mode, excluded=()):
 CAPTURE_TIMINGS: ContextVar[list[float] | None] = ContextVar('capture_timings', default=None)
 # One wait probe (capture plus comparison), so the frame-reuse gate can divide by a probe, not a whole wait.
 PROBE_TIMINGS: ContextVar[list[float] | None] = ContextVar('probe_timings', default=None)
+THROUGH_PNG_TIMINGS: ContextVar[list[float] | None] = ContextVar('through_png_timings', default=None)
+
+
+class _ReadLimitError(MirrorError):
+    def __init__(self, code: str, detail: str, head: bytes):
+        super().__init__(code, detail)
+        self.head = head
+
+
+def _in_process_factor(width: int, height: int, max_size: int | None) -> int | None:
+    if max_size is None:
+        return None
+    longest = max(width, height)
+    if max_size >= longest:
+        return None
+    # Exact multiples only: rounding a 1.5x request up to 2x lost resolution OCR needs (#150).
+    factor, rest = divmod(longest, max_size)
+    if rest or factor not in (2, 3, 4):
+        return None
+    if width < factor or height < factor or width > 16384 or height > 16384:
+        return None
+    monitors = host.monitors()
+    if not monitors or any(type(m.get('scale')) is bool or m.get('scale') != 1 for m in monitors):
+        return None
+    return factor
+
+
+def _ppm_dimensions(data: bytes) -> tuple[int, int] | None:
+    if not data.startswith(b'P6'):
+        return None
+    pos, length = 2, len(data)
+    tokens: list[int] = []
+    while len(tokens) < 3:
+        while pos < length and data[pos] in b' \t\r\n':
+            pos += 1
+        if pos < length and data[pos] == ord('#'):
+            end = data.find(b'\n', pos)
+            if end < 0:
+                return None
+            pos = end + 1
+            continue
+        start = pos
+        while pos < length and data[pos] not in b' \t\r\n#':
+            pos += 1
+        if pos == start:
+            return None
+        try:
+            tokens.append(int(data[start:pos]))
+        except ValueError:
+            return None
+    if pos >= length or data[pos] not in b' \t\r\n':
+        return None
+    w, h, maxval = tokens
+    return (w, h) if w > 0 and h > 0 and maxval == 255 else None
+
+
+def _crop_ppm(data: bytes, crop_w: int, crop_h: int) -> bytes:
+    from . import mask
+
+    width, height, _maxval, offset = mask.parse_ppm(data)
+    if crop_w == width and crop_h == height:
+        return data
+    src_stride = width * 3
+    dst_stride = crop_w * 3
+    mv = memoryview(data)[offset:]
+    if crop_w == width:
+        pixels = bytes(mv[:crop_h * src_stride])
+    else:
+        out = bytearray(crop_h * dst_stride)
+        mv_out = memoryview(out)
+        for y in range(crop_h):
+            src = y * src_stride
+            dst = y * dst_stride
+            mv_out[dst:dst + dst_stride] = mv[src:src + dst_stride]
+        pixels = bytes(out)
+    return f'P6\n{crop_w} {crop_h}\n255\n'.encode('ascii') + pixels
+
+
+def _capture_unscaled_ppm(raw_options, expected_size, *, timeout=5.0, deadline=None,
+                          timeout_error=('unavailable', 'grim capture timed out')):
+    from . import mask
+
+    guard.check('grim raw capture', 'control._capture_unscaled_ppm')
+    expected_w, expected_h = expected_size
+    limit = expected_w * expected_h * 3 + 64
+    process = _capture_timed([*raw_options, '-t', 'ppm', '-'], stream=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        ppm = _read_ppm(process, limit=limit, timeout=timeout, deadline=deadline, timeout_error=timeout_error)
+    except _ReadLimitError as exc:
+        dims = _ppm_dimensions(exc.head)
+        if dims is not None and dims != expected_size:
+            return None
+        raise
+    try:
+        got_w, got_h, _, _ = mask.parse_ppm(ppm)
+    except ValueError as exc:
+        raise MirrorError('unavailable', f'grim returned an invalid PPM: {exc}') from None
+    if (got_w, got_h) != expected_size:
+        return None
+    return ppm
 
 
 class _TimedCapture:
@@ -1866,13 +1967,14 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
 
     boxes, rows, visible = check_area() if window is None else ([], None, None)
     padded = [[u-2, v-2, w+4, h+4] for u, v, w, h in boxes]
-    options = target or ['-g', f'{x},{y} {width}x{height}']
+    options = list(target) if target else ['-g', f'{x},{y} {width}x{height}']
     scale = 1.0
     if max_size is not None:
         if type(max_size) is not int or not 320 <= max_size <= 3840:
             raise ValueError('max_size must be 320–3840')
         scale = min(4.0 if region is not None and max(width, height) <= 960 else 1.0, max_size / max(width, height))
         options += ['-s', str(scale)]
+    factor = _in_process_factor(width, height, max_size)
     dest.parent.mkdir(parents=True, exist_ok=True)
     from . import mask
     password, pw_status = mask.password_boxes(area, windows=rows, visible=visible, window=window)
@@ -1882,26 +1984,51 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     footprints = footprints_in_area(state) if window is None else []
     buffered = bool(marks or boxes or password or footprints)
     host.check_display()
-    if boxes:
-        start = time.monotonic()
-        process = _grim_stdout(options=options)
-        try:
-            ppm, _ = process.communicate(timeout=.4)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.communicate()
-            raise MirrorError('sensitive', 'masked capture took too long') from None
-        if time.monotonic() - start > .4:
+    through_png_timings = THROUGH_PNG_TIMINGS.get()
+    through_png_started = time.perf_counter() if through_png_timings is not None else None
+    ppm = None
+    crop_w, crop_h = width, height
+    # One masked-capture budget covers the raw attempt and any fallback (#150).
+    masked_start = time.monotonic()
+    if factor is not None:
+        crop_w = (width // factor) * factor
+        crop_h = (height // factor) * factor
+        raw_options = list(target) if target else ['-g', f'{x},{y} {crop_w}x{crop_h}']
+        expected_size = (width, height) if window is not None else (crop_w, crop_h)
+        timeout = .4 if boxes else 5.0
+        timeout_error = (('sensitive', 'masked capture took too long') if boxes
+                         else ('unavailable', 'grim capture timed out'))
+        ppm = _capture_unscaled_ppm(raw_options, expected_size, timeout=timeout,
+                                    deadline=masked_start + .4 if boxes else None,
+                                    timeout_error=timeout_error)
+        if ppm is not None and boxes and time.monotonic() - masked_start > .4:
             raise MirrorError('sensitive', 'masked capture took too long')
-        if process.returncode:
-            raise MirrorError('unavailable', 'grim capture failed')
-    else:
-        sink = ['-t', 'ppm', '-'] if buffered else ['-']
-        result = _capture_timed([*options, *sink], capture_output=True, text=False, timeout=30,
-                                stdin=subprocess.DEVNULL)
-        if result.returncode:
-            raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
-        ppm = result.stdout
+        if ppm is None:
+            factor = None
+            crop_w, crop_h = width, height
+    if factor is None:
+        if boxes:
+            start = masked_start
+            if time.monotonic() - start > .4:
+                raise MirrorError('sensitive', 'masked capture took too long')
+            process = _grim_stdout(options=options)
+            try:
+                ppm, _ = process.communicate(timeout=max(0, start + .4 - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise MirrorError('sensitive', 'masked capture took too long') from None
+            if time.monotonic() - start > .4:
+                raise MirrorError('sensitive', 'masked capture took too long')
+            if process.returncode:
+                raise MirrorError('unavailable', 'grim capture failed')
+        else:
+            sink = ['-t', 'ppm', '-'] if buffered else ['-']
+            result = _capture_timed([*options, *sink], capture_output=True, text=False, timeout=30,
+                                    stdin=subprocess.DEVNULL)
+            if result.returncode:
+                raise MirrorError('unavailable', f'grim failed: {result.stderr.strip()[:300]}')
+            ppm = result.stdout
 
     def check_capture():
         if window is None:
@@ -1930,7 +2057,8 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
             raise MirrorError('stale_frame', 'desktop layout or window changed during capture')
 
     check_capture()
-    password_after, pw_status = mask.after_capture(area, password, pw_status, window=window)
+    capture_area = [x, y, crop_w, crop_h] if factor is not None else area
+    password_after, pw_status = mask.after_capture(capture_area, password, pw_status, window=window)
     if password_after and not buffered:
         raise MirrorError('sensitive', 'a password field appeared during capture')
     if window is None:
@@ -1939,18 +2067,40 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
             raise MirrorError('sensitive', 'the preview became visible during capture')
         footprints += after
     excluded = padded + password_after + footprints
-    if excluded:
-        ppm = mask.paint_ppm(ppm, excluded, area)
     if boxes:
         extra['masked'] = [{'class': '<withheld>', 'box': box} for box in boxes]
-    if marks:
-        pixels, extra['marks'] = _marked_capture(ppm, area, window, marks, excluded)
-        pw, ph = struct.unpack('>II', pixels[:8])
-        ppm = f'P6\n{pw} {ph}\n255\n'.encode() + pixels[8:]
+    if factor is not None:
+        if window is not None:
+            ppm = _crop_ppm(ppm, crop_w, crop_h)
         if excluded:
-            ppm = mask.paint_ppm(ppm, excluded, area)
-        check_capture()
-    dest.write_bytes(image.to_png(image.read_ppm(ppm)) if buffered else ppm)
+            ppm = mask.paint_ppm(ppm, excluded, capture_area, block=factor)
+        img = image.downscale(image.read_ppm(ppm, max_side=16384), factor)
+        if marks:
+            sw, sh = struct.unpack('>II', img[:8])
+            scaled_ppm = f'P6\n{sw} {sh}\n255\n'.encode() + img[8:]
+            pixels, extra['marks'] = _marked_capture(scaled_ppm, capture_area, window, marks, excluded)
+            pw, ph = struct.unpack('>II', pixels[:8])
+            scaled_ppm = f'P6\n{pw} {ph}\n255\n'.encode() + pixels[8:]
+            if excluded:
+                scaled_ppm = mask.paint_ppm(scaled_ppm, excluded, capture_area, block=1)
+            check_capture()
+            img = image.read_ppm(scaled_ppm)
+        png_bytes = image.to_png(img, level=1)
+        scale = 1 / factor
+    else:
+        if excluded:
+            ppm = mask.paint_ppm(ppm, excluded, capture_area)
+        if marks:
+            pixels, extra['marks'] = _marked_capture(ppm, capture_area, window, marks, excluded)
+            pw, ph = struct.unpack('>II', pixels[:8])
+            ppm = f'P6\n{pw} {ph}\n255\n'.encode() + pixels[8:]
+            if excluded:
+                ppm = mask.paint_ppm(ppm, excluded, capture_area)
+            check_capture()
+        png_bytes = image.to_png(image.read_ppm(ppm), level=1) if buffered else ppm
+    if through_png_started is not None:
+        through_png_timings.append((time.perf_counter() - through_png_started) * 1000)
+    dest.write_bytes(png_bytes)
     if track_layout:
         extra['_layout'] = layout
         if window is not None:
@@ -1960,7 +2110,7 @@ def screenshot(dest: Path, output: str | None = None, region=None, max_size=None
     if window is not None and holds_grant(state):
         note_preview(window, state['generation'])
     return {'path': str(dest), 'generation': state.get('generation', 0), 'owner': state.get('owner', 'off'),
-            'width': image_width, 'height': image_height, 'region': [x, y, width, height],
+            'width': image_width, 'height': image_height, 'region': capture_area,
             'output': name, 'scale': scale, 'password_fields': pw_status, **extra}
 
 
@@ -1973,33 +2123,34 @@ def _grim_stdout(stable=None, scale=None, *, options=None):
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
-def _read_ppm(process):
-    deadline = time.monotonic() + 5
-    limit = 8 * 1024 * 1024
+def _read_ppm(process, *, limit=8 * 1024 * 1024, timeout=5.0, deadline=None,
+              timeout_error=('unavailable', 'grim capture timed out')):
+    if deadline is None:
+        deadline = time.monotonic() + timeout
     data = bytearray()
     try:
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
-                raise MirrorError('unavailable', 'grim capture timed out')
+                raise MirrorError(*timeout_error)
             chunk = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(data)))
             if not chunk:
                 break
             data.extend(chunk)
             if len(data) > limit:
-                raise MirrorError('unavailable', 'grim capture exceeds 8 MiB')
+                raise _ReadLimitError('unavailable', f'grim capture exceeds {limit} bytes', bytes(data[:128]))
         try:
             code = process.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired as exc:
-            raise MirrorError('unavailable', 'grim capture timed out') from exc
+            raise MirrorError(*timeout_error) from exc
         if code:
             raise MirrorError('unavailable', 'grim capture failed')
         return bytes(data)
     finally:
+        process.stdout.close()
         if process.poll() is None:
             process.kill()
             process.wait()
-        process.stdout.close()
 
 
 def comparison_capture(window: str, max_size: int = 1280) -> tuple[dict, bytes, bytes]:
@@ -2010,21 +2161,48 @@ def comparison_capture(window: str, max_size: int = 1280) -> tuple[dict, bytes, 
     layout = _live_pointer_layout()
     before = _window_capture(window)
     rect = tuple(before['region'])
-    _, _, width, height = rect
+    x, y, width, height = rect
     scale = min(1.0, max_size / max(width, height))
+    factor = _in_process_factor(width, height, max_size)
     from . import mask
     boxes, pw_status = mask.password_boxes(rect, window=window)
-    ppm = _read_ppm(_grim_stdout(before['stable_id'], scale))
+    through_png_timings = THROUGH_PNG_TIMINGS.get()
+    if factor is not None:
+        host.check_display()
+    through_png_started = time.perf_counter() if through_png_timings is not None else None
+    if factor is not None:
+        ppm = _capture_unscaled_ppm(['-T', before['stable_id']], (width, height))
+        if ppm is None:
+            factor = None
+            ppm = _read_ppm(_grim_stdout(before['stable_id'], scale))
+    else:
+        ppm = _read_ppm(_grim_stdout(before['stable_id'], scale))
     after = _window_capture(window)
     if after != before or _live_pointer_layout() != layout:
         raise MirrorError('unavailable', 'window changed during capture')
     try:
-        boxes, pw_status = mask.after_capture(rect, boxes, pw_status, window=window)
-        img = image.read_ppm(mask.paint_ppm(ppm, boxes, rect) if boxes else ppm)
+        if factor is not None:
+            crop_w = (width // factor) * factor
+            crop_h = (height // factor) * factor
+            capture_rect = (x, y, crop_w, crop_h)
+            ppm = _crop_ppm(ppm, crop_w, crop_h)
+            boxes, pw_status = mask.after_capture(capture_rect, boxes, pw_status, window=window)
+            if boxes:
+                ppm = mask.paint_ppm(ppm, boxes, capture_rect, block=factor)
+            img = image.downscale(image.read_ppm(ppm, max_side=16384), factor)
+            scale = 1 / factor
+        else:
+            capture_rect = rect
+            boxes, pw_status = mask.after_capture(rect, boxes, pw_status, window=window)
+            img = image.read_ppm(mask.paint_ppm(ppm, boxes, rect) if boxes else ppm)
     except ValueError as exc:
         raise MirrorError('unavailable', f'grim returned an invalid PPM: {exc}') from None
     image_width, image_height = struct.unpack('>II', img[:8])
     if not 0 < image_width <= max_size or not 0 < image_height <= max_size:
         raise MirrorError('unavailable', 'grim returned invalid PPM dimensions')
-    return {**before, '_target': before, '_layout': layout, 'width': image_width,
-            'height': image_height, 'scale': scale, 'password_fields': pw_status}, image.to_png(img), img
+    png = image.to_png(img, level=1)
+    if through_png_started is not None:
+        through_png_timings.append((time.perf_counter() - through_png_started) * 1000)
+    return {**before, 'region': list(capture_rect), '_target': before, '_layout': layout,
+            'width': image_width, 'height': image_height, 'scale': scale,
+            'password_fields': pw_status}, png, img

@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 
 from test_capture_password import decode_png_rgb, make_ppm
 from test_invariants import Base, grant
+from test_image import raw_capture
 from ai_mirror import a11y, control, events, host, image, mask, mcp, ocr
 
 
@@ -153,3 +154,61 @@ class Masking(Base):
         expected = image.fill(expected, [120, 8, 8, 8])
         self.assertEqual(image.read_ppm(self.ocr_input), expected)
         self.assertEqual(self.dest.read_bytes(), image.to_png(expected))
+
+    def test_paint_ppm_block_rounds_outward_for_off_grid_pixel(self):
+        ppm = make_ppm(12, 12, (200, 150, 100))
+        rect = (100, 200, 12, 12)
+        # One-pixel box at relative (5, 7) with block=3 -> rounds outward to [3, 6) x [6, 9).
+        painted = mask.paint_ppm(ppm, [(105, 207, 1, 1)], rect, block=3)
+        w, h, _maxval, offset = mask.parse_ppm(painted)
+        pixels = painted[offset:]
+        for y in range(h):
+            for x in range(w):
+                idx = (y * w + x) * 3
+                rgb = (pixels[idx], pixels[idx + 1], pixels[idx + 2])
+                if 3 <= x < 6 and 6 <= y < 9:
+                    self.assertEqual(rgb, (0, 0, 0), f'expected black at ({x}, {y})')
+                else:
+                    self.assertEqual(rgb, (200, 150, 100), f'unexpected black at ({x}, {y})')
+
+    def test_masked_budget_covers_raw_attempt_and_fallback(self):
+        from test_capture_password import FakeGrimProcess
+
+        self.private = dict(address='0xa', private='password', workspace='1', at=[10, 10],
+                            size=[10, 10], floating=False, pinned=False, fullscreen=0)
+        self.rows[:] = [self.private]
+        monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 640, 'h': 480, 'scale': 1}]
+        now = [0.0]
+
+        def raw(*a, **kw):
+            now[0] = .3
+            return FakeGrimProcess(make_ppm(320, 240))
+
+        def legacy_done(timeout):
+            self.assertLessEqual(timeout, .1 + 1e-9)
+            now[0] = .6
+            return make_ppm(320, 240), b''
+        legacy = Mock(returncode=0)
+        legacy.communicate.side_effect = legacy_done
+        # The raw attempt is timely (0.3 s) but has the wrong size; the fallback may not start a new 0.4 s budget.
+        with patch.object(host, 'monitors', return_value=monitors), \
+                raw_capture(raw), \
+                patch.object(control.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(control, '_grim_stdout', return_value=legacy):
+            with self.assertRaisesRegex(control.MirrorError, 'sensitive'):
+                control.screenshot(self.dest, region=[0, 0, 640, 480], max_size=320)
+        self.assertFalse(self.dest.exists())
+
+    def test_downscaled_masked_capture_times_out_at_0_4s(self):
+        from test_capture_password import FakeGrimProcess
+
+        self.private = dict(address='0xa', private='password', workspace='1', at=[10, 10],
+                            size=[10, 10], floating=False, pinned=False, fullscreen=0)
+        self.rows[:] = [self.private]
+        monitors = [{'id': 1, 'name': 'DP-1', 'x': 0, 'y': 0, 'w': 640, 'h': 480, 'scale': 1}]
+        with patch.object(host, 'monitors', return_value=monitors), \
+                raw_capture(lambda *a, **kw: FakeGrimProcess(make_ppm(640, 480))), \
+                patch.object(control.time, 'monotonic', side_effect=[0.0, 0.401]):
+            with self.assertRaisesRegex(control.MirrorError, 'sensitive'):
+                control.screenshot(self.dest, region=[0, 0, 640, 480], max_size=320)
+        self.assertFalse(self.dest.exists())
