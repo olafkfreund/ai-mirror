@@ -198,6 +198,9 @@ Revert the merge commit: grim gets `-s` again and replies return to grim's PNG. 
 - 3: src/ai_mirror/measured.md
 - 3: `python3 -B -m unittest discover -s tests` → Ran 1052 tests, OK; `nix flake check` → exit 0; `nix build .#ai-mirror .#ai-mirror-input .#plugin .#ai-mirror-overlay` → exit 0; `nix run .#compositor-check` → exit 0
 - O1: src/ai_mirror/measured.md
+- O3: `PYTHONPATH=tests python3 -B -m unittest test_capture_password test_marks test_masking` → OK (final-PNG exact-black, mark label over a mask edge, shared 0.4 s budget)
+- O4: `PYTHONPATH=tests python3 -B -m unittest test_capture_seam` → OK
+- O5: `PYTHONPATH=tests python3 -B -m unittest test_window_capture test_capture_comparison` → OK (crop, scale 1/n, input mapping, 1.5x keeps size)
 
 ## Review triage
 
