@@ -180,6 +180,7 @@ Revert the merge commit: grim gets `-s` again and replies return to grim's PNG. 
   - One 0.4 s masked budget covers the raw attempt and any fallback.
   - The comparison `through_png_ms` starts after the display check.
 - Step 2, after step 3's OCR check (plan re-approval): the in-process path runs only for an exact factor 2, 3 or 4 (`longest == factor * max_size`), not `ceil(1 / scale)`. Step 2 gains a test that a 1.5x request keeps today's argv and size, and step 3 repeats the OCR check at an exact 2x request as well as the 1.5x one.
+- Step 3's OCR check ("the after lines contain the before lines") is not met at an exact 2x: the box mean is softer than grim's scaling. The owner accepted the softer image on 2026-12-19 (the `ocr` tool is unaffected) and chose to ship.
 
 ## Evidence
 - 1: `PYTHONPATH=tests python3 -B -m unittest test_image` → OK (14 tests); manager's independent check on 97x61 images with edge values, factors 2-4 → 0 mismatches against (sum + f²//2) // f²; 2560x1440 at factor 2 → 66 ms median
@@ -194,6 +195,9 @@ Revert the merge commit: grim gets `-s` again and replies return to grim's PNG. 
 - 2 (exact factors): `python3 -B -m unittest discover -s tests` → Ran 1052 tests, OK
 - O2 (exact factors, 836e504): `tests/measure_capture.py --server <master ebdaa67> --save before.json`, then `--server <branch> --baseline before.json` → 362.5 → 233.3 ms (0.644 of before; pass at ≤ 0.70): pass
 - 3 OCR (window captures, 1225x1384 fixed-text scratch window): 1.5x (max_size 922) → both builds 816x922, identical tesseract text; exact 2x (max_size 692) → both 612x692, after misreads more than before (before: "Domscaled", "inage"; after adds "si-mirror", "Passueord ficlds", "Lazy"). The box mean is softer than grim's own scaling; the `ocr` tool is unaffected (its own grim capture at -s 2). Returned to the owner
+- 3: src/ai_mirror/measured.md
+- 3: `python3 -B -m unittest discover -s tests` → Ran 1052 tests, OK; `nix flake check` → exit 0; `nix build .#ai-mirror .#ai-mirror-input .#plugin .#ai-mirror-overlay` → exit 0; `nix run .#compositor-check` → exit 0
+- O1: src/ai_mirror/measured.md
 
 ## Review triage
 

@@ -99,3 +99,40 @@ Measured 2026-12-18 on p620, Hyprland 0.57.0, under an owner-confirmed CLI grant
 - **One-shot captures.** Each `grim` is a `monitor` or `region` share, so the preview blinks off for each one, about 7 ms.
 - **The preview's own capture** of its toplevel is a `window` share (`screencastv2>>1,window,<title>`). Counting it hid the preview in a loop, so window shares are not counted.
 - `control off` removed the preview from the state and the overlay drew nothing.
+
+## Frame reuse stage 2: in-process downscale (#150)
+
+p620, Hyprland, both outputs 2560x1440 at scale 1, 30 calls a kind, same scratch window, 2026-12-19.
+Only an exact 2, 3 or 4x reduction takes the in-process path (the default 1280 on a 2560 output);
+every other size keeps `grim -s`. Gate: full-output screenshot `total_ms` median after <= 0.70 x before.
+
+Before (master ebdaa67):
+
+| Call kind | n | capture_ms median (min-max) | through_png_ms median | total_ms median (min-max) | share |
+|---|---:|---:|---:|---:|---:|
+| screenshot output (image=true) | 30 | 256.3 (242.6-268.5) | - | 362.5 (341.3-428.5) | 0.707 |
+| screenshot output (image=false) | 30 | 258.2 (245.0-276.8) | - | 361.5 (346.4-390.8) | 0.714 |
+| screenshot region 400x300 (image=true) | 30 | 97.1 (88.4-105.2) | - | 164.3 (150.2-172.9) | 0.591 |
+| screenshot region 400x300 (image=false) | 30 | 97.3 (87.1-106.5) | - | 164.8 (151.1-175.3) | 0.590 |
+| screenshot window (image=true) | 30 | 71.3 (62.7-78.9) | - | 133.9 (124.0-154.7) | 0.532 |
+| screenshot window (image=false) | 30 | 69.5 (61.8-78.6) | - | 135.3 (120.4-150.9) | 0.514 |
+| screenshot window compare=true | 30 | 32.5 (24.9-44.6) | - | 122.1 (112.9-154.3) | 0.266 |
+| wait --settled (1 probe) | 112 | 34.3 (25.0-43.6) | - | 99.5 (81.7-117.3) | 0.344 |
+
+After:
+
+| Call kind | n | capture_ms median (min-max) | through_png_ms median | total_ms median (min-max) | share |
+|---|---:|---:|---:|---:|---:|
+| screenshot output (image=true) | 30 | 57.9 (49.2-70.5) | 184.6 | 233.3 (216.0-326.8) | 0.248 |
+| screenshot output (image=false) | 30 | 61.4 (53.2-71.7) | 189.0 | 236.9 (218.2-254.8) | 0.259 |
+| screenshot region 400x300 (image=true) | 30 | 99.2 (84.1-111.0) | 125.0 | 163.8 (146.3-179.4) | 0.605 |
+| screenshot region 400x300 (image=false) | 30 | 98.8 (89.4-106.0) | 127.5 | 167.5 (157.5-195.7) | 0.590 |
+| screenshot window (image=true) | 30 | 70.6 (59.6-81.5) | 93.6 | 132.9 (115.2-169.6) | 0.532 |
+| screenshot window (image=false) | 30 | 70.6 (60.9-81.1) | 94.0 | 135.8 (122.6-175.3) | 0.520 |
+| screenshot window compare=true | 30 | 32.7 (24.8-40.7) | 85.3 | 112.0 (95.9-134.2) | 0.292 |
+| wait --settled (1 probe) | 110 | 36.4 (25.0-47.8) | - | 97.9 (81.4-120.5) | 0.372 |
+
+Result: 362.5 -> 233.3 ms, 0.644 of before: pass. Window and region calls do not change: their sizes are rarely
+an exact multiple. At exact 2x the box mean is softer than grim's scaling (tesseract misreads a few more words on a
+fixed-text window); the owner accepted that on 2026-12-19. The `ocr` tool is unaffected: it captures at `-s 2` itself.
+
