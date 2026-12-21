@@ -828,6 +828,234 @@ def check_ask(call):
             app.wait(timeout=5)
 
 
+# Issue #143: point rings a control for the person, and changes nothing else on the desktop.
+POINT_BUTTON = "Ring target"
+POINT_LABEL = f"Agent: {POINT_BUTTON}"
+RING = bytes.fromhex("202020")  # qml/Commons/Color.qml: appearance.selected
+HALO = bytes.fromhex("eeeeee")  # appearance.background: the ring's outline and the label's fill
+
+
+def show_point(title, label):
+    """A blue window with one magenta button, so neither ring colour is on screen without the overlay."""
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, Gtk
+
+    window = Gtk.Window(title=title)
+    window.set_decorated(False)
+    css = Gtk.CssProvider()
+    css.load_from_data(b"window { background: #3060a0; } button { background: magenta; color: white; "
+                       b"border: none; border-radius: 0; box-shadow: none; text-shadow: none; }")
+    Gtk.StyleContext.add_provider_for_screen(window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def received(_widget, event):
+        with (root / "point-input").open("a") as log:
+            log.write(f"{title}: {event.type.value_nick}\n")
+        return False
+
+    button = Gtk.Button(label=label)
+    button.set_size_request(160, 40)
+    for widget in (window, button):
+        widget.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.KEY_PRESS_MASK)
+        widget.connect("button-press-event", received)
+        widget.connect("key-press-event", received)
+    fixed = Gtk.Fixed()
+    fixed.put(button, 60, 120)
+    if title == "KeePassXC":
+        fixed.set_size_request(700, 480)
+        window.set_resizable(False)  # Hyprland floats fixed-size windows, over the tiled ones.
+    window.add(fixed)
+    window.show_all()
+    Gtk.main()
+
+
+def capture(region):
+    """An owner-side capture as a function from a global pixel to its colour."""
+    from ai_mirror import image
+
+    x, y, w, h = region
+    raw = subprocess.run(["grim", "-s", "1", "-t", "ppm", "-g", f"{x},{y} {w}x{h}", "-"],
+                         check=True, timeout=5, stdout=subprocess.PIPE).stdout
+    pixels = image.read_ppm(raw)
+    assert len(pixels) == 8 + w * h * 3, (region, len(pixels))
+
+    def rgb(px, py):
+        assert x <= px < x + w and y <= py < y + h, (px, py, region)
+        start = 8 + ((py - y) * w + px - x) * 3
+        return pixels[start:start + 3]
+
+    return rgb
+
+
+def point_mark(box):
+    """Shares of the expected pixels painted now: ring, halo and label fill, and dark label text."""
+    x, y, w, h = box
+    rgb = capture([x - 8, y - 8, w + 16, h + 48])
+    # Straight parts only: the corners are rounded and blended.
+    across, down = range(x + 10, x + w - 10), range(y + 8, y + h - 8)
+    ring = ([(i, j) for i in across for j in (y - 4, y - 3, y - 2, y + h + 1, y + h + 2, y + h + 3)]
+            + [(i, j) for j in down for i in (x - 4, x - 3, x - 2, x + w + 1, x + w + 2, x + w + 3)])
+    halo = [(i, j) for i in across for j in (y - 5, y + h + 4)] + [(i, j) for j in down for i in (x - 5, x + w + 4)]
+    # The label hangs 4 px below the ring; stay inside its border and its 8 px side padding.
+    label = [(i, j) for i in range(x + 4, x + 104) for j in range(y + h + 11, y + h + 27)]
+
+    def share(points, colour):
+        return round(sum(rgb(*point) == colour for point in points) / len(points), 3)
+
+    return {"ring": share(ring, RING), "halo": share(halo, HALO),
+            "label": share(label, HALO),
+            # Antialiased letters rarely reach the exact text colour, so count anything dark.
+            "text": round(sum(max(rgb(*point)) < 0x88 for point in label) / len(label), 3)}
+
+
+def mark_shown(box):
+    mark = point_mark(box)
+    return mark if min(mark["ring"], mark["halo"]) > 0.95 and mark["label"] > 0.4 and mark["text"] > 0.05 else None
+
+
+def mark_gone(box):
+    mark = point_mark(box)  # not the text: an empty workspace is dark there too
+    return mark["ring"] == mark["halo"] == mark["label"] == 0
+
+
+def desktop():
+    def query(name):
+        return json.loads(subprocess.check_output(["hyprctl", name, "-j"], text=True, timeout=2))
+
+    clients = sorted((c["address"], c["workspace"]["name"], c["at"], c["size"]) for c in query("clients"))
+    return {"clients": clients, "active": query("activewindow").get("address"), "cursor": query("cursorpos")}
+
+
+def check_point(call):
+    from ai_mirror import control, host
+
+    point_path = state_path.with_name("point.json")
+    apps = []
+
+    def show(title, label):
+        app = subprocess.Popen(["fixture-form", "show-point", title, label])
+        apps.append(app)
+        # By process: host.windows withholds a private window's title.
+        return wait_for(lambda: next((w for w in host.windows() if w["pid"] == app.pid), None),
+                        f"mapped {title} window")
+
+    def dispatch(expression):
+        subprocess.run(["hyprctl", "dispatch", expression], check=True, timeout=5, stdout=subprocess.DEVNULL)
+
+    def focus(address):
+        dispatch(host.window_dispatch("focus", address))
+        wait_for(lambda: active_window() == address, f"focus on {address}")
+
+    def point():
+        """Point once: the ring and label appear, and nothing else on the desktop changes."""
+        before = desktop()
+        assert mark_gone(box), "a mark was on screen before pointing"
+        reply = call("point", name=POINT_BUTTON)
+        assert reply["found"] is True and (reply["box"], reply["label"]) == (box, POINT_LABEL), (reply, box)
+        try:
+            mark = wait_for(lambda: mark_shown(box), "painted ring and label", timeout=2)
+        except AssertionError as exc:
+            raise AssertionError(f"{exc}: {point_mark(box)}, {control.now() - reply['until']:+.2f} s from until, "
+                                 f"{reply}, published {point_path.read_text()}, {desktop()}") from exc
+        after = desktop()
+        assert after == before, (before, after)
+        return reply, mark, after
+
+    def dismissed(description, act):
+        reply, mark, _ = point()
+        started = control.now()
+        act()
+        wait_for(lambda: mark_gone(box), f"no ring after {description}", timeout=1)
+        gone = control.now()
+        assert gone - started < 1 and gone < reply["until"] - 1, (started, gone, reply)
+        print(f"point: {description}: mark seen {mark}, gone {(gone - started) * 1000:.0f} ms later, "
+              f"{reply['until'] - gone:.1f} s before its TTL", flush=True)
+
+    state = owner("off")
+    assert state, "pointing must be tested without a grant"
+    try:
+        beside = show("Fixture beside", "Other button")["address"]
+        target = show("Fixture point", POINT_BUTTON)["address"]
+        focus(target)
+        rows = {w["address"]: w for w in host.windows()}
+        assert rows[target]["workspace"] == rows[beside]["workspace"], rows
+        home = rows[target]["workspace"]
+        monitor = host.monitor()
+
+        def painted():
+            """The button's box from its own pixels, independently of AT-SPI."""
+            (x, y), (w, h) = rows[target]["at"], rows[target]["size"]
+            rgb = capture([x, y, w, h])
+            magenta = [(i, j) for j in range(y, y + h) for i in range(x, x + w) if rgb(i, j) == b"\xff\x00\xff"]
+            if not magenta:
+                return None
+            xs, ys = zip(*magenta)
+            return [min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1]
+
+        box = wait_for(painted, "painted button")
+        assert box[2:] == [160, 40], box
+        wait_for(lambda: call("a11y_find", name=POINT_BUTTON)["nodes"], "button on the accessibility bus")
+
+        # Left alone, the mark lives its whole TTL. This also proves nothing else dismisses it early.
+        reply, mark, unchanged = point()
+        print(f"point: ring and label painted around {box} on {monitor['name']}: {mark}", flush=True)
+        print(f"point: {len(unchanged['clients'])} clients, active window and cursor unchanged: {unchanged}", flush=True)
+        seen = 0
+        while True:
+            started = control.now()
+            gone = mark_gone(box)
+            finished = control.now()
+            if gone:
+                break
+            seen = started
+            assert finished < reply["until"] + 0.5, (finished, reply, point_mark(box))
+        assert seen > reply["until"] - 0.75, (seen, finished, reply)
+        assert finished < reply["until"] + 0.5, (finished, reply)
+        print(f"point: TTL: mark still painted {reply['until'] - seen:.2f} s before `until`, "
+              f"gone {finished - reply['until']:+.2f} s from it", flush=True)
+
+        dismissed("a focus change on the same workspace", lambda: focus(beside))
+        assert {w["address"]: w["workspace"] for w in host.windows()}[beside] == home
+        assert home in host.visible_workspaces()
+        focus(target)
+
+        dismissed("a workspace switch", lambda: dispatch('hl.dsp.focus({ workspace = "7" })'))
+        assert "7" in host.visible_workspaces() and home not in host.visible_workspaces()
+        dispatch(f'hl.dsp.focus({{ workspace = "{home}" }})')
+        wait_for(lambda: home in host.visible_workspaces(), "the fixture workspace again")
+
+        # A private window over the button: a miss, word for word the reply for an absent name.
+        private = show("KeePassXC", "Vault entry")
+        (px, py), (pw, ph) = private["at"], private["size"]
+        assert px < box[0] + box[2] and box[0] < px + pw and py < box[1] + box[3] and box[1] < py + ph, (private, box)
+        previous, before = point_path.read_bytes(), desktop()
+        for name in (POINT_BUTTON, "Vault entry", "Zyxgy nowhere"):
+            reply = call("point", name=name)
+            assert reply == {"found": False}, (name, reply)
+            assert point_path.read_bytes() == previous, f"{name} published a mark"
+            time.sleep(0.4)  # longer than the overlay needs to paint a published point
+            assert mark_gone(box), name
+            print(f"point: private window over the button: {name!r} gives {json.dumps(reply)}, no mark", flush=True)
+        assert desktop() == before, (before, desktop())
+
+        # The same call succeeds once the private window is gone, so the window caused the miss.
+        app = apps.pop()
+        app.terminate()
+        app.wait(timeout=5)
+        wait_for(lambda: private["address"] not in {w["address"] for w in host.windows()}, "closed private window")
+        focus(target)
+        point()
+        assert owner("off") == state, (state, state_path.read_text())
+        assert not helper_states() and not (root / "point-input").exists(), "pointing sent input"
+        print("point: found again without the private window; no grant, no input helper, no key or click received",
+              flush=True)
+    finally:
+        for app in apps:
+            app.terminate()
+        for app in apps:
+            app.wait(timeout=5)
+
+
 # Issue #150: confirm toolkit events on the guest's private accessibility bus.
 def show_atspi():
     import gi
@@ -1043,6 +1271,18 @@ if sys.argv[1:] == ["check-ask"]:
     finally:
         a11y.release_bus()
     (root / "ask-passed").touch()
+    sys.exit(0)
+if sys.argv[1:2] == ["show-point"]:
+    show_point(*sys.argv[2:])
+    sys.exit(0)
+if sys.argv[1:] == ["check-point"]:
+    from ai_mirror import a11y
+    a11y.ensure_enabled()
+    try:
+        with connect("ordinary") as tool:
+            check_point(tool)
+    finally:
+        a11y.release_bus()
     sys.exit(0)
 if sys.argv[1:] in (["show-form"], ["show-decorated-form"]):
     show_form(sys.argv[1] == "show-decorated-form")

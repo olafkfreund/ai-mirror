@@ -15,9 +15,11 @@ from . import control, guard, host
 from .control import MirrorError
 from .input import encode, needs_window
 
-MUTATING = {'input', 'window', 'launch', 'a11y_act'}
+MUTATING = {'input', 'window', 'launch', 'a11y_act', 'speak'}
 # Ungated reads. An agent doing any of these lights the watching mark in the bar.
-OBSERVING = {'screenshot', 'windows', 'clipboard', 'a11y_tree', 'a11y_find', 'ocr', 'wait', 'watch', 'index', 'events', 'shell_state'}
+OBSERVING = {'screenshot', 'windows', 'clipboard', 'a11y_tree', 'a11y_find', 'ocr', 'wait', 'watch', 'index', 'events',
+             'shell_state', 'point'}
+POINT_TTL = 4.0  # seconds a point stays on screen
 UNATTENDED_POLICY = 'ai-mirror/unattended-enabled'
 
 
@@ -529,13 +531,19 @@ def _doctor_confirmation_helper(display: str | None) -> dict:
     # The same launcher can sit under an overlay loaded before the `ask` kind existed (#144): there
     # a risky action's question is never shown and lapses into a refusal. Read-only, like the path.
     try:
-        if 'ask' in shell.confirmation_kinds(display):
+        kinds = shell.confirmation_kinds(display)
+        if 'ask' in kinds:
             paths['ask'] = 'supported'
         else:
             paths.update(ask='unsupported', ask_reason='The running overlay cannot show the question asked '
                          f'before a risky action, so each one is refused after 30 seconds. {shell.OLD_OVERLAY}')
+        if 'point' in kinds:
+            paths['point'] = 'supported'
+        else:
+            paths.update(point='unsupported', point_reason='The running overlay cannot draw the ring that point '
+                         f'asks for, so nothing shows on screen. {shell.OLD_OVERLAY}')
     except PROBE_ERRORS as exc:
-        paths.update(ask='unknown', ask_reason=str(exc))
+        paths.update(ask='unknown', ask_reason=str(exc), point='unknown', point_reason=str(exc))
     if paths['dialog_path'] == paths['diagnostic_path']:
         return {'status': 'matching', **paths}
     return {'status': 'mismatch', **paths,
@@ -698,6 +706,50 @@ def _send_input(actions, lines, owners, window, generation, cancel, unattended, 
         return out, baseline
 
 
+def _point(args: dict, *, cancel=None, can_observe=None) -> dict:
+    """Ring one control for the human. A miss never says why: a reason would reveal a private window."""
+    from . import a11y, ocr, privacy
+    name = args.get('name')
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError('name must be the visible name or text of one control')
+    box, found, source = None, '', 'a11y'
+    windows, visible = host.windows(), host.visible_workspaces()
+    # enable=False: pointing only observes, so it must not switch the accessibility bus on.
+    nodes = a11y.find(name, args.get('role'), args.get('app'), 1, cancel=cancel, enable=False)['nodes']
+    node = nodes[0] if nodes else {}
+    if node.get('withheld'):
+        return {'found': False}     # a password field keeps its name and bounds; neither may leave
+    on_screen = {w['address'] for w in windows if w.get('workspace') in visible}
+    # A control on a hidden workspace has global bounds too, over whatever is shown there.
+    if 'bounds' in node and node.get('bounds_space') != 'toolkit' and node.get('window') in on_screen:
+        box, found = node['bounds'], node['name']
+    else:
+        source = 'ocr'
+        m = host.monitor()
+        try:
+            read = ocr.read([m['x'], m['y'], m['w'], m['h']], name, 1, capture_watch=args.get('_capture_watch'))
+        except MirrorError as exc:
+            if exc.code != 'sensitive':
+                raise
+            read = {'lines': []}
+        # Unverified masking could have left a password field's text readable.
+        lines = read['lines'] if read.get('password_fields') != 'not_checked' else []
+        if lines:
+            box, found = lines[0]['box'], lines[0]['text']
+    if box is None or privacy.refuse(tuple(box), windows, visible):
+        return {'found': False}
+    if cancel:
+        cancel.check()
+    label = 'Agent: ' + found[:60]
+    until = control.now() + POINT_TTL
+    # Last, so a policy withdrawn during the lookup leaves nothing on screen.
+    if can_observe is not None and not can_observe():
+        raise MirrorError('observation_denied', 'desktop observation is restricted')
+    if control._highlight_enabled():
+        control.atomic_write_json(control.root() / 'point.json', {'box': box, 'label': label, 'until': until})
+    return {'found': True, 'box': box, 'label': label, 'source': source, 'until': until}
+
+
 def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, can_observe=None,
         unattended: tuple[Path, str] | None = None) -> dict:
     args = args or {}
@@ -831,6 +883,8 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         from . import a11y
         gen = control.read_state().get('generation')
         return {**a11y.find(args.get('name'), args.get('role'), args.get('app'), args.get('limit', 20), cancel=cancel), 'generation': gen}
+    if op == 'point':
+        return _point(args, cancel=cancel, can_observe=can_observe)
     if op == 'browser_read':
         from . import browser
         if by != 'agent':
@@ -897,6 +951,9 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         # scripted input never lands while control is off.
         generation = _generation(args)
         control.require_agent(generation)
+        if op == 'speak':
+            from . import speech
+            return speech.say(args['text'], generation, cancel=cancel)
         if op == 'input':
             actions = args.get('actions')
             window = args.get('window')

@@ -21,6 +21,7 @@ Item {
   property var command: null        // the Widget's Command; one process at a time is plenty
   readonly property bool opened: request !== null
   readonly property bool playback: request !== null && typeof request.seconds === "number"
+  readonly property bool microphone: playback && request.source === "microphone"
   // An ask (#144): one risky action waits for a yes. It keeps the grant either way.
   readonly property bool asking: request !== null && typeof request.reason === "string"
   property bool ready: false
@@ -33,7 +34,7 @@ Item {
   function answer(mode, via, key, mods) {
     if (!command || !request) return
     if (playback) {
-      command.run(["_audio-ui", mode, String(request.id)])
+      command.run(["_audio-ui", mode, String(request.id), microphone ? "microphone" : "playback"])
       return
     }
     var argv = [asking ? "_ask-ui" : "control", mode, String(request.id), "--via", via]
@@ -120,7 +121,8 @@ Item {
 
           Text {
             width: parent.width
-            text: root.playback ? "Allow desktop playback capture?"
+            text: root.microphone ? "Allow microphone recording?"
+                : root.playback ? "Allow desktop playback capture?"
                 : root.asking ? "Let the agent do this?" : "Let an AI agent use this desktop?"
             color: root.appearance.foreground
             font { family: root.appearance.fontFamily; pixelSize: root.appearance.titleSize; bold: true }
@@ -142,6 +144,9 @@ Item {
             text: root.asking
                 ? root.request.reason + "\n\nNo, or no answer, means it is not done. The agent keeps control; "
                   + root.killKey + " takes it back.  ·  expires in " + root.secondsLeft + "s"
+                : root.microphone
+                ? "Record " + root.request.seconds + " seconds from the microphone. It hears everyone in the room. "
+                  + root.killKey + " stops it. This request expires in " + root.secondsLeft + "s."
                 : root.playback
                 ? "Capture " + root.request.seconds + " seconds of desktop playback, including other apps and calls. "
                   + root.killKey + " stops it. This request expires in " + root.secondsLeft + "s."

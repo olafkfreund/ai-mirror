@@ -682,7 +682,7 @@ def interactive_in(rect, deadline, *, window=None):
 
 
 def find(name: str | None = None, role: str | None = None, app: str | None = None, limit: int = 20,
-         *, deadline=None, cancel=None) -> dict:
+         *, deadline=None, cancel=None, enable: bool = True) -> dict:
     if not name and not role:
         raise ValueError('give name and/or role')
     matches, visited, deep = [], 0, False
@@ -694,7 +694,7 @@ def find(name: str | None = None, role: str | None = None, app: str | None = Non
     truncated = False
     try:
         for node_id, acc, level, Atspi, withheld, origin in _walk(
-                app, 64, deadline=deadline, cancel=cancel, role=role, use_collection=True):
+                app, 64, enable=enable, deadline=deadline, cancel=cancel, role=role, use_collection=True):
             visited += 1
             deep = deep or level >= CONTENT_DEPTH
             if withheld:

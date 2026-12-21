@@ -17,7 +17,7 @@ from test_shell_state import block, done
 LIST = ['qs', 'list', '--all']
 CALL = ['qs', 'ipc', '--pid', '42', 'call', 'ai-mirror', 'confirmationExecutable']
 KINDS = CALL[:-1] + ['confirmationKinds']
-ASKS = done('grant playback ask\n')
+ASKS = done('grant playback ask point\n')
 SELECTED = block('selected', 42, 'wayland/wayland-1')
 INHERITED = block('inherited', 43, 'wayland/wayland-9')
 
@@ -49,7 +49,8 @@ class ConfirmationDoctor(Base):
     def test_exact_match_uses_resolved_display_and_fixed_read_only_call(self):
         path = str(self.launcher.resolve())
         self.assertEqual(self.report(done(path + '\n')),
-                         {'status': 'matching', 'diagnostic_path': path, 'dialog_path': path, 'ask': 'supported'})
+                         {'status': 'matching', 'diagnostic_path': path, 'dialog_path': path, 'ask': 'supported',
+                          'point': 'supported'})
         self.assert_commands(LIST, CALL, LIST, KINDS)
         self.assertNotIn(tuple(CALL[-2:]), shell.READS.values())
         self.assertNotIn(tuple(KINDS[-2:]), shell.READS.values())
@@ -157,7 +158,7 @@ class ConfirmationDoctor(Base):
 
     def test_the_overlay_reports_its_kinds_from_a_read_only_function(self):
         qml = (self.launcher.parents[1] / 'plugin' / 'AgentOverlay.qml').read_text()
-        self.assertIn('function confirmationKinds(): string { return "grant playback ask" }', qml)
+        self.assertIn('function confirmationKinds(): string { return "grant playback ask point" }', qml)
 
     def test_missing_qs_and_timeouts_are_unverified(self):
         for replies, reason in (

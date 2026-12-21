@@ -183,7 +183,9 @@ account already has other ways to observe the desktop.
 
 | Tool | Purpose |
 |---|---|
+| `speak` (opt-in) | `text` (1–300 characters, no control characters) and the active `generation`. Says it aloud with local piper TTS and returns when playback ends. |
 | `audio_listen` (opt-in) | `seconds` (integer 1–5) and the active `generation`. Asks for a separate confirmation and returns an in-memory WAV of the current desktop playback mix. |
+| `microphone_listen` (opt-in) | `seconds` (integer 1–5) and the active `generation`. Asks for a separate confirmation and returns an in-memory WAV from the default microphone. Never over unattended SSH. |
 | `status` | owner, generation, observation mode and pending request state. When observation is allowed, includes monitors `{name,x,y,w,h,scale,focused}` |
 | `control` | `mode: agent\|off\|handoff` — `agent` asks the human; poll `status` until `owner` is `agent` or `off`. `handoff` takes `reason` and `limit` (see [Handing off](#handing-off-to-the-human)) |
 | `screenshot` | `output` (monitor name or `all`, default focused), `region [x,y,w,h]` global px (upscales up to 4× when the region's longest side is ≤960 px), `max_size` 320–3840 (default 1280; a reduction of 2–4× on a host whose outputs are all at scale 1 reports `scale` as 1/n and a `region` cropped down to whole n×n blocks, at most n−1 px at the right and bottom edges), `image`, `window` (address from `windows`: that window only, even on a hidden workspace; not with `output` or `region`). A window capture adds `window`, `visible`, `view_only` and `note` to the frame. `view_only` is true on a hidden workspace or under another window: `input` with that frame is refused (`invalid`), so switch to it and take a fresh screenshot. Do not work out global coordinates from a view-only frame's `region` and send them with `generation`: on a hidden workspace they point at whatever is on screen there. Layer surfaces (a menu, a notification) over a visible window do not make it view-only, and the image does not show them. Refused (`sensitive`) when that window is itself private, hidden or not; `invalid` for an unknown address. `marks: true` numbers the visible controls (from accessibility) as `e1…eN`, at most 200, and draws them on the image; `marks: "ocr"` adds OCR lines for windows without accessible controls. The frame lists `marks: {id: {box, role, name}}`; names are data. `mask_private` (default true) blacks out a private tiled window instead of refusing. See [private windows during a capture](#private-windows-during-a-capture) |
@@ -355,6 +357,26 @@ While a watch runs, the frame shows "Watching for <kind> · N min left". The
 person at the keyboard stops it with the kill switch, `ai-mirror control off`,
 or `ai-mirror watch cancel`; `ai-mirror watch status` prints the record. Only an
 MCP server can start one.
+
+### Pointing at a control
+
+`point` shows the person at the keyboard where a control is. It draws a ring
+and a label around the control for 4 seconds and changes nothing else: no
+input, no focus change, and no control grant needed. `name` matches an
+accessible name first, then text on the focused monitor; `role` and `app` narrow
+the accessible search.
+
+The ring clears after 4 seconds, or sooner when the active window or workspace
+changes. The label is always the control's own text with an `Agent:` prefix;
+the caller cannot choose it. `found: false` means the control is absent or that
+it was withheld (a private window, a password field, a control on a workspace
+that is not shown, or text whose password masking could not be checked), and
+the reply never says which. When observation policy does not allow the read,
+the call fails with `observation_denied` instead. With `ai-mirror observation --highlight off`
+the call still answers, but nothing is drawn.
+
+An overlay started before this release cannot draw the ring: `ai-mirror doctor`
+reports `"point": "unsupported"`. Run `omarchy-restart-shell` to load the new one.
 
 ### Comparing window captures
 
@@ -614,6 +636,41 @@ the sample.
 The TypeScript MCP client `@modelcontextprotocol/client` 2.4.0 decoded synthetic
 WAV results over stdio in legacy and 2026-07-28 modes. Availability to a model
 depends on the host application's handling of audio content.
+
+### Microphone
+
+The microphone is a second opt-in on top of playback capture: set
+`programs.ai-mirror.audio.microphone.enable = true` as well as
+`audio.enable` (the module refuses the microphone alone), then reconnect the
+MCP client. `microphone_listen` records the default PipeWire source, which hears
+everyone in the room, not just the person at the keyboard.
+
+Each request asks the person at the desktop separately. The dialog says
+"Allow microphone recording?". While it records, the frame shows a
+"Recording microphone" badge on an urgent fill. The kill switch or
+`ai-mirror control off` stops it. The sample has the same shape as
+`audio_listen` and exists only in memory. An unattended SSH session never sees
+the tool and is refused if it calls it, since nobody is there to answer.
+Monitor sources and virtual sources (`Audio/Source/Virtual`) are refused.
+
+## Speech
+
+Set `programs.ai-mirror.speech.enable = true` and reconnect the MCP client to
+add the `speak` tool. It uses local piper TTS with the `en_US-lessac-medium`
+voice, pinned to one revision of `rhasspy/piper-voices`. For a different
+voice, set `speech.voice` to a piper `.onnx` file with its `.onnx.json` beside
+it. The `ai-mirror-with-speech` flake package enables the default voice.
+
+`speak` needs the control grant, like `input`, and nothing else. Unattended SSH
+grants may speak, since speech does not listen to the room. While it
+plays, the frame shows an "Agent speaking" badge. Revoking control, the kill
+switch or a client cancel stops it mid-sentence.
+
+Limits: 300 characters per call, 30 s of audio, 40 s per call in all, one
+utterance at a time on the host (otherwise `busy` with a retry hint), and 10
+a minute per server process. The audit log records `speak` with the text before
+playback and `speak_end` with `done`, `stopped` or `failed` afterwards. From the
+CLI: `ai-mirror speak --generation N "text"`.
 
 ## Accessibility per toolkit
 

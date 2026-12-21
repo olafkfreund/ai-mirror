@@ -346,6 +346,7 @@ class A11yConfirm(Base):
 
         timed_out = FakeRecorder(available=True, return_none=True)
         fallback = self._run_act(timed_out)
+        fallback['waited_ms'] = baseline['waited_ms']   # real elapsed time: 0 or 1 ms under load (#167)
         self.assertEqual(json.dumps(fallback, sort_keys=True),
                          json.dumps(baseline, sort_keys=True))
         self.assertEqual(len(timed_out.subscribed), 1)

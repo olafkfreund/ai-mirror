@@ -149,6 +149,8 @@ programs.ai-mirror = {
   # killSwitch = "SUPER + SHIFT + ESCAPE";
   # a11y.enable = true;   # GTK/Qt accessibility so a11y_* tools see your apps
   # ocr.languages = [ "eng" "deu" ];  # add German OCR
+  # audio.enable = true;             # consent-gated desktop playback samples
+  # audio.microphone.enable = true;  # also the microphone; it hears the room
 };
 ```
 

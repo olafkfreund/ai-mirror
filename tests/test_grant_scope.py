@@ -192,7 +192,8 @@ class GrantScopeDriven(Base):
                     'width': 1, 'height': 1, 'region': [0, 0, 1, 1], 'output': 'test'}
 
         for target, stubs in (
-            (host, {'ctl': AssertionError('unexpected Hyprland read')}),
+            (host, {'ctl': AssertionError('unexpected Hyprland read'),
+                    'monitor': {'x': 0, 'y': 0, 'w': 1, 'h': 1}}),
             (subprocess, {name: AssertionError('unexpected subprocess') for name in ('run', 'Popen')}),
             (a11y, {'_atspi': AssertionError('unexpected AT-SPI read'),
                     'tree': {'nodes': []}, 'find': {'nodes': []}, 'act': {'ok': True}}),
@@ -202,7 +203,7 @@ class GrantScopeDriven(Base):
             (mcp, {'FRAME_NUMBER': 0, 'FRAMES': {}, 'A11Y_NODES': {}, '_a11y_generation': None}),
             (events, {'RUNNING': True, 'CONNECTED': True}),
             (browser, {'enabled': True, 'read': {}}),
-            (herdr, {'read': {}}), (ocr, {'read': {}}), (shell, {'state': {}}), (index, {'build': {}}),
+            (herdr, {'read': {}}), (ocr, {'read': {'lines': []}}), (shell, {'state': {}}), (index, {'build': {}}),
         ):
             for name, value in stubs.items():
                 if isinstance(value, Exception):
@@ -223,7 +224,7 @@ class GrantScopeDriven(Base):
             'screenshot': {'image': False}, 'windows': {}, 'shell_state': {}, 'events': {},
             'input': {'actions': [{'type': 'move', 'x': 1, 'y': 1}]},
             'window': {'action': 'focus', 'address': address}, 'launch': {'desktop_id': 'test.desktop'},
-            'clipboard': {'action': 'read'}, 'a11y_tree': {}, 'a11y_find': {'name': 'test'},
+            'clipboard': {'action': 'read'}, 'a11y_tree': {}, 'a11y_find': {'name': 'test'}, 'point': {'name': 'test'},
             'ocr': {'region': [0, 0, 1, 1]}, 'browser_read': {}, 'terminal_read': {'window': address},
             'a11y_act': {'node': '0.0', 'action': 'focus'}, 'audio_listen': {'seconds': 1},
         }

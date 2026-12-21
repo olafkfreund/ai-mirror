@@ -29,11 +29,15 @@ def observer(directory, case):
     def emit(*rows):
         print('\n'.join(rows), flush=True)
 
-    source = 'fake-mic' if case == 'no-sink' else 'sink'
+    microphone = case.startswith('mic')
+    source = 'fake-mic' if case == 'no-sink' or microphone and case != 'mic-default-sink' else 'sink'
+    recorder_name = 'ai-mirror-microphone-fixture' if microphone else 'ai-mirror-playback-fixture'
     emit('A M 1', 'D 1 ' + hx(json.dumps({'name': source})), 'A N 2',
          f'N 2 102 {hx("sink")} {hx("Audio/Sink")} -', 'A P 3', f'P 3 103 {hx("2")} {hx("true")} o',
          'A N 6', f'N 6 106 {hx("fake-mic")} {hx("Audio/Source")} -',
-         'A P 7', f'P 7 107 {hx("6")} - o')
+         'A P 7', f'P 7 107 {hx("6")} {hx("true") if case == "mic-monitor" else "-"} o')
+    if case == 'mic-duplicate':
+        emit('A N 8', f'N 8 108 {hx("fake-mic")} {hx("Audio/Source")} -')
     linked = False
     while True:
         if not linked and (directory / 'pid').exists():
@@ -41,9 +45,10 @@ def observer(directory, case):
             if not pid:
                 continue
             emit('A C 10', f'C 10 110 {hx(pid)}',
-                 'A N 11', f'N 11 111 {hx("ai-mirror-playback-fixture")} {hx("Stream/Input/Audio")} {hx("10")}',
+                 'A N 11', f'N 11 111 {hx(recorder_name)} {hx("Stream/Input/Audio")} {hx("10")}',
                  'A P 12', f'P 12 112 {hx("11")} - i',
-                 'A L 13', 'L 13 113 6 7 11 12' if case == 'wrong-link' else 'L 13 113 2 3 11 12')
+                 'A L 13', 'L 13 113 6 7 11 12' if case == 'wrong-link' or microphone and case != 'mic-sink-monitor'
+                 else 'L 13 113 2 3 11 12')
             (directory / 'linked').touch()
             linked = True
         if (directory / 'change').exists():
@@ -51,6 +56,8 @@ def observer(directory, case):
                 emit('A L 18', 'R 18')
             elif case == 'switch':
                 emit('D 1 ' + hx('{"name":"fake-mic"}'))
+            elif case == 'mic-switch':
+                emit('D 1 ' + hx('{"name":"other-mic"}'))
             else:
                 emit('R 2')
             (directory / 'change').unlink()
@@ -90,7 +97,9 @@ class CaptureTests(unittest.TestCase):
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if observer else subprocess.PIPE,
                                      bufsize=0)
             self.children.append(child)
-            if not observer:
+            if observer:
+                self.observer_argv = argv
+            else:
                 self.argv = argv
                 (self.directory / 'temp-pid').write_text(str(child.pid))
                 (self.directory / 'temp-pid').rename(self.directory / 'pid')
@@ -101,6 +110,15 @@ class CaptureTests(unittest.TestCase):
     def sample(self, check=lambda: None, cancel=None):
         with ExitStack() as scope:
             wav, verify = playback.capture(1, 'fixture', check, cancel, scope)
+            verify()
+            return wav
+
+    def microphone(self, case='mic'):
+        self.case = case
+        with ExitStack() as scope:
+            wav, verify = playback.capture(1, 'fixture', lambda: None, None, scope, 'microphone')
+            if case == 'mic-switch':
+                (self.directory / 'change').touch()
             verify()
             return wav
 
@@ -156,6 +174,42 @@ class CaptureTests(unittest.TestCase):
             self.sample()
         self.assert_reaped()
 
+    def test_microphone_records_the_default_source(self):
+        with wave.open(io.BytesIO(self.microphone()), 'rb') as wav:
+            self.assertEqual((wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getnframes()),
+                             (1, 2, 16000, 16000))
+        self.assertEqual(self.observer_argv[1:], ['default.audio.source'])
+        self.assertEqual(self.argv[self.argv.index('--target') + 1], '106')
+        properties = json.loads(self.argv[self.argv.index('--properties') + 1])
+        self.assertEqual(properties, {'node.name': 'ai-mirror-microphone-fixture', 'node.dont-fallback': True,
+                                      'node.dont-reconnect': True, 'node.dont-move': True})
+        self.assert_reaped()
+
+    def test_microphone_refuses_any_other_link(self):
+        for case, reason in (('mic-monitor', 'not from the approved input source'),
+                             ('mic-sink-monitor', 'other than the approved input source')):
+            with self.subTest(case=case):
+                # Each fake graph signals through files, so it needs a clean directory.
+                for name in ('pid', 'linked'):
+                    (self.directory / name).unlink(missing_ok=True)
+                with self.assertRaisesRegex(control.MirrorError, reason):
+                    self.microphone(case)
+                self.assert_reaped()
+
+    def test_microphone_needs_one_live_default_source(self):
+        for case in ('mic-duplicate', 'mic-default-sink'):
+            with self.subTest(case=case):
+                with self.assertRaisesRegex(control.MirrorError, 'not a unique live Audio/Source'):
+                    self.microphone(case)
+                self.assertIsNone(self.argv)
+                self.assert_reaped()
+
+    def test_microphone_change_before_delivery_fails(self):
+        with self.assertRaisesRegex(control.MirrorError, 'input source'):
+            self.microphone('mic-switch')
+        self.assertIsNotNone(self.argv)
+        self.assert_reaped()
+
     def test_short_read_fails(self):
         self.case = 'short'
         with self.assertRaisesRegex(control.MirrorError, 'short sample'):
@@ -200,7 +254,7 @@ def stdio_fixture(directory, case):
         (directory / name).touch()
 
     @contextmanager
-    def consent(seconds, generation, cancel):
+    def consent(seconds, generation, cancel, *source):
         marker('consent')
         try:
             if case == 'confirmation-wait':
@@ -213,7 +267,7 @@ def stdio_fixture(directory, case):
     def visible(request_id, generation, cancel):
         cancel.check()
 
-    def sample(seconds, request_id, check, cancel, scope):
+    def sample(seconds, request_id, check, cancel, scope, *source):
         marker('recording')
         if case == 'capture-wait':
             cancel.wait(3)
@@ -233,10 +287,11 @@ def stdio_fixture(directory, case):
 
 
 class AudioStdio(unittest.TestCase):
-    def start(self, case='okay', *, enabled=True):
+    def start(self, case='okay', *, enabled=True, microphone=False):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.directory = Path(directory)
-        env = {'XDG_RUNTIME_DIR': directory, 'AI_MIRROR_AUDIO': '1' if enabled else '0'}
+        env = {'XDG_RUNTIME_DIR': directory, 'AI_MIRROR_AUDIO': '1' if enabled else '0',
+               'AI_MIRROR_MICROPHONE': '1' if microphone else '0'}
         process = subprocess.Popen([sys.executable, __file__, 'stdio', directory, case],
                                    env={**os.environ, **env}, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -266,8 +321,8 @@ class AudioStdio(unittest.TestCase):
         self.send('initialize', {'protocolVersion': version}, identifier=1)
         self.assertEqual(self.receive()['result']['protocolVersion'], version)
 
-    def call_audio(self, seconds=1):
-        self.send('tools/call', {'name': 'audio_listen', 'arguments': {'seconds': seconds, 'generation': 4}},
+    def call_audio(self, seconds=1, name='audio_listen'):
+        self.send('tools/call', {'name': name, 'arguments': {'seconds': seconds, 'generation': 4}},
                   identifier=2)
 
     def wait_for(self, marker):
@@ -333,6 +388,37 @@ class AudioStdio(unittest.TestCase):
         self.wait_for('closed')
         self.close()
 
+    def test_microphone_revoked_at_delivery_sends_no_audio(self):
+        self.start('delivery-refuse', microphone=True)
+        self.init()
+        self.call_audio(name='microphone_listen')
+        result = self.receive()['result']
+        self.assertTrue(result['isError'])
+        self.assertEqual([item['type'] for item in result['content']], ['text'])
+        self.wait_for('closed')
+        self.close()
+
+    def test_microphone_absent_from_legacy_revision_and_refused(self):
+        self.start(microphone=True)
+        self.init('2024-11-05')
+        self.send('tools/list', identifier=3)
+        self.assertNotIn('microphone_listen', {entry['name'] for entry in self.receive()['result']['tools']})
+        self.call_audio(name='microphone_listen')
+        self.assertEqual(self.receive()['error']['code'], -32602)
+        self.assertFalse((self.directory / 'consent').exists())
+        self.close()
+
+    def test_microphone_is_opt_in_separately_from_playback(self):
+        for microphone in (False, True):
+            with self.subTest(microphone=microphone):
+                self.start(microphone=microphone)
+                self.init()
+                self.send('tools/list', identifier=3)
+                names = {entry['name'] for entry in self.receive()['result']['tools']}
+                self.assertIn('audio_listen', names)
+                self.assertEqual('microphone_listen' in names, microphone)
+                self.close()
+
     def test_notification_cancels_while_consent_pending(self):
         self.start('confirmation-wait')
         self.init()
@@ -368,7 +454,21 @@ class AudioStdio(unittest.TestCase):
 def pipewire_fixture(case):
     """Run with the private Pulse-free graph from check_playback.sh."""
     original_wait = playback.Graph.wait
+    original_spawn = playback._spawn
+    microphone = case.startswith('microphone')
     relinked = False
+
+    def spawn(argv, *, observer=False):
+        # Aim the real recorder at the sink monitor while the microphone is the approved node.
+        if case == 'microphone-monitor' and not observer:
+            objects = json.loads(subprocess.check_output(['pw-dump'], timeout=2))
+            serial = next(row['info']['props']['object.serial'] for row in objects
+                          if row.get('info', {}).get('props', {}).get('node.name') == 'aim-fixture')
+            argv = list(argv)
+            argv[argv.index('--target') + 1] = str(serial)
+            position = argv.index('--properties') + 1
+            argv[position] = json.dumps({**json.loads(argv[position]), 'stream.capture.sink': True})
+        return original_spawn(argv, observer=observer)
 
     def watch(graph, check, cancel, deadline, *streams):
         nonlocal relinked
@@ -391,18 +491,24 @@ def pipewire_fixture(case):
                         '{"name":"aim-fake-mic"}', 'Spa:String:JSON'],
                        check=True, timeout=2, stdout=subprocess.DEVNULL)
     try:
-        with patch.object(playback.Graph, 'wait', watch), ExitStack() as scope:
-            sample, verify = playback.capture(1, 'isolated', lambda: None, None, scope)
+        with (patch.object(playback.Graph, 'wait', watch), patch.object(playback, '_spawn', spawn),
+              ExitStack() as scope):
+            sample, verify = playback.capture(1, 'isolated', lambda: None, None, scope,
+                                              *(('microphone',) if microphone else ()))
             verify()
-        assert case == 'positive', f'{case} returned audio'
+        assert case in ('positive', 'microphone'), f'{case} returned audio'
         with wave.open(io.BytesIO(sample), 'rb') as wav:
             assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getnframes()) == (1, 2, 16000, 16000)
             import struct
             assert max(struct.unpack('<16000h', wav.readframes(16000))) > 1500
-        print('positive: verified 16000 mono samples of the synthetic tone')
+        print(f'{case}: verified 16000 mono samples of the synthetic tone')
     except control.MirrorError as exc:
-        if case == 'positive':
+        if case in ('positive', 'microphone'):
             raise
+        if case == 'microphone-monitor':
+            assert 'other than the approved input source' in str(exc), exc
+            print(f'{case}: rejected without audio, {exc}')
+            return
         if case == 'brief-relink':
             # PipeWire can remove the brief link before the observer binds it.
             assert relinked and ('link' in str(exc).lower()
