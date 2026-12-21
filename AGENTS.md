@@ -38,6 +38,7 @@ owner-armed Hyprland session. See [Unattended SSH setup](docs/usage.md#unattende
 | `src/ai_mirror/measured.md` | Per-app a11y_act results; served only by `index --section measured` |
 | `src/ai_mirror/a11y.py` | AT-SPI via `gi.repository.Atspi`: tree, find, act |
 | `src/ai_mirror/audio.py`, `playback.py` | Consent-gated audio samples; `source` is `playback` (the default sink's monitor) or `microphone` (the default source, never a monitor or virtual source, never over unattended SSH) |
+| `src/ai_mirror/speech.py` | Local TTS for `speak`: piper → pw-play, polled against the grant; one at a time per host; audited |
 | `src/ai_mirror/ocr.py` | tesseract on a `grim` capture: lines with boxes in global px, fuzzy `find`; for windows a11y cannot see (RDP) |
 | `src/ai_mirror_input/ai_mirror_input.c` | Persistent wlr virtual pointer + virtual keyboard; `C` releases all; stdin EOF releases and exits |
 | `plugin/AgentConfirmDialog.qml` | The human's half of the gate: layer-shell dialog over everything, exclusive keyboard focus, keys in the first second deny; after that `A` allows (`ConfirmKeys.js`) |
@@ -169,7 +170,7 @@ leaves no icon and no gap.
   the human's bookmarks bar across the top of every frame.
 - Park the work on an empty workspace on a monitor the human is not using.
 
-**Speech.** `omarchy-voice`'s `elevenlabs.synth(text, config)` returns int16 mono
+**Speech.** For live use an agent calls `speak` (docs/usage.md#speech). For a recording, `omarchy-voice`'s `elevenlabs.synth(text, config)` returns int16 mono
 PCM; the key is `/run/agenix/api-elevenlabs`. Play into a `module-null-sink` the
 recorder captures, plus a `module-loopback` to `@DEFAULT_SINK@` so the room hears
 the take live — without it, silence and success look identical until the file is

@@ -136,6 +136,34 @@ Item {
     onTriggered: audioFile.reload()
   }
 
+  // Speech (#142): the record carries its own expiry, so a crashed speaker's badge clears on the clock.
+  property var speech: null
+  property real now: Date.now() / 1000
+  readonly property bool speaking: agent && speech !== null && speech.generation === controlState.generation
+                                   && speech.phase === "playing" && now < speech.expires
+
+  FileView {
+    id: speechFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/speech.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try { root.speech = JSON.parse(String(text() || "")) } catch (e) { root.speech = null }
+    }
+    onLoadFailed: root.speech = null
+  }
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.agent
+    onTriggered: {
+      root.now = Date.now() / 1000
+      if (root.speech === null) speechFile.reload()
+    }
+  }
+
   FileView {
     id: askFile
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/ask.json"
@@ -334,7 +362,7 @@ Item {
 
         Rectangle {
           anchors { top: parent.top; horizontalCenter: parent.horizontalCenter; topMargin: 4 }
-          visible: root.audioRecording || (root.standaloneIndicator && root.agent)
+          visible: root.audioRecording || root.speaking || (root.standaloneIndicator && root.agent)
           width: indicator.implicitWidth + 24
           height: indicator.implicitHeight + 12
           color: root.micRecording ? root.appearance.urgent : root.appearance.background
@@ -346,7 +374,8 @@ Item {
             id: indicator
             anchors.centerIn: parent
             text: (root.micRecording ? "Recording microphone"
-                   : root.audioRecording ? "Capturing desktop playback" : "AI agent in control")
+                   : root.audioRecording ? "Capturing desktop playback"
+                   : root.speaking ? "Agent speaking" : "AI agent in control")
                   + "  ·  " + root.killKey + " to stop"
             textFormat: Text.PlainText
             color: root.micRecording ? root.appearance.background : root.appearance.foreground
