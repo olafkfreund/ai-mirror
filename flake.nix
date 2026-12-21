@@ -37,7 +37,30 @@
         '';
       };
 
-      packagesFor = pkgs: languages: enableAudio:
+      # Pinned to a piper-voices commit; speech.voice replaces it.
+      defaultVoiceFor = pkgs:
+        let
+          base = "https://huggingface.co/rhasspy/piper-voices/resolve/496a42ec36e99a5b544de784a102fbbb35b9967d/en/en_US/lessac/medium";
+          onnx = pkgs.fetchurl { url = "${base}/en_US-lessac-medium.onnx"; hash = "sha256-Xv4J5pkCGHgnr2RuGm6dJp3udp+Yd9F7FrG0buqvAZ8="; };
+          json = pkgs.fetchurl { url = "${base}/en_US-lessac-medium.onnx.json"; hash = "sha256-7+GcQXvtBV8taZCCSMa6ZQ+hNbyGiw5quz2hgdq2kKA="; };
+        in
+        "${pkgs.runCommand "piper-voice-en_US-lessac-medium" { } ''
+          mkdir $out
+          cp ${onnx} $out/voice.onnx
+          cp ${json} $out/voice.onnx.json
+        ''}/voice.onnx";
+
+      # piper reads <voice>.json beside the model, so both go into one directory.
+      voiceDir = pkgs: voice:
+        assert lib.assertMsg (!(builtins.isPath voice) || builtins.pathExists (voice + ".json"))
+          "programs.ai-mirror.speech.voice: ${toString voice}.json must sit beside the voice";
+        pkgs.runCommand "piper-voice" { } ''
+          mkdir $out
+          cp ${voice} $out/voice.onnx
+          cp ${voice + ".json"} $out/voice.onnx.json
+        '';
+
+      packagesFor = pkgs: languages: enableAudio: speechVoice:
         let
           python = pythonFor pkgs;
           tesseract = tesseractFor pkgs languages;
@@ -80,6 +103,10 @@
                 --prefix GI_TYPELIB_PATH : ${lib.makeSearchPath "lib/girepository-1.0" [ pkgs.at-spi2-core pkgs.glib.out pkgs.gobject-introspection ]} \
                 --prefix PATH : ${lib.makeBinPath [ pkgs.wayland-utils ]} \
                 --suffix PATH : ${lib.makeBinPath (with pkgs; [ grim wl-clipboard systemd ])} \
+                ${if speechVoice == null then "--unset AI_MIRROR_SPEECH --unset AI_MIRROR_PIPER --unset AI_MIRROR_PIPER_VOICE" else
+                  "--set AI_MIRROR_SPEECH 1 --set AI_MIRROR_PIPER ${pkgs.piper-tts}/bin/piper"
+                  + " --set AI_MIRROR_PIPER_VOICE ${voiceDir pkgs speechVoice}/voice.onnx"
+                  + " --prefix PATH : ${lib.makeBinPath [ pkgs.pipewire ]}"} \
                 ${if enableAudio then ''
                   --set AI_MIRROR_AUDIO 1 \
                   --set AI_MIRROR_PLAYBACK_OBSERVER ${playbackObserverFor pkgs}/bin/ai-mirror-playback-observer \
@@ -286,8 +313,9 @@
       packages = lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (
         target:
         let targetPkgs = nixpkgs.legacyPackages.${target};
-        in packagesFor targetPkgs [ ] false // {
-          ai-mirror-with-audio = (packagesFor targetPkgs [ ] true).ai-mirror;
+        in packagesFor targetPkgs [ ] false null // {
+          ai-mirror-with-audio = (packagesFor targetPkgs [ ] true null).ai-mirror;
+          ai-mirror-with-speech = (packagesFor targetPkgs [ ] false (defaultVoiceFor targetPkgs)).ai-mirror;
         } // lib.optionalAttrs (target == system) { inherit compositor-check browser-reader-check; }
       );
 
@@ -295,7 +323,8 @@
         let
           cfg = config.programs.ai-mirror;
           targetPkgs = nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system};
-          inherit (packagesFor targetPkgs cfg.ocr.languages cfg.audio.enable) ai-mirror ai-mirror-overlay plugin cursor;
+          speechVoice = if !cfg.speech.enable then null else if cfg.speech.voice != null then cfg.speech.voice else defaultVoiceFor targetPkgs;
+          inherit (packagesFor targetPkgs cfg.ocr.languages cfg.audio.enable speechVoice) ai-mirror ai-mirror-overlay plugin cursor;
           hasNixarchy = options ? programs.nixarchy.plugins;
           integration =
             if cfg.integration == "auto" then
@@ -323,6 +352,12 @@
             browser.enable = lib.mkEnableOption "the ai-mirror reader for a dedicated Chromium profile";
             remote.unattended.enable = lib.mkEnableOption "the dedicated ai-mirror MCP launcher for owner-armed unattended control";
             audio.enable = lib.mkEnableOption "consent-gated MCP desktop playback capture";
+            speech.enable = lib.mkEnableOption "local text-to-speech for agents holding control";
+            speech.voice = lib.mkOption {
+              type = lib.types.nullOr lib.types.path;
+              default = null;
+              description = "Piper .onnx voice; its .onnx.json must sit beside it. null uses en_US-lessac-medium.";
+            };
             a11y.enable = lib.mkOption {
               type = lib.types.bool;
               default = true;
@@ -476,9 +511,50 @@
           '';
           installPhase = "touch $out";
         };
+        # Speech is off unless enabled; a custom voice is copied with its sidecar (#142).
+        speech-option =
+          let
+            wrapper = settings: lib.findFirst (p: (p.pname or "") == "ai-mirror") null ((lib.evalModules {
+              modules = [
+                self.homeManagerModules.default
+                {
+                  # Home Manager is not a flake input: stub the options the module writes.
+                  options.assertions = lib.mkOption { type = lib.types.listOf lib.types.unspecified; default = [ ]; };
+                  options.home = lib.mkOption {
+                    type = lib.types.submodule {
+                      freeformType = lib.types.lazyAttrsOf lib.types.anything;
+                      options.packages = lib.mkOption { type = lib.types.listOf lib.types.package; default = [ ]; };
+                    };
+                    default = { };
+                  };
+                  config = {
+                    _module.freeformType = lib.types.lazyAttrsOf lib.types.anything;
+                    _module.args.pkgs = pkgs;
+                    programs.ai-mirror = { enable = true; integration = "hyprland"; } // settings;
+                  };
+                }
+              ];
+            }).config.home.packages);
+            off = wrapper { };
+            default = wrapper { speech.enable = true; };
+            custom = wrapper { speech.enable = true; speech.voice = ./tests/fixtures/voice.onnx; };
+          in
+          pkgs.runCommand "ai-mirror-speech-option" { } ''
+            for v in AI_MIRROR_SPEECH AI_MIRROR_PIPER AI_MIRROR_PIPER_VOICE; do
+              grep -q "unset $v\b" ${off}/bin/ai-mirror
+            done
+            grep -q "AI_MIRROR_SPEECH='1'" ${default}/bin/ai-mirror
+            default_voice=$(grep -o "AI_MIRROR_PIPER_VOICE='[^']*'" ${default}/bin/ai-mirror | cut -d"'" -f2)
+            grep -q '"sample_rate": 22050' "$default_voice.json"
+            voice=$(grep -o "AI_MIRROR_PIPER_VOICE='[^']*'" ${custom}/bin/ai-mirror | cut -d"'" -f2)
+            case "$voice" in /nix/store/*-piper-voice/voice.onnx) ;; *) echo "custom voice not copied: $voice"; exit 1 ;; esac
+            cmp "$voice" ${./tests/fixtures/voice.onnx}
+            cmp "$voice.json" ${./tests/fixtures/voice.onnx.json}
+            touch $out
+          '';
         ocr-de =
           let
-            germanMirror = (packagesFor pkgs [ "deu" ] false).ai-mirror;
+            germanMirror = (packagesFor pkgs [ "deu" ] false null).ai-mirror;
             hyprctl = pkgs.writeShellScriptBin "hyprctl" ''
               case "$*" in
                 'clients -j'|'monitors -j') printf '[]\n' ;;

@@ -150,6 +150,7 @@ def _synthesize(argv, text, limit, generation, cancel, deadline):
             if len(pcm) > limit:
                 raise _unavailable(f'the text takes more than {MAX_PCM_SECONDS} s to say; shorten it')
         if piper.poll() != 0 or not pcm:
+            _check(generation, cancel)      # a revoked grant explains a killed child better
             raise _unavailable('the speech synthesizer failed')
     return pcm
 
@@ -168,6 +169,7 @@ def _play(argv, pcm, seconds, generation, cancel, overall):
         while player.poll() is None:
             _turn(generation, cancel, deadline)
         if player.poll() != 0:
+            _check(generation, cancel)
             raise _unavailable('audio playback failed')
 
 
