@@ -193,6 +193,41 @@ class Watch(Base):
         with patch.object(control, 'now', return_value=self.record()['expires_at'] + 1):
             self.assertEqual(self.ended()['result'], 'not_confirmed')
 
+    def test_a_probe_that_outlasts_the_policy_or_the_deadline_publishes_nothing(self):
+        self.true = True
+        allowed = [True]
+        for kind, reader, args in (('policy', self.asked, {}), ('deadline', self.asked, {})):
+            with self.subTest(kind=kind):
+                real = reader.side_effect
+
+                def read(*a, **k):
+                    if kind == 'policy':
+                        allowed[0] = False      # paused while the read was in flight
+                    return self.ask(*a)
+                reader.side_effect = read
+                expected = 'observation_denied'
+                if kind == 'deadline':
+                    allowed[0] = True
+                    expected = 'not_confirmed'
+                    late = patch.object(control, 'now', side_effect=self.late_clock())
+                    late.start()
+                    self.addCleanup(late.stop)
+                self.start(lambda: allowed[0], window_title='Inbox')
+                self.assertEqual(self.ended()['result'], expected)
+                reader.side_effect = real
+                if kind == 'deadline':
+                    late.stop()
+
+    def late_clock(self):
+        """Wall time that jumps past any expiry after the first two reads (start and the pre-probe check)."""
+        calls = [0]
+        base = time.time()
+
+        def now():
+            calls[0] += 1
+            return base if calls[0] <= 2 else base + 10_000
+        return now
+
     def test_reader_failure_and_unexpected_exception_are_unavailable(self):
         self.asked.side_effect = OSError('no socket')
         self.start(layer='panel')

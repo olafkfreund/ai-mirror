@@ -102,7 +102,17 @@ def _run(record: dict, spec: dict, cancel: threading.Event, can_observe) -> None
                 stopped = 'not_confirmed'
                 cancel.set()
                 return False
-            return probe(budget)
+            held = probe(budget)
+            # The read can outlast a policy change or a suspend; neither may publish what it saw.
+            if not allowed():
+                stopped = 'observation_denied'
+                cancel.set()
+                return False
+            if control.now() >= record['expires_at']:
+                stopped = 'not_confirmed'
+                cancel.set()
+                return False
+            return held
 
         return checked
 
