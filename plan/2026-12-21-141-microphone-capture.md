@@ -1,0 +1,225 @@
+---
+status: draft
+issue: 141
+spec: spec/2026-12-21-141-microphone-capture.md
+coders:
+  2: claude   # independent and heavy: playback.py and the C observer share no file with step 1, and pass tests/test_playback.py alone; Claude, so the Codex diff review is another provider
+  3: claude   # independent: QML wording and badge, checked by tests/test_agent_indicator.py alone
+tiers:
+  1: "heavy — consent and the gate: who may record the room, refusal over unattended SSH, one question at a time"
+  2: "heavy — privacy: link verification decides which device's audio is recorded"
+  3: "standard — QML wording and badge fill, with an indicator regression test"
+  4: "standard — wrapper flag and a home-manager option with an assertion, checked by nix flake check"
+  5: "light — documentation only"
+reviewers:
+  - codex       # plan review (agent-team default)
+  - codex-diff  # diff review; Codex implemented no step, so it does not share the implementers' blind spots
+files:
+  - plan/2026-12-21-141-microphone-capture.md
+  - src/ai_mirror/audio.py
+  - src/ai_mirror/mcp.py
+  - src/ai_mirror/playback.py
+  - src/playback-observer/main.c
+  - plugin/AgentConfirmDialog.qml
+  - plugin/AgentOverlay.qml
+  - flake.nix              # enableMicrophone wrapper flag and the audio.microphone.enable option
+  - tests/test_audio_consent.py
+  - tests/test_playback.py
+  - tests/test_agent_indicator.py
+  - tests/test_invariants.py
+  - docs/usage.md
+  - README.md
+  - AGENTS.md
+dependencies: []
+---
+
+# Plan: requested microphone capture
+
+A new MCP-only tool, `microphone_listen {seconds 1-5, generation}`. It is
+`audio_listen` (#103) pointed at the default PipeWire source, and it is
+listed only when the owner sets `programs.ai-mirror.audio.microphone.enable`
+(off by default, requires `audio.enable`). It reuses the `audio.json`
+consent request, with a new `source` field. That gives it per-request
+human consent, a 15 s timeout that denies, one question at a time, and
+holder, generation and instance binding. It also reuses the dialog, the
+`visible` indicator handshake and the cancel path. Only these differ:
+
+- the target node (`Audio/Source` from `default.audio.source`);
+- the link rule (non-monitor output ports of that source only);
+- the dialog and badge wording, and a filled urgent badge.
+
+Unattended SSH sessions never see the tool, and are refused if they call
+it. PCM stays in memory and is dropped on any exception. Nothing is
+written to disk, and there is no capture outside an approved call. No
+whisper transcript.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 a bounded microphone recording reaches the agent only after the human allows that request | tests/test_audio_consent.py (confirm, unanswered, deny, timeout, unattended refusal and hidden from tools/list); tests/test_playback.py source fixtures | pre-merge |
+| O2 a microphone-specific indicator shows while recording | tests/test_agent_indicator.py badge text and fill per source; dialog wording per source | pre-merge |
+| O3 revoke or deny stops capture at once and no audio reaches the agent | tests/test_audio_consent.py revocation mid-capture, lost indicator, deny discards the request | pre-merge |
+| O4 nothing reads the microphone without a request | tests/test_audio_consent.py guard test that playback._spawn is not reached without approval; tests/test_invariants.py pw-record only in playback.capture | pre-merge |
+
+## Steps
+
+1. **`src/ai_mirror/audio.py` and `src/ai_mirror/mcp.py`: the request and
+   the tool.**
+   - `audio.consent(seconds, generation, cancel=None, source='playback')`
+     (line 100). Validate that `source` is `'playback'` or `'microphone'`,
+     store it in the request dict (line 120), and let the denied and
+     expired error text name it ("microphone recording was denied").
+     `ui()`, `pending()` and `require_visible` stay unchanged.
+   - `mcp.py` line 130: append a `microphone_listen` tool with the same
+     schema as `audio_listen` when `AI_MIRROR_MICROPHONE == '1'`. The
+     description says it records the room.
+   - Add it to the reading set at line 525, next to `audio_listen`.
+   - Dispatch it at line 529 by sharing the `audio_listen` branch, which
+     passes `source` to `consent` and `capture`.
+   - In `_call_tool`, refuse `microphone_listen` with `not_owner` when
+     `unattended is not None`, before `consent` writes anything.
+   - In `tools/list` (line 711), leave it out when `self.unattended` is
+     set.
+   - Tests in `tests/test_audio_consent.py`, with capture stubbed:
+     - it returns audio only after `_audio-ui confirm`;
+     - unanswered, deny and timeout give `not_owner`;
+     - the request file has `source: microphone`;
+     - unattended calls are refused with no `audio.json` written, and the
+       tool is absent from the unattended `tools/list`;
+     - a revocation mid-capture (generation bump and cancel) returns no
+       audio content;
+     - a lost indicator gives `unavailable`;
+     - with `guard` armed, `playback._spawn` is never reached on deny or
+       timeout.
+   → verify by `python3 -m unittest tests.test_audio_consent -v`
+   Deps: none
+   Traps:
+   - Tests cannot reach the desktop: `guard.arm()` in `setUp`, and the
+     check stays on `playback._spawn`.
+   - Unexpected exceptions become `isError` results, never a dead server.
+   - Revocation publishes the generation before signaling; do not add
+     state reads under the lock that delay it.
+   - `audio_listen` behaviour and its tests stay unchanged.
+   Skills: none
+
+2. **`src/ai_mirror/playback.py` and `src/playback-observer/main.c`:
+   record the default source.**
+   - `main.c`: after `pw_init`, take an optional metadata key from
+     `argv[1]` (default `default.audio.sink`), and compare it in
+     `metadata()` (line 92) instead of the literal.
+   - `playback.py`: `capture(seconds, request_id, check, cancel, scope,
+     source='playback')` (line 235). For the microphone it:
+     - spawns the observer with `default.audio.source`;
+     - replaces `Graph.sink()` (line 155) with
+       `Graph.target_node(media_class)`, which takes `Audio/Sink` or
+       `Audio/Source` and keeps the same uniqueness and liveness checks;
+     - names the recorder `ai-mirror-microphone-<id>` and leaves
+       `stream.capture.sink` out of the pw-record properties.
+   - In `monitor_links()` (line 166), each recorder link must come from
+     the approved node. For playback the port must be a monitor output,
+     as today. For the microphone it must be an output port whose
+     `port.monitor` is not `true`. Anything else raises `unavailable`.
+   - `verify()` (line 301) compares the default against the target for
+     whichever source is in use.
+   - Fixtures in `tests/test_playback.py`: a default `Audio/Source`
+     linked from a plain output port passes. These are refused: a monitor
+     port, another node, two candidate sources, and a default source that
+     changes before delivery. All existing playback cases pass unchanged.
+   → verify by `python3 -m unittest tests.test_playback -v && nix build .#ai-mirror` (the observer compiles)
+   Deps: none
+   Traps:
+   - The `guard` check stays on `_spawn`, the innermost real call.
+   - Child processes get `DEVNULL` or pipes, never the MCP stdout.
+   - No PCM is read before the topology is verified.
+   - `pw_init` may consume argv, so read the key after it.
+   Skills: none
+
+3. **`plugin/AgentConfirmDialog.qml` and `plugin/AgentOverlay.qml`:
+   wording and badge.**
+   - Dialog (lines 123-151): when `request.source === "microphone"`, the
+     title reads "Allow microphone recording?" and the body "Record N
+     seconds from the microphone. It hears everyone in the room. <kill
+     key> stops it. This request expires in Ns."
+   - Overlay (lines 236-247): while `audioRecording` and
+     `audio.source === "microphone"`, the badge text reads "Recording
+     microphone · <kill key> to stop", with `appearance.urgent` as its
+     fill.
+   - `ConfirmKeys.js`, the `_audio-ui` handshake and the frame surface do
+     not change.
+   - `tests/test_agent_indicator.py` pins the text and fill per source,
+     and the dialog title per source.
+   → verify by `python3 -m unittest tests.test_agent_indicator -v && node --test tests/ && nix build .#plugin`
+   Deps: none
+   Traps:
+   - #78: the frame stays always mapped; no new layer surface.
+   - No symlinks in `plugin/`.
+   - The key rule is untouched.
+   Skills: none
+
+4. **`flake.nix`: the opt-in.**
+   - `packagesFor` (line 40) gains `enableMicrophone`. The wrapper
+     (lines 84-87) sets `AI_MIRROR_MICROPHONE 1` only when both audio and
+     microphone are on, and otherwise uses `--unset AI_MIRROR_MICROPHONE`.
+   - Home Manager (line 325): add `audio.microphone.enable =
+     lib.mkEnableOption "consent-gated MCP microphone capture"`, with an
+     assertion that it requires `audio.enable`, and pass it through at
+     line 298.
+   - Update every other `packagesFor` caller, including
+     `ai-mirror-with-audio` at line 290 (microphone off).
+   → verify by `nix flake check && nix eval .#homeManagerModules.default` (with the assertion failing when microphone is set without audio)
+   Deps: 1 (the env name)
+   Traps:
+   - The plugin and package versions are unchanged (that is the release's
+     job).
+   - The microphone stays off unless explicitly enabled.
+   Skills: nix-language
+
+5. **`docs/usage.md`, `README.md`, `AGENTS.md`: docs.**
+   - Add a `microphone_listen` row next to `audio_listen` (line 186).
+   - Add a "Microphone" paragraph after the audio section (line 569):
+     the opt-in, per-request consent, never over unattended SSH, the
+     badge, in memory only.
+   - Add the HM option to the README.
+   - Add one line to the AGENTS.md code map for `audio.py`/`playback.py`
+     covering the source field.
+   → verify by `python3 -m unittest discover -s tests` (the docs tests still pass)
+   Deps: 1, 4
+   Traps: none
+   Skills: none
+
+## Post-merge
+
+1. With the owner's OK, enable `audio.microphone.enable` on p620 and
+   apply Home Manager. In a scratch window, request control, call
+   `microphone_listen {seconds: 2}`, and confirm in the dialog. Check
+   that the WAV is non-silent and that a screenshot during capture shows
+   the microphone badge. Then repeat, and press the kill key mid-capture:
+   no audio is returned. If a USB or Bluetooth headset is refused with
+   `unavailable`, record its link layout in `measured.md` and open a
+   follow-up issue. Do not widen the link rule here.
+
+## Tests
+
+- `python3 -m unittest discover -s tests -v`: all pass, including the new
+  cases in `test_audio_consent`, `test_playback` and `test_agent_indicator`.
+- `node --test tests/`: passes.
+- `nix flake check`: passes.
+- `nix build .#ai-mirror .#ai-mirror-input .#plugin`: builds.
+- `nix run .#compositor-check`: passes unchanged (no microphone in the
+  guest; this guards against regressions in consent and revocation).
+
+## Rollback
+
+Set `programs.ai-mirror.audio.microphone.enable = false` (the default) and
+apply Home Manager. The tool disappears from `tools/list`. For a code
+rollback, revert the merge commit. `audio.json` requests written without
+`source` default to playback, so no state migration is needed.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
