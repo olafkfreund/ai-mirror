@@ -34,7 +34,19 @@ class AgentIndicator(unittest.TestCase):
             self.assertIn(line, frame)
         window_settings = frame[:frame.index('Rectangle {')]
         self.assertNotIn('visible:', window_settings)
-        self.assertIn('visible: root.audioRecording || (root.standaloneIndicator && root.agent)', frame)
+        self.assertIn('visible: root.audioRecording || root.speaking || (root.standaloneIndicator && root.agent)', frame)
+
+    def test_speech_badge_follows_its_record_and_clears_on_the_clock(self):
+        self.assertIn('"/ai-mirror/speech.json"', QML)
+        timer = QML[QML.index('Timer', QML.index('id: speechFile')):]
+        timer = timer[:timer.index('}\n  }') + 1]
+        self.assertIn('running: root.agent\n', timer)
+        self.assertNotIn('speech === null', timer[:timer.index('onTriggered')])
+        self.assertIn('root.now = Date.now() / 1000', timer)
+        # A crashed speaker leaves a valid record; only the clock clears the badge.
+        self.assertIn('now < speech.expires', QML)
+        self.assertIn('speech.generation === controlState.generation', QML)
+        self.assertIn('"Agent speaking"', QML)
 
     def test_cursor_configs_point_at_images_that_hold_the_hotspot(self):
         cfgs = sorted(CURSOR.glob('*.cfg'))
