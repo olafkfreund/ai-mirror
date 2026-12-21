@@ -299,3 +299,7 @@ rollback, revert the merge commit. `audio.json` requests written without
 - codex r1 F4 step 1 verify command fails and step 2 should build .#ai-mirror-with-audio => fixed (plan/2026-12-21-141-microphone-capture.md)
 - codex r1 F5 step 4 module eval does not instantiate configs; add eval cases and wrapper check, raise to heavy => fixed (plan/2026-12-21-141-microphone-capture.md)
 - codex r1 F6 dialog test must pin the microphone body and room warning => fixed (plan/2026-12-21-141-microphone-capture.md)
+- codex-diff r1: 3 findings
+- codex-diff r1 F1 [blocker] require a device-backed microphone, since Audio/Source does not prove a physical device => rejected: the approved spec records the person's default source with per-request consent; a device requirement would refuse real noise-suppression sources (EasyEffects, RNNoise filter chains are Audio/Source nodes with ordinary ports), and monitor and Audio/Source/Virtual sources are already refused
+- codex-diff r1 F2 [blocker] pw-record starts before its links are verified, so a monitor link can be sampled into the pipe before rejection => rejected: nothing is delivered until the links are verified, and a rejected sample is discarded from a private pipe; this is the approved audio_listen design the spec reuses
+- codex-diff r1 F3 the audio-only wrapper check used `! grep`, which errexit ignores => fixed (flake.nix)

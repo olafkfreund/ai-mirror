@@ -512,9 +512,10 @@
           assert lib.any (lib.hasInfix "audio.enable") alone;
           assert failing { } == [ ] && failing { audio.enable = true; audio.microphone.enable = true; } == [ ];
           pkgs.runCommand "ai-mirror-microphone-option" { } ''
-            grep -q -- "--unset AI_MIRROR_MICROPHONE\|unset AI_MIRROR_MICROPHONE" ${wrapper { }}/bin/ai-mirror
+            # Positive checks only: `! grep` is exempt from errexit and could never fail.
+            grep -q "unset AI_MIRROR_MICROPHONE" ${wrapper { }}/bin/ai-mirror
             grep -q "AI_MIRROR_MICROPHONE='1'" ${wrapper { audio.enable = true; audio.microphone.enable = true; }}/bin/ai-mirror
-            ! grep -q "AI_MIRROR_MICROPHONE='1'" ${wrapper { audio.enable = true; }}/bin/ai-mirror
+            grep -q "unset AI_MIRROR_MICROPHONE" ${wrapper { audio.enable = true; }}/bin/ai-mirror
             touch $out
           '';
         ocr-de =
