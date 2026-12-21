@@ -271,6 +271,12 @@ None yet.
 
 ## Evidence
 
+- 1: `python3 -m unittest discover -s tests -p 'test_audio_consent.py'` → Ran 20 tests, OK
+- 1: `python3 -m unittest discover -s tests -p 'test_playback.py'` → Ran 21 tests, OK
+- 1: `python3 -m unittest discover -s tests -p 'test_invariants.py'` → Ran 95 tests, OK
+- 1: `python3 -m unittest discover -s tests` → Ran 1108 tests, OK
+- 1 red: `python3 -m unittest discover -s tests -p 'test_audio_consent.py'` on unchanged src → FAILED (errors=13); `-p 'test_playback.py'` → FAILED (failures=2, errors=1)
+
 ## Review triage
 
 - codex r1: 6 findings

@@ -200,7 +200,7 @@ def stdio_fixture(directory, case):
         (directory / name).touch()
 
     @contextmanager
-    def consent(seconds, generation, cancel):
+    def consent(seconds, generation, cancel, *source):
         marker('consent')
         try:
             if case == 'confirmation-wait':
@@ -213,7 +213,7 @@ def stdio_fixture(directory, case):
     def visible(request_id, generation, cancel):
         cancel.check()
 
-    def sample(seconds, request_id, check, cancel, scope):
+    def sample(seconds, request_id, check, cancel, scope, *source):
         marker('recording')
         if case == 'capture-wait':
             cancel.wait(3)
@@ -233,10 +233,11 @@ def stdio_fixture(directory, case):
 
 
 class AudioStdio(unittest.TestCase):
-    def start(self, case='okay', *, enabled=True):
+    def start(self, case='okay', *, enabled=True, microphone=False):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.directory = Path(directory)
-        env = {'XDG_RUNTIME_DIR': directory, 'AI_MIRROR_AUDIO': '1' if enabled else '0'}
+        env = {'XDG_RUNTIME_DIR': directory, 'AI_MIRROR_AUDIO': '1' if enabled else '0',
+               'AI_MIRROR_MICROPHONE': '1' if microphone else '0'}
         process = subprocess.Popen([sys.executable, __file__, 'stdio', directory, case],
                                    env={**os.environ, **env}, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -266,8 +267,8 @@ class AudioStdio(unittest.TestCase):
         self.send('initialize', {'protocolVersion': version}, identifier=1)
         self.assertEqual(self.receive()['result']['protocolVersion'], version)
 
-    def call_audio(self, seconds=1):
-        self.send('tools/call', {'name': 'audio_listen', 'arguments': {'seconds': seconds, 'generation': 4}},
+    def call_audio(self, seconds=1, name='audio_listen'):
+        self.send('tools/call', {'name': name, 'arguments': {'seconds': seconds, 'generation': 4}},
                   identifier=2)
 
     def wait_for(self, marker):
@@ -332,6 +333,37 @@ class AudioStdio(unittest.TestCase):
         self.assertEqual([item['type'] for item in result['content']], ['text'])
         self.wait_for('closed')
         self.close()
+
+    def test_microphone_revoked_at_delivery_sends_no_audio(self):
+        self.start('delivery-refuse', microphone=True)
+        self.init()
+        self.call_audio(name='microphone_listen')
+        result = self.receive()['result']
+        self.assertTrue(result['isError'])
+        self.assertEqual([item['type'] for item in result['content']], ['text'])
+        self.wait_for('closed')
+        self.close()
+
+    def test_microphone_absent_from_legacy_revision_and_refused(self):
+        self.start(microphone=True)
+        self.init('2024-11-05')
+        self.send('tools/list', identifier=3)
+        self.assertNotIn('microphone_listen', {entry['name'] for entry in self.receive()['result']['tools']})
+        self.call_audio(name='microphone_listen')
+        self.assertEqual(self.receive()['error']['code'], -32602)
+        self.assertFalse((self.directory / 'consent').exists())
+        self.close()
+
+    def test_microphone_is_opt_in_separately_from_playback(self):
+        for microphone in (False, True):
+            with self.subTest(microphone=microphone):
+                self.start(microphone=microphone)
+                self.init()
+                self.send('tools/list', identifier=3)
+                names = {entry['name'] for entry in self.receive()['result']['tools']}
+                self.assertIn('audio_listen', names)
+                self.assertEqual('microphone_listen' in names, microphone)
+                self.close()
 
     def test_notification_cancels_while_consent_pending(self):
         self.start('confirmation-wait')

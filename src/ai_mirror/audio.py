@@ -97,12 +97,18 @@ def require_visible(request_id, generation, cancel=None):
         raise MirrorError('unavailable', 'desktop playback indicator was lost')
 
 
+SOURCES = {'playback': 'desktop playback capture', 'microphone': 'microphone recording'}
+
+
 @contextmanager
-def consent(seconds, generation, cancel=None):
+def consent(seconds, generation, cancel=None, source='playback'):
     if type(seconds) is not int or not 1 <= seconds <= 5:
         raise ValueError('seconds must be an integer from 1 through 5')
     if type(generation) is not int:
         raise ValueError('generation is required')
+    if source not in SOURCES:
+        raise ValueError('source must be playback or microphone')
+    what = SOURCES[source]
     _check_cancel(cancel)
     if control.SERVER is None:
         raise MirrorError('not_owner', 'audio needs an MCP-owned grant')
@@ -119,7 +125,7 @@ def consent(seconds, generation, cancel=None):
             raise MirrorError('busy', 'another question is waiting for the person at the keyboard; try again')
         deadline = control.monotonic() + CONSENT_TIMEOUT
         request = {'id': request_id, 'generation': generation, 'instance': state['instance'],
-                   'holder': state['held_by'], 'seconds': seconds, 'phase': 'pending',
+                   'holder': state['held_by'], 'seconds': seconds, 'source': source, 'phase': 'pending',
                    'expires': time.time() + CONSENT_TIMEOUT, 'deadline': deadline}
         control.atomic_write_json(_path(), request)
     try:
@@ -128,13 +134,13 @@ def consent(seconds, generation, cancel=None):
             control.require_agent(generation)
             current = _load()
             if current.get('id') != request_id or current.get('phase') == 'denied':
-                raise MirrorError('not_owner', 'desktop playback capture was denied')
+                raise MirrorError('not_owner', f'{what} was denied')
             if current.get('phase') == 'approved' and 'visible_at' in current:
                 require_visible(request_id, generation, cancel)
                 yield request_id
                 return
             _wait(cancel)
-        raise MirrorError('not_owner', 'desktop playback confirmation expired')
+        raise MirrorError('not_owner', f'{what} confirmation expired')
     finally:
         with control.locked('control'):
             if _load().get('id') == request_id:
