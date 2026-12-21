@@ -126,6 +126,10 @@ def build_parser():
     p.add_argument('--role')
     p.add_argument('--app')
     p.add_argument('--limit', type=int, default=20)
+    p = commands.add_parser('point', help='ring one control on screen for 4 seconds, without clicking it')
+    p.add_argument('--name', required=True, help='accessible name, or text on the focused monitor')
+    p.add_argument('--role')
+    p.add_argument('--app')
     p = commands.add_parser('ocr', help='read text on screen, with boxes in global pixels')
     p.add_argument('--window', help='window address, from windows')
     p.add_argument('--region', type=region)
@@ -228,11 +232,11 @@ def main(argv=None):
         except (MirrorError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f'ai-mirror: {exc}', file=sys.stderr)
             return 1
-    if len(argv) == 3 and argv[0] == '_audio-ui':
+    if len(argv) in (3, 4) and argv[0] == '_audio-ui':
         from . import audio
 
         try:
-            print(json.dumps(audio.ui(argv[1], argv[2])))
+            print(json.dumps(audio.ui(*argv[1:])))
             return 0
         except (MirrorError, ValueError, OSError) as exc:
             print(json.dumps({'error': {'code': getattr(exc, 'code', 'unavailable'), 'message': str(exc)}}))

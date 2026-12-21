@@ -172,6 +172,7 @@ try:
     if not isolation_only:
         print(fixture.succeed(f"{scenario} matching", timeout=startup))
         run_ask()
+        print(fixture.succeed(f"{guest_env} fixture-form check-point 2>&1", timeout=timedelta(seconds=60)))
     start_qml("target", f"{qml}/target.qml")
     fixture.wait_until_succeeds(
         f"{hyprctl} clients -j | jq -e 'any(.[]; .title == \"ai-mirror fixture\")'",

@@ -37,6 +37,7 @@ owner-armed Hyprland session. See [Unattended SSH setup](docs/usage.md#unattende
 | `src/ai_mirror/gotchas.md` | The hand-written half of the index. Read only; nothing generates it |
 | `src/ai_mirror/measured.md` | Per-app a11y_act results; served only by `index --section measured` |
 | `src/ai_mirror/a11y.py` | AT-SPI via `gi.repository.Atspi`: tree, find, act |
+| `src/ai_mirror/audio.py`, `playback.py` | Consent-gated audio samples; `source` is `playback` (the default sink's monitor) or `microphone` (the default source, never a monitor or virtual source, never over unattended SSH) |
 | `src/ai_mirror/speech.py` | Local TTS for `speak`: piper → pw-play, polled against the grant; one at a time per host; audited |
 | `src/ai_mirror/ocr.py` | tesseract on a `grim` capture: lines with boxes in global px, fuzzy `find`; for windows a11y cannot see (RDP) |
 | `src/ai_mirror_input/ai_mirror_input.c` | Persistent wlr virtual pointer + virtual keyboard; `C` releases all; stdin EOF releases and exits |
