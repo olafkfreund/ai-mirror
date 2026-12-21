@@ -171,6 +171,51 @@ class WaitPredicates(Base):
                     cancel.close()
 
 
+class WatchKeywords(Base):
+    """wait.until's watch keywords (#145); their defaults leave wait unchanged."""
+
+    def poll_args(self, **keywords):
+        seen = {}
+
+        def poll(check, budget, **kwargs):
+            seen.update(kwargs, budget=budget, holds=check(0))
+            return {'result': 'confirmed', 'polls': 1}
+
+        with patch.object(wait, 'poll', poll), \
+                patch.dict(wait.PREDICATES, {'window_class': lambda value, budget: True}):
+            wait.until({'window_class': 'x', 'timeout': keywords.pop('timeout', None)}, **keywords)
+        return seen
+
+    def test_timeout_cap(self):
+        self.assertEqual(wait._timeout(1200, cap=1800), 1200)
+        self.assertEqual(wait._timeout(5000, cap=1800), 1800)
+        self.assertEqual(wait._timeout(1200), wait.MAX_TIMEOUT)
+        for bad in ('nan', -1):
+            with self.assertRaises(ValueError):
+                wait._timeout(bad, cap=1800)
+        self.assertGreater(self.poll_args(timeout=1200, max_timeout=1800)['budget'], wait.MAX_TIMEOUT)
+        self.assertLessEqual(self.poll_args(timeout=1200)['budget'], wait.MAX_TIMEOUT)
+
+    def test_defaults_unchanged(self):
+        seen = self.poll_args()
+        self.assertEqual((seen['interval'], seen['strict']), (wait.INTERVAL, False))
+
+    def test_min_interval_and_strict_reach_poll(self):
+        seen = self.poll_args(min_interval=1.0, strict=True)
+        self.assertEqual((seen['interval'], seen['strict']), (max(1.0, wait.INTERVAL), True))
+
+    def test_wrap_receives_and_replaces_the_probe(self):
+        calls = []
+
+        def wrap(name, value, probe):
+            calls.append((name, value, probe(0)))
+            return lambda budget: False
+
+        seen = self.poll_args(wrap=wrap)
+        self.assertEqual(calls, [('window_class', 'x', True)])
+        self.assertFalse(seen['holds'], 'the wrapped probe decides')
+
+
 class WaitElementCoverage(Base):
     def setUp(self):
         super().setUp()
