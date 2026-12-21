@@ -45,8 +45,10 @@ source on the host; anyone in the room.
   guarded seam.
 - No new dependency beyond what the flake already ships.
 
-## Open questions
+## Decisions
 
-- Is a local whisper.cpp transcript in scope now, or a later issue?
-- Should unattended SSH sessions ever get the microphone?
-- Which source: the default PipeWire source only, or a named one?
+Settled by the owner on 2026-12-21:
+
+- A whisper.cpp transcript is out of scope; a later issue.
+- The microphone is never available to unattended SSH sessions.
+- Capture uses the default PipeWire source.
