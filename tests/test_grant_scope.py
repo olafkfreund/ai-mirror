@@ -219,7 +219,7 @@ class GrantScopeDriven(Base):
 
         address = '0x123'
         arguments = {
-            'wait': {'owner': 'agent'}, 'index': {}, 'status': {}, 'control': {'mode': 'agent'},
+            'wait': {'owner': 'agent'}, 'watch': {'action': 'status'}, 'index': {}, 'status': {}, 'control': {'mode': 'agent'},
             'screenshot': {'image': False}, 'windows': {}, 'shell_state': {}, 'events': {},
             'input': {'actions': [{'type': 'move', 'x': 1, 'y': 1}]},
             'window': {'action': 'focus', 'address': address}, 'launch': {'desktop_id': 'test.desktop'},

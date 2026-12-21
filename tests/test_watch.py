@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from ai_mirror import a11y, api, control, host, mcp, wait
+from ai_mirror import a11y, api, cli, control, host, mcp, wait
 from test_invariants import Base
 
 PREDICATES = {
@@ -333,6 +333,84 @@ class Watch(Base):
         for event, fields in (('watch-start', {'kind'}), ('watch-end', {'kind', 'result', 'duration'})):
             for entry in self.audited(event):
                 self.assertEqual(entry.keys(), {'event', 'at'} | fields)
+
+    # -- MCP --
+
+    def call(self, error=False, **args):
+        response = mcp.call_tool('watch', args)
+        self.assertEqual(response['isError'], error, response)
+        return json.loads(response['content'][0]['text'])
+
+    def test_mcp_lists_watch_without_a_timeout_maximum(self):
+        listed = {t['name']: t for t in mcp.Protocol().handle({
+            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {'_meta': {
+                mcp.PROTOCOL_VERSION: mcp.MODERN_VERSION, mcp.CLIENT_CAPABILITIES: {}}}})['result']['tools']}
+        properties = listed['watch']['inputSchema']['properties']
+        self.assertNotIn('maximum', properties['timeout'])  # it would refuse 5000 instead of clamping it
+        self.assertEqual(properties.keys(), watch.KINDS | {'action', 'absent', 'timeout'})
+        self.assertIn('watch', api.OBSERVING)
+
+    def test_cli_has_no_start(self):
+        with self.assertRaises(SystemExit), patch('sys.stderr'):
+            cli.build_parser().parse_args(['watch', 'start'])
+
+    def test_mcp_start_status_cancel_without_a_grant(self):
+        self.assertEqual(control.read_state()['owner'], 'off')
+        started = self.call(action='start', layer='panel', timeout=5000)
+        self.assertEqual(started['timeout'], 1800)
+        self.assertTrue((control.root() / 'watching').exists())
+        self.assertEqual(self.call(action='status')['id'], started['id'])
+        self.assertEqual(self.call(True, action='start', layer='panel')['code'], 'busy')
+        self.assertEqual(self.call(action='cancel')['result'], 'cancelled')
+        self.assertEqual([e['by'] for e in self.audited('watch-end')], ['agent'])
+
+    def test_mcp_failures_are_results(self):
+        self.assertEqual(self.call(True, action='start')['code'], 'invalid')
+        self.assertEqual(self.call(True, action='start', element={})['code'], 'invalid')
+        with patch.object(watch, 'start', side_effect=RuntimeError('boom')):
+            self.assertEqual(self.call(True, action='start', layer='panel')['code'], 'RuntimeError')
+
+    def test_mcp_policy_change_ends_the_watch(self):
+        self.call(action='start', layer='panel')
+        self.until(lambda: self.asked.call_count >= 2)
+        control.set_observation_policy('paused')
+        self.assertEqual(self.ended()['result'], 'observation_denied')
+
+    def test_mcp_paused_observation_refuses_start_and_status_but_not_cancel(self):
+        self.foreign()
+        control.set_observation_policy('paused')
+        for args in ({'action': 'start', 'layer': 'panel'}, {'action': 'status'}):
+            self.assertEqual(self.call(True, **args)['code'], 'observation_denied')
+        self.assertEqual(self.record()['id'], 'theirs')
+        self.assertNotIn('label', self.call(action='cancel'))
+        self.assertEqual(self.record()['result'], 'cancelled')
+
+    def serve(self, during):
+        with patch.object(mcp.host, 'resolve'), patch.object(mcp.events, 'start'), \
+                patch.object(mcp.atspi_events, 'start'), patch('signal.signal'), \
+                patch.object(mcp.Stdio, 'serve', lambda *_: during()):
+            return mcp.main()
+
+    def test_server_exit_cancels_its_own_watch_and_keeps_the_file(self):
+        self.serve(lambda: self.call(action='start', layer='panel'))
+        self.assertFalse(watch.MINE[2].is_alive())
+        self.assertEqual(self.record()['result'], 'cancelled')
+
+    def test_idle_server_exit_leaves_another_servers_watch(self):
+        theirs = self.foreign()
+        self.serve(lambda: None)
+        self.assertEqual(self.record(), theirs)
+
+    def test_failed_watch_stop_still_releases_everything(self):
+        order = []
+        with patch.object(control.HELPER, 'abort', lambda: order.append('abort')), \
+                patch.object(watch, 'stop_for_exit', side_effect=OSError('disk full')) as stop, \
+                patch.object(control, 'release_if_held', lambda _: order.append('release')), \
+                patch.object(control.HELPER, 'stop', lambda: order.append('stop')), \
+                self.assertRaises(OSError):
+            self.serve(lambda: None)
+        stop.assert_called_once_with()
+        self.assertEqual(order, ['abort', 'release', 'stop'])
 
 
 if __name__ == '__main__':
