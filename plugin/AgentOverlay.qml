@@ -21,9 +21,16 @@ Item {
   readonly property bool agent: controlState !== null && controlState.owner === "agent"
   // Count monitor shares (PreviewRule.screencastDelta): overlapping shares keep the preview hidden.
   property int screencasts: 0
+  // The point tool's ring (#143). Not gated on `agent`: pointing needs no grant.
+  property var point: null
+  property bool pointFresh: false
+  readonly property bool hasPoint: point !== null && pointFresh
+                                   && Array.isArray(point.box) && point.box.length === 4
   Connections {
     target: Hyprland
     function onRawEvent(event) {
+      if (event.name === "activewindow" || event.name === "workspace" || event.name === "focusedmon")
+        root.pointFresh = false
       if (event.name !== "screencast") return
       root.screencasts = Math.max(0, root.screencasts + PreviewRule.screencastDelta(event.data))
     }
@@ -65,6 +72,22 @@ Item {
       targetFresh = false
     }
   }
+  function readPoint(next) {
+    point = next
+    pointHide.stop()
+    if (!next || typeof next.until !== "number") {
+      pointFresh = false
+      return
+    }
+    const remainingMs = Math.ceil((next.until - Date.now() / 1000) * 1000)
+    if (remainingMs > 0) {
+      pointFresh = true
+      pointHide.interval = remainingMs
+      pointHide.restart()
+    } else {
+      pointFresh = false
+    }
+  }
   function applyCursor() {
     if (!wantedMode || wantedMode === appliedMode || setcursor.running || retryCursor.running) return
     runningMode = wantedMode
@@ -80,7 +103,7 @@ Item {
   IpcHandler {
     target: "ai-mirror"
     function confirmationExecutable(): string { return dialogCommand.executable }
-    function confirmationKinds(): string { return "grant playback ask" }
+    function confirmationKinds(): string { return "grant playback ask point" }
   }
 
   AgentConfirmDialog {
@@ -164,6 +187,31 @@ Item {
   }
 
   FileView {
+    id: pointFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/point.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try { root.readPoint(JSON.parse(String(text() || ""))) } catch (e) { root.readPoint(null) }
+    }
+    onLoadFailed: root.readPoint(null)
+  }
+
+  Timer {
+    id: pointHide
+    repeat: false
+    onTriggered: root.pointFresh = false
+  }
+
+  Timer {
+    interval: 250
+    repeat: true
+    running: root.point === null
+    onTriggered: pointFile.reload()
+  }
+
+  FileView {
     id: file
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/state.json"
     watchChanges: true
@@ -229,6 +277,56 @@ Item {
           border.width: 3
           border.color: root.appearance.urgent
           radius: root.appearance.radius
+        }
+
+        // Drawn only on the screen holding the box's centre, so a label never spills onto a neighbour.
+        Item {
+          id: mark
+          readonly property var box: root.hasPoint ? root.point.box : [0, 0, 0, 0]
+          readonly property real cx: box[0] + box[2] / 2 - modelData.x
+          readonly property real cy: box[1] + box[3] / 2 - modelData.y
+          visible: root.hasPoint && cx >= 0 && cx < parent.width && cy >= 0 && cy < parent.height
+          anchors.fill: parent
+
+          Rectangle {
+            id: ring
+            x: mark.box[0] - modelData.x - 4
+            y: mark.box[1] - modelData.y - 4
+            width: mark.box[2] + 8
+            height: mark.box[3] + 8
+            color: "transparent"
+            border.width: 3
+            border.color: root.appearance.selected
+            radius: root.appearance.radius
+
+            Rectangle {
+              anchors { fill: parent; margins: -1 }
+              color: "transparent"
+              border.width: 1
+              border.color: root.appearance.background
+              radius: root.appearance.radius
+            }
+          }
+
+          Rectangle {
+            x: Math.max(0, Math.min(ring.x, mark.width - width))
+            y: ring.y + ring.height > mark.height - 40 ? ring.y - height - 4 : ring.y + ring.height + 4
+            width: pointLabel.implicitWidth + 16
+            height: pointLabel.implicitHeight + 8
+            color: root.appearance.background
+            border.width: 1
+            border.color: root.appearance.selected
+            radius: root.appearance.radius
+
+            Text {
+              id: pointLabel
+              anchors.centerIn: parent
+              text: root.hasPoint ? String(root.point.label || "") : ""
+              textFormat: Text.PlainText
+              color: root.appearance.foreground
+              font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize }
+            }
+          }
         }
 
         Rectangle {

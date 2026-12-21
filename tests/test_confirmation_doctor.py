@@ -158,7 +158,7 @@ class ConfirmationDoctor(Base):
 
     def test_the_overlay_reports_its_kinds_from_a_read_only_function(self):
         qml = (self.launcher.parents[1] / 'plugin' / 'AgentOverlay.qml').read_text()
-        self.assertIn('function confirmationKinds(): string { return "grant playback ask" }', qml)
+        self.assertIn('function confirmationKinds(): string { return "grant playback ask point" }', qml)
 
     def test_missing_qs_and_timeouts_are_unverified(self):
         for replies, reason in (
