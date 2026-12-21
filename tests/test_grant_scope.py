@@ -72,7 +72,7 @@ class GrantScopeStatic(Base):
         self.assertEqual(ended, ENDED_REASONS)
 
         # These sites audit lifecycle transitions independent of revocation.
-        lifecycle = {'_switched': ['instance-changed'], 'set_owner': ['requested'],
+        lifecycle = {'_switched': ['instance-changed'], 'set_owner': ['requested', 'watch-cancel-failed'],
                      '_finalize': ['confirmed']}
         other_events = {}
         forwarding = Counter()

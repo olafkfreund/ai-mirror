@@ -1,14 +1,16 @@
 """The bounded watch (#145): one background wait, one file. Every desktop reader is stubbed."""
+import io
 import json
 import sys
 import threading
 import time
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from ai_mirror import a11y, api, cli, control, host, mcp, wait
-from test_invariants import Base
+from test_invariants import Base, grant
 
 PREDICATES = {
     'layer': 'panel', 'window_class': 'foot', 'window_title': 'Inbox', 'workspace': 8,
@@ -310,6 +312,71 @@ class Watch(Base):
             with self.subTest(stale=stale):
                 self.foreign(**stale)
                 self.refused('busy', layer='panel')
+
+    # -- the human's stop --
+
+    def test_human_off_cancels_the_watch_even_when_control_is_already_off(self):
+        self.start(layer='panel')
+        before = control.read_state()
+        self.assertEqual(before['owner'], 'off')
+        state = control.set_owner('off', 'human')
+        self.assertEqual((state['owner'], state['generation']), ('off', before['generation'] + 1))
+        self.assertEqual(control.read_state(), state)
+        self.assertEqual(self.record()['phase'], 'ended')
+        self.assertEqual(self.record()['result'], 'cancelled')
+        self.assertEqual([e['by'] for e in self.audited('watch-end')], ['owner'])
+
+    def test_agent_off_leaves_the_watch(self):
+        theirs = self.foreign()
+        grant()
+        self.assertEqual(control.set_owner('off', 'agent')['owner'], 'off')
+        self.assertEqual(self.record(), theirs)
+
+    def test_human_off_revokes_before_it_waits_for_the_watch_lock(self):
+        self.foreign()
+        grant()
+        generation = control.read_state()['generation']
+        real, nested = watch.cancel, []
+
+        def cancel(by):
+            nested.append('control' in control._LOCKS.held)
+            return real(by)
+
+        self.enterContext(patch.object(watch, 'cancel', cancel))
+        off = threading.Thread(target=control.set_owner, args=('off', 'human'), daemon=True)
+        with control.locked('watch'):
+            off.start()
+            self.until(lambda: nested)
+            state = control.read_state()
+            self.assertEqual((state['owner'], state['generation']), ('off', generation + 1))
+            self.assertTrue(off.is_alive())
+            self.assertEqual(self.record()['phase'], 'watching')
+        off.join(5)
+        self.assertFalse(off.is_alive())
+        self.assertEqual(self.record()['result'], 'cancelled')
+        self.assertEqual(nested, [False])
+
+    def test_failed_watch_cancel_does_not_fail_human_off(self):
+        grant()
+        with patch.object(watch, 'cancel', side_effect=OSError('disk full')) as cancel:
+            self.assertEqual(control.set_owner('off', 'human')['owner'], 'off')
+        cancel.assert_called_once_with('owner')
+        self.assertEqual(control.read_state()['owner'], 'off')
+        self.assertEqual([e['error'] for e in self.audited('watch-cancel-failed')], ['disk full'])
+
+    def test_cli_status_and_cancel_print_json(self):
+        def run(action):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(['watch', action]), 0)
+            return json.loads(out.getvalue())
+
+        self.assertEqual(run('status'), {'phase': 'none'})
+        theirs = self.foreign()
+        self.assertEqual(run('status'), theirs)
+        ended = run('cancel')
+        self.assertEqual((ended['id'], ended['phase'], ended['result']), ('theirs', 'ended', 'cancelled'))
+        self.assertEqual(run('status'), ended)
+        self.assertEqual([e['by'] for e in self.audited('watch-end')], ['human'])
 
     # -- privacy --
 

@@ -635,6 +635,13 @@ def set_owner(mode: str, by: str, *, reason: str = '', limit: int = 120, unatten
     if cleanup:
         prior, event = cleanup
         _finish_revocation(prior, event, by=by, was=prior.get('owner'))
+    if mode == 'off' and by == 'human':
+        # Outside the control lock, so revoking never waits for the watch lock.
+        from . import watch
+        try:
+            watch.cancel('owner')
+        except OSError as exc:
+            _audit_transition('watch-cancel-failed', error=str(exc))
     if mode == 'agent':
         _audit_transition('requested', request=request['id'], by=by, holder=_holder_pid(SERVER))
     if unattended is not None:
