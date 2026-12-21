@@ -269,6 +269,7 @@ rollback, revert the merge commit. `audio.json` requests written without
 
 - Step 2: a `support.null-audio-sink` with media.class Audio/Source exposes no ports, so `tests/check_playback.sh` uses a `pw-play` stream posing as the default source instead; it also proves real sound. Some playback error texts now name the source kind ("output sink" instead of "output"); no test assertion changed.
 - Step 2: the class match is exactly Audio/Source as planned, so a default source reporting Audio/Source/Virtual (some echo-cancel or filter-chain setups) is refused with `unavailable`.
+- Step 3: on the urgent microphone fill the badge text uses appearance.background, not foreground, for contrast (about 5.6:1 against 3:1). `node --test tests/` fails on Node 24; the check runs `node --test tests/*.mjs`.
 
 ## Evidence
 
@@ -280,6 +281,8 @@ rollback, revert the merge commit. `audio.json` requests written without
 - 2: `python3 -m unittest discover -s tests` → Ran 1114 tests, OK
 - 2: `nix build .#ai-mirror-with-audio .#checks.x86_64-linux.playback` → exit 0 (microphone tone captured from a live Audio/Source, sink-monitor recorder refused)
 - 2 red: `python3 -m unittest discover -s tests -p 'test_playback.py'` with the new tests on f6da200 source → FAILED (errors=6)
+- 3: `python3 -m unittest discover -s tests -p 'test_agent_indicator.py'` → OK; full suite Ran 1114 tests, OK
+- 3: `node --test tests/test_confirm_keys.mjs` → pass 7, fail 0; `nix build .#plugin` → exit 0
 
 ## Review triage
 

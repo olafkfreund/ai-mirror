@@ -36,6 +36,22 @@ class AgentIndicator(unittest.TestCase):
         self.assertNotIn('visible:', window_settings)
         self.assertIn('visible: root.audioRecording || (root.standaloneIndicator && root.agent)', frame)
 
+    def test_recording_badge_names_its_source(self):
+        for line in ('readonly property bool micRecording: audioRecording && audio.source === "microphone"\n',
+                     'color: root.micRecording ? root.appearance.urgent : root.appearance.background\n',
+                     'text: (root.micRecording ? "Recording microphone"\n',
+                     ': root.audioRecording ? "Capturing desktop playback" : "AI agent in control")\n',
+                     '+ "  ·  " + root.killKey + " to stop"'):
+            self.assertIn(line, QML)
+
+    def test_consent_dialog_names_its_source(self):
+        dialog = (ROOT / 'plugin' / 'AgentConfirmDialog.qml').read_text()
+        for line in ('readonly property bool microphone: playback && request.source === "microphone"\n',
+                     'root.microphone ? "Allow microphone recording?"', 'seconds from the microphone',
+                     'It hears everyone in the room.', 'root.playback ? "Allow desktop playback capture?"',
+                     '" seconds of desktop playback, including other apps and calls. "'):
+            self.assertIn(line, dialog)
+
     def test_cursor_configs_point_at_images_that_hold_the_hotspot(self):
         cfgs = sorted(CURSOR.glob('*.cfg'))
         self.assertEqual(len(cfgs), 3)
