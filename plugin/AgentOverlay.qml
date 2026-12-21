@@ -310,7 +310,9 @@ Item {
 
           Rectangle {
             x: Math.max(0, Math.min(ring.x, mark.width - width))
-            y: ring.y + ring.height > mark.height - 40 ? ring.y - height - 4 : ring.y + ring.height + 4
+            // Clamped: a full-height target leaves room on neither side, so the label overlaps it instead.
+            y: Math.max(0, Math.min(mark.height - height,
+                                    ring.y + ring.height > mark.height - 40 ? ring.y - height - 4 : ring.y + ring.height + 4))
             width: pointLabel.implicitWidth + 16
             height: pointLabel.implicitHeight + 8
             color: root.appearance.background

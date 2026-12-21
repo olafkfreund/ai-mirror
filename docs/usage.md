@@ -340,8 +340,10 @@ the accessible search.
 The ring clears after 4 seconds, or sooner when the active window or workspace
 changes. The label is always the control's own text with an `Agent:` prefix;
 the caller cannot choose it. `found: false` means the control is absent or that
-it was withheld (a private window, a password field, or observation policy),
-and the reply never says which. With `ai-mirror observation --highlight off`
+it was withheld (a private window, a password field, a control on a workspace
+that is not shown, or text whose password masking could not be checked), and
+the reply never says which. When observation policy does not allow the read,
+the call fails with `observation_denied` instead. With `ai-mirror observation --highlight off`
 the call still answers, but nothing is drawn.
 
 An overlay started before this release cannot draw the ring: `ai-mirror doctor`

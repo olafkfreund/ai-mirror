@@ -17,6 +17,7 @@ REAL_READ = ocr.read
 MISS = {'found': False}
 NODE = {'id': '0.1.2', 'role': 'push button', 'name': 'Save', 'bounds': [100, 200, 80, 30], 'window': '0x1'}
 LINE = {'text': 'Save file', 'box': [300, 400, 90, 20], 'conf': 90, 'score': 1.2}
+EDITOR = {'address': '0x1', 'class': 'editor', 'title': 'notes.txt', 'workspace': '1', 'at': [0, 0], 'size': [800, 600]}
 VAULT = {'address': '0x2', 'class': 'org.keepassxc.KeePassXC', 'title': 'Passwords', 'workspace': '1',
          'at': [0, 0], 'size': [2560, 1440]}
 # One tesseract word row reading "Save", so a capture that was not dropped would match.
@@ -31,6 +32,7 @@ class Point(MCPFixtures):
         self.find = self.enterContext(patch.object(a11y, 'find', return_value={'nodes': [dict(NODE)]}))
         self.read = self.enterContext(patch.object(ocr, 'read', return_value={'lines': [dict(LINE)]}))
         self.file = control.root() / 'point.json'
+        host.windows.return_value = [EDITOR]
 
     def point(self, **kwargs):
         return api.run('point', {'name': 'Save', **kwargs.pop('args', {})}, by='agent', **kwargs)
@@ -85,11 +87,29 @@ class Point(MCPFixtures):
         self.assert_silent_miss(self.point())
 
     def test_a_private_window_over_the_box_looks_like_a_miss(self):
-        host.windows.return_value = [VAULT]
+        host.windows.return_value = [EDITOR, VAULT]
         for nodes in ([], [dict(NODE)]):
             with self.subTest(nodes=nodes):
                 self.find.return_value = {'nodes': nodes}
                 self.assert_silent_miss(self.point())
+
+    def test_a_withheld_password_node_is_a_miss_without_ocr(self):
+        self.find.return_value = {'nodes': [{**NODE, 'role': 'password text', 'withheld': 'password'}]}
+        self.assert_silent_miss(self.point())
+        self.read.assert_not_called()
+
+    def test_ocr_whose_password_mask_was_not_checked_is_a_miss(self):
+        self.find.return_value = {'nodes': []}
+        self.read.return_value = {'lines': [dict(LINE)], 'password_fields': 'not_checked'}
+        self.assert_silent_miss(self.point())
+        self.read.return_value = {'lines': [dict(LINE)], 'password_fields': 'none'}
+        self.assertTrue(self.point()['found'])
+
+    def test_a_control_on_a_hidden_workspace_is_not_ringed_over_the_shown_one(self):
+        host.windows.return_value = [{**EDITOR, 'workspace': '7'}]
+        self.read.return_value = {'lines': []}
+        self.assert_silent_miss(self.point())
+        self.read.assert_called_once()      # it falls back to what is on screen
 
     def test_the_real_capture_guard_refusal_looks_like_a_miss(self):
         recognise = self.real_ocr()
