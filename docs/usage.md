@@ -329,6 +329,33 @@ A `mark` from a `marks` screenshot is clicked at its centre. It is refused (`sta
 the frame is not this server's newest marked frame, the generation changed, or the mark's window
 is no longer the one under that point.
 
+### Watching for something slow
+
+`watch` is the slow sibling of `wait`. `action: "start"` takes exactly one
+predicate (`layer`, `window_class`, `window_title`, `workspace`, `monitor`,
+`layout` or `element`, plus `absent: true` to watch for it to stop holding) and
+returns at once with `id`, `expires_at` and the `timeout` in effect. The default
+is 600 s; anything over 1800 s (30 minutes) is cut to 1800. Only one watch runs
+on the host at a time; a second `start` gets `busy`. It only observes: no
+grant, no input and no captures. A private window's title never confirms a
+`window_title` watch.
+
+`action: "status"` reads the current or last watch, and `action: "cancel"` ends
+it. Once `phase` is `ended`, `result` is one of `confirmed`, `not_confirmed`
+(it did not hold in time), `cancelled`, `observation_denied` or `unavailable`
+(the state could not be read). The watch also ends when its server exits.
+
+The state lives in `$XDG_RUNTIME_DIR/ai-mirror/watch.json`. A new watch copies
+the previous result into `last` (`id`, `kind`, `result`, `ended_at`), so a reader
+that polls the file sees each result. The reader rule: notify once per `id`
+seen ended, either at the top level or in `last`. Labels and titles are never
+written to the file or the audit log.
+
+While a watch runs, the frame shows "Watching for <kind> · N min left". The
+person at the keyboard stops it with the kill switch, `ai-mirror control off`,
+or `ai-mirror watch cancel`; `ai-mirror watch status` prints the record. Only an
+MCP server can start one.
+
 ### Comparing window captures
 
 MCP `screenshot` accepts `compare: true` with a nonempty `window` address and the current
