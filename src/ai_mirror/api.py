@@ -878,6 +878,15 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         # already fails on its next input with not_owner.
         from . import wait
         return wait.until(args, cancel=cancel, can_observe=can_observe)
+    if op == 'watch':
+        # A watch lives in the MCP server that started it, so a one-shot process cannot start one.
+        from . import watch
+        action = args.get('action')
+        if action == 'status':
+            return watch.status()
+        if action == 'cancel':
+            return watch.cancel(by)
+        raise MirrorError('invalid', 'start is MCP-only' if action == 'start' else 'action must be status or cancel')
     if op == 'index':
         # Read-only, and deliberately outside the ownership gate: orienting
         # before asking for control is the point of having it.

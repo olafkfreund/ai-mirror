@@ -1,0 +1,340 @@
+"""The bounded watch (#145): one background wait, one file. Every desktop reader is stubbed."""
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from ai_mirror import a11y, api, control, host, mcp, wait
+from test_invariants import Base
+
+PREDICATES = {
+    'layer': 'panel', 'window_class': 'foot', 'window_title': 'Inbox', 'workspace': 8,
+    'monitor': 'DP-1', 'layout': 'English (US)', 'element': {'name': 'Ready'},
+}
+
+
+class WatchApi(Base):
+    """What the CLI and the bar reach. `start` needs a server to live in, so it is not here."""
+
+    def test_start_is_refused_outside_mcp(self):
+        with self.assertRaises(Exception) as refused:
+            api.run('watch', {'action': 'start', 'layer': 'panel'})
+        self.assertIn('MCP-only', str(refused.exception))
+        self.assertEqual(refused.exception.code, 'invalid')
+        self.assertFalse((control.root() / 'watch.json').exists())
+
+    def test_status_and_cancel_with_no_watch(self):
+        for action in ('status', 'cancel'):
+            self.assertEqual(api.run('watch', {'action': action}), {'phase': 'none'})
+        self.assertFalse((control.root() / 'watch.json').exists())
+        with self.assertRaises(control.MirrorError) as refused:
+            api.run('watch', {'action': 'pause'})
+        self.assertEqual(refused.exception.code, 'invalid')
+
+
+class Watch(Base):
+    def setUp(self):
+        super().setUp()
+        global watch
+        from ai_mirror import watch
+        self.enterContext(patch.object(watch, 'MINE', None))
+        self.enterContext(patch.object(watch, 'INTERVAL', 0.005))
+        self.clients = []
+        self.true = False   # whether every other predicate holds
+        self.asked = self.enterContext(patch.object(wait, '_ask', side_effect=self.ask))
+        self.enterContext(patch.object(host, 'monitors', side_effect=lambda timeout=None: [
+            {'name': 'DP-1', 'focused': self.true}]))
+        self.found = self.enterContext(patch.object(a11y, 'find', side_effect=lambda **kw: {
+            'nodes': [{'name': 'Ready to leak'}] if self.true else []}))
+        self.addCleanup(self.stop_threads)
+
+    def stop_threads(self):
+        watch.cancel('test')
+        for thread in threading.enumerate():
+            if thread.name == watch.THREAD:
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+
+    def ask(self, request, budget):
+        return {
+            'layers': {'DP-1': {'levels': {'0': [{'namespace': 'panel' if self.true else 'bar'}]}}},
+            'clients': self.clients + ([{'class': 'foot', 'title': 'Inbox leaked-title'}] if self.true else []),
+            'activeworkspace': {'id': 8 if self.true else 1},
+            'devices': {'keyboards': [{'active_keymap': 'English (US)' if self.true else 'Danish'}]},
+        }[request]
+
+    def start(self, can_observe=lambda: True, **args):
+        return watch.start({'timeout': 30, **args}, can_observe=can_observe)
+
+    def record(self):
+        return json.loads((control.root() / 'watch.json').read_text())
+
+    def until(self, check):
+        deadline = time.monotonic() + 5
+        while not check():
+            self.assertLess(time.monotonic(), deadline, 'timed out')
+            time.sleep(0.002)
+
+    def ended(self):
+        self.until(lambda: self.record()['phase'] == 'ended')
+        watch.MINE[2].join(5)
+        self.assertFalse(watch.MINE[2].is_alive())
+        return self.record()
+
+    def audited(self, event):
+        return [e for e in control.read_audit(0)['entries'] if e['event'] == event]
+
+    def refused(self, code, **args):
+        with self.assertRaises(control.MirrorError) as caught:
+            self.start(**args)
+        self.assertEqual(caught.exception.code, code)
+
+    # -- start --
+
+    def test_each_predicate_watches_then_confirms_once_without_touching_the_desktop(self):
+        ops, real = [], api.run
+        self.enterContext(patch.object(api, 'run', lambda op, *a, **kw: (ops.append(op), real(op, *a, **kw))[1]))
+        shot = self.enterContext(patch.object(control, 'screenshot'))
+        for kind, value in PREDICATES.items():
+            with self.subTest(kind=kind):
+                self.true = False
+                reply = self.start(**{kind: value})
+                running = self.record()
+                self.assertEqual((running['phase'], running['kind'], running['id'], running['result']),
+                                 ('watching', kind, reply['id'], None))
+                self.assertEqual(reply, {'id': running['id'], 'expires_at': running['expires_at'], 'timeout': 30})
+                self.true = True
+                done = self.ended()
+                self.assertEqual((done['id'], done['result']), (reply['id'], 'confirmed'))
+                # Nothing leaves `ended` again.
+                watch.cancel('test')
+                watch.stop_for_exit()
+                self.assertEqual(self.record(), done)
+        self.assertEqual(len(self.audited('watch-end')), len(PREDICATES))
+        self.assertEqual(ops, [])
+        shot.assert_not_called()
+
+    def test_refused_predicates(self):
+        for args in ({'text': {'query': 'x', 'region': [0, 0, 2, 2]}},
+                     {'settled': {'quiet_ms': 200, 'region': [0, 0, 2, 2]}},
+                     {'owner': 'agent'}, {'layer': 'panel', 'owner': 'agent'},
+                     {'layer': 'panel', 'window_class': 'foot'}, {}, {'layer': ''},
+                     {'element': {'app': 'foot'}}, {'element': 'Ready'},
+                     {'layer': 'panel', 'timeout': float('nan')}, {'layer': 'panel', 'timeout': -1}):
+            with self.subTest(args=args):
+                self.refused('invalid', **args)
+        self.assertFalse((control.root() / 'watch.json').exists())
+        self.asked.assert_not_called()
+        self.found.assert_not_called()
+
+    def test_second_start_is_busy_and_changes_nothing(self):
+        self.start(layer='panel')
+        before = self.record()
+        self.refused('busy', window_class='foot')
+        self.assertEqual(self.record(), before)
+
+    def test_timeout_default_and_clamp(self):
+        for given, effective in (({'timeout': 5000}, 1800), ({}, 600)):
+            with self.subTest(given=given):
+                reply = watch.start({'layer': 'panel', **given}, can_observe=lambda: True)
+                record = self.record()
+                self.assertEqual(reply['timeout'], effective)
+                self.assertAlmostEqual(record['expires_at'] - record['started_at'], effective, places=3)
+                watch.cancel('test')
+
+    def test_until_gets_the_watch_limits(self):
+        with patch.object(wait, 'until', return_value={'result': 'not_confirmed'}) as until:
+            self.start(layer='panel', timeout=5000)
+            self.ended()
+        kwargs = until.call_args.kwargs
+        self.assertEqual((kwargs['max_timeout'], kwargs['min_interval'], kwargs['strict']),
+                         (1800, watch.INTERVAL, True))
+        self.assertEqual(until.call_args.args[0]['timeout'], 1800)
+
+    def test_label_is_the_callers_value_and_short(self):
+        self.start(window_title='x' * 90)
+        self.assertEqual(self.record()['label'], 'x' * 60)
+        watch.cancel('test')
+        self.start(element={'role': 'button', 'name': 'Ready'})
+        self.assertEqual(self.record()['label'], 'button Ready')
+
+    def test_thread_that_cannot_start_frees_the_slot(self):
+        with patch.object(threading.Thread, 'start', side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaises(RuntimeError):
+                self.start(layer='panel')
+        self.assertEqual((self.record()['phase'], self.record()['result']), ('ended', 'unavailable'))
+
+    # -- how it ends --
+
+    def test_timeout_and_absent(self):
+        self.start(layer='panel', timeout=0.03)
+        self.assertEqual(self.ended()['result'], 'not_confirmed')
+        self.start(layer='panel', absent=True)
+        self.assertEqual(self.ended()['result'], 'confirmed')
+
+    def test_match_after_the_deadline_is_not_confirmed(self):
+        def late(request, budget):
+            time.sleep(0.08)
+            return {'DP-1': {'levels': {'0': [{'namespace': 'panel'}]}}}
+
+        self.asked.side_effect = late
+        self.start(layer='panel', timeout=0.03)
+        self.assertEqual(self.ended()['result'], 'not_confirmed')
+
+    def test_wall_clock_expiry_ends_it_after_a_suspend(self):
+        # The monotonic clock stops in suspend; the chip hides at expires_at, so the watch must stop too.
+        self.start(layer='panel')
+        self.until(lambda: self.asked.called)
+        with patch.object(control, 'now', return_value=self.record()['expires_at'] + 1):
+            self.assertEqual(self.ended()['result'], 'not_confirmed')
+
+    def test_reader_failure_and_unexpected_exception_are_unavailable(self):
+        self.asked.side_effect = OSError('no socket')
+        self.start(layer='panel')
+        self.assertEqual(self.ended()['result'], 'unavailable')
+        with patch.object(wait, 'until', side_effect=ZeroDivisionError), \
+                patch.object(threading, 'excepthook') as escaped:
+            self.start(layer='panel')
+            self.assertEqual(self.ended()['result'], 'unavailable')
+        escaped.assert_not_called()
+
+    def test_observation_change_stops_the_next_probe(self):
+        for kind, reader in (('window_class', self.asked), ('element', self.found)):
+            for absent in (False, True):
+                with self.subTest(kind=kind, absent=absent):
+                    control.set_observation_policy('normal')
+                    reader.reset_mock()
+                    self.true = absent   # so the predicate does not hold either way
+                    self.start(mcp._Observation().allowed, absent=absent, **{kind: PREDICATES[kind]})
+                    self.until(lambda: reader.call_count >= 2)
+
+                    real = control.read_observation_policy
+                    after = []
+
+                    def policy():
+                        after.append(reader.call_count)
+                        return {**real(), 'mode': 'paused'}
+
+                    with patch.object(control, 'read_observation_policy', policy):
+                        self.assertEqual(self.ended()['result'], 'observation_denied')
+                    self.assertEqual(reader.call_count, after[0])
+
+    def test_observation_denied_inside_the_element_probe(self):
+        # wait's own element probe asks again after the wrapper did; that refusal must keep its name.
+        answers = iter([True, False])
+        self.start(lambda: next(answers), element={'name': 'Ready'})
+        self.assertEqual(self.ended()['result'], 'observation_denied')
+        self.found.assert_not_called()
+
+    def test_cancel_during_a_blocked_probe_wins(self):
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def blocked(request, budget):
+            entered.set()
+            release.wait(5)
+            return [{'class': 'foot', 'title': ''}]
+
+        self.asked.side_effect = blocked
+        self.start(window_class='foot')
+        self.assertTrue(entered.wait(5))
+        cancelled = api.run('watch', {'action': 'cancel'})
+        self.assertEqual((cancelled['phase'], cancelled['result']), ('ended', 'cancelled'))
+        release.set()
+        self.assertEqual(self.ended(), cancelled)
+        self.assertEqual([e['result'] for e in self.audited('watch-end')], ['cancelled'])
+
+    def test_cancel_by_another_process_stops_the_polling(self):
+        self.start(layer='panel')
+        self.until(lambda: self.asked.called)
+        with control.locked('watch'):
+            control.atomic_write_json(control.root() / 'watch.json',
+                                      {**self.record(), 'phase': 'ended', 'result': 'cancelled'})
+        watch.MINE[2].join(5)
+        self.assertFalse(watch.MINE[2].is_alive())
+        self.assertEqual(self.record()['result'], 'cancelled')
+
+    # -- the slot and the file --
+
+    def foreign(self, **changes):
+        """A watching record some other server wrote."""
+        record = {'id': 'theirs', 'phase': 'watching', 'kind': 'layer', 'label': 'panel', 'absent': False,
+                  'started_at': time.time(), 'expires_at': time.time() + 60, 'ended_at': None,
+                  'deadline': time.monotonic() + 60, 'result': None, 'last': None, **changes}
+        control.atomic_write_json(control.root() / 'watch.json', record)
+        return record
+
+    def test_exit_ends_only_this_servers_watch(self):
+        theirs = self.foreign()
+        watch.stop_for_exit()
+        self.assertEqual(self.record(), theirs)
+        watch.cancel('test')
+        mine = self.start(layer='panel')
+        thread = watch.MINE[2]
+        watch.stop_for_exit()
+        self.assertFalse(thread.is_alive())
+        done = self.record()
+        self.assertEqual((done['id'], done['phase'], done['result']), (mine['id'], 'ended', 'cancelled'))
+        # Our id is remembered, but the slot has since gone to another server.
+        theirs = self.foreign()
+        watch.stop_for_exit()
+        self.assertEqual(self.record(), theirs)
+
+    def test_last_keeps_the_previous_result(self):
+        self.true = True
+        first = self.start(window_title='Inbox')
+        done = self.ended()
+        self.true = False
+        self.start(layer='panel')
+        self.assertEqual(self.record()['last'], {'id': first['id'], 'kind': 'window_title',
+                                                 'result': 'confirmed', 'ended_at': done['ended_at']})
+
+    def test_crashed_servers_record_does_not_block(self):
+        late = watch.GRACE + 1
+        for stale in ({'expires_at': time.time() - late}, {'deadline': time.monotonic() - late}, {'deadline': None}):
+            with self.subTest(stale=stale):
+                theirs = self.foreign(**stale)
+                reply = self.start(layer='panel')
+                # The dead watch's outcome is kept for a reader that missed it.
+                self.assertEqual((self.record()['id'], self.record()['last']),
+                                 (reply['id'], {'id': 'theirs', 'kind': 'layer', 'result': 'not_confirmed',
+                                                'ended_at': theirs['expires_at']}))
+                watch.cancel('test')
+
+    def test_a_watch_just_past_its_deadline_keeps_the_slot_to_write_its_result(self):
+        # Without the grace, a start in that moment overwrote the result before it was written.
+        for stale in ({'expires_at': time.time() - 1}, {'deadline': time.monotonic() - 1}):
+            with self.subTest(stale=stale):
+                self.foreign(**stale)
+                self.refused('busy', layer='panel')
+
+    # -- privacy --
+
+    def everything_written(self, *replies):
+        return json.dumps([self.record(), watch.status(), *replies]) + (control.root() / 'audit.jsonl').read_text()
+
+    def test_private_title_never_confirms(self):
+        self.clients = [{'class': 'firefox', 'title': 'Inbox hidden-words - Private Browsing'}]
+        reply = self.start(window_title='Inbox', timeout=0.05)
+        self.assertEqual(self.ended()['result'], 'not_confirmed')
+        self.assertGreater(self.asked.call_count, 0)
+        self.assertNotIn('hidden-words', self.everything_written(reply))
+
+    def test_what_matched_is_never_written(self):
+        self.true = True
+        for kind in ('window_title', 'element'):
+            with self.subTest(kind=kind):
+                reply = self.start(**{kind: PREDICATES[kind]})
+                self.assertEqual(self.ended()['result'], 'confirmed')
+                self.assertNotIn('leak', self.everything_written(reply))
+        for event, fields in (('watch-start', {'kind'}), ('watch-end', {'kind', 'result', 'duration'})):
+            for entry in self.audited(event):
+                self.assertEqual(entry.keys(), {'event', 'at'} | fields)
+
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()
