@@ -17,8 +17,8 @@ from .input import encode, needs_window
 
 MUTATING = {'input', 'window', 'launch', 'a11y_act', 'speak'}
 # Ungated reads. An agent doing any of these lights the watching mark in the bar.
-OBSERVING = {'screenshot', 'windows', 'clipboard', 'a11y_tree', 'a11y_find', 'ocr', 'wait', 'index', 'events', 'shell_state',
-             'point'}
+OBSERVING = {'screenshot', 'windows', 'clipboard', 'a11y_tree', 'a11y_find', 'ocr', 'wait', 'watch', 'index', 'events',
+             'shell_state', 'point'}
 POINT_TTL = 4.0  # seconds a point stays on screen
 UNATTENDED_POLICY = 'ai-mirror/unattended-enabled'
 
@@ -932,6 +932,15 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         # already fails on its next input with not_owner.
         from . import wait
         return wait.until(args, cancel=cancel, can_observe=can_observe)
+    if op == 'watch':
+        # A watch lives in the MCP server that started it, so a one-shot process cannot start one.
+        from . import watch
+        action = args.get('action')
+        if action == 'status':
+            return watch.status()
+        if action == 'cancel':
+            return watch.cancel(by)
+        raise MirrorError('invalid', 'start is MCP-only' if action == 'start' else 'action must be status or cancel')
     if op == 'index':
         # Read-only, and deliberately outside the ownership gate: orienting
         # before asking for control is the point of having it.

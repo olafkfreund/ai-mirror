@@ -164,6 +164,8 @@ def build_parser():
     p.add_argument('--settled', type=json.loads, help='JSON object with quiet_ms and region or window')
     p.add_argument('--absent', action='store_true', help='wait for it to stop holding')
     p.add_argument('--timeout', type=float)
+    p = commands.add_parser('watch', help='show or cancel the running watch; only an MCP server can start one')
+    p.add_argument('action', choices=['status', 'cancel'])
     p = commands.add_parser('index', help='what this host looks like: keys, plugins, gotchas')
     p.add_argument('--section', action='append',
                    help='show this section instead of the default (repeatable; also apps, measured); default is state, keys, plugins, nav, gotchas')

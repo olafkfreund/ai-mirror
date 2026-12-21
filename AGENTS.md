@@ -30,6 +30,7 @@ owner-armed Hyprland session. See [Unattended SSH setup](docs/usage.md#unattende
 | `src/ai_mirror/control.py` | State file, `set_owner` (asks), `confirm_request`/`deny_request` (answer), owner arming, `audit`, `watch`, `require_agent`, server identity, grant watchdog and scoped helper signaling, `Helper` (ai-mirror-input process), `run_batch`, `screenshot` (grim) |
 | `src/ai_mirror/host.py` | `hyprctl`: monitors, `layout_box`, windows, `window_dispatch` (validated Lua) |
 | `src/ai_mirror/input.py` | Actions → helper lines `M x y` / `B code 0\|1` / `S dx dy` / `K code 0\|1` / `P code…` (a tap in one flush, #89) / `T utf8`; evdev key table |
+| `src/ai_mirror/watch.py` | One background watch per host for a `wait` predicate, up to 30 minutes, in the MCP server; `watch.json` keeps the last result; human `control off` cancels it |
 | `src/ai_mirror/wait.py` | Polls Hyprland state until one named prerequisite holds or a deadline passes. No events: a prerequisite that already holds never transitions |
 | `src/ai_mirror/events.py` | Reader thread on Hyprland's socket2 into a 512-event memory ring, recorded only while this server's agent holds control; titles of private windows redacted before storing; started by `mcp.main` only |
 | `src/ai_mirror/shell.py` | `shell_state`: the shell's state via `qs ipc --pid`, only the fixed `(target, function)` pairs in `READS`, no arguments, never a name that changes state; instance picked by display; read-only, no grant |
@@ -121,7 +122,9 @@ grant and observation policy to the one locally armed Chromium document.
 local arming ticket while control is off.
 
 `events` is the opposite exception: MCP-only, because only the long-running server
-can keep a buffer (#95); `tests/test_events.py` asserts the absence.
+can keep a buffer (#95); `tests/test_events.py` asserts the absence. `watch`
+`start` is MCP-only for the same reason (#145): the CLI has only `status` and
+`cancel`, and `tests/test_watch.py` asserts the absence.
 
 ## Driving this desktop — measured facts, not guesses
 

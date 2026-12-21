@@ -221,7 +221,7 @@ def confirmation(spec, *, cancel=None) -> tuple:
     return name, timeout, before, finish
 
 
-def _timeout(value, default: float = DEFAULT_TIMEOUT) -> float:
+def _timeout(value, default: float = DEFAULT_TIMEOUT, cap: float | None = None) -> float:
     """A finite, non-negative deadline, clamped.
 
     `nan` is the dangerous one: `min(nan, MAX)` is `nan` and nothing is ever
@@ -237,7 +237,7 @@ def _timeout(value, default: float = DEFAULT_TIMEOUT) -> float:
         raise ValueError(f'timeout must be a number, got {value!r}') from None
     if not math.isfinite(seconds) or seconds < 0:
         raise ValueError(f'timeout must be finite and >= 0, got {value!r}')
-    return min(seconds, MAX_TIMEOUT)
+    return min(seconds, MAX_TIMEOUT if cap is None else cap)
 
 
 def _events_eligible(recorder, left: float) -> bool:
@@ -315,8 +315,13 @@ def _read_probe(name, value, cancel, can_observe, capture_watch):
     return probe
 
 
-def until(args: dict | None = None, *, cancel=None, recorder=None, can_observe=None) -> dict:
-    """Wait on one predicate until it holds, or the deadline passes."""
+def until(args: dict | None = None, *, cancel=None, recorder=None, can_observe=None,
+          max_timeout=None, min_interval=None, strict=None, wrap=None) -> dict:
+    """Wait on one predicate until it holds, or the deadline passes.
+
+    The keyword arguments after can_observe serve the bounded watch (#145); their
+    defaults leave `wait` unchanged. `wrap(name, value, probe)` returns the probe to use.
+    """
     args = args or {}
     kinds = PREDICATES.keys() | READ_INTERVALS.keys()
     named = [k for k in kinds if args.get(k) not in (None, '')]
@@ -330,7 +335,7 @@ def until(args: dict | None = None, *, cancel=None, recorder=None, can_observe=N
     if name == 'owner' and value not in OWNERS:
         raise ValueError('owner must be agent, off, pending or handoff')
     absent = bool(args.get('absent'))
-    timeout = _timeout(args.get('timeout'))
+    timeout = _timeout(args.get('timeout'), cap=max_timeout)
 
     rec = recorder if recorder is not None else args.get('_recorder')
     if name in READ_INTERVALS:
@@ -340,6 +345,8 @@ def until(args: dict | None = None, *, cancel=None, recorder=None, can_observe=N
         probe = _read_probe(name, value, cancel, can_observe, args.get('_capture_watch'))
     else:
         probe = lambda budget: PREDICATES[name](value, budget)
+    if wrap is not None:
+        probe = wrap(name, value, probe)
     # An element wait names no window (role, name, app), so only text can wake on its window's events.
     window = value.get('window') if name == 'text' and isinstance(value, dict) else None
     started = time.monotonic()
@@ -347,7 +354,8 @@ def until(args: dict | None = None, *, cancel=None, recorder=None, can_observe=N
         setup = time.monotonic() - started
         result = poll(lambda budget: probe(budget) is not absent, max(0.0, timeout - setup), cancel=cancel,
                       recorder=rec if name in EVENT_PREDICATES else None,
-                      interval=READ_INTERVALS.get(name, INTERVAL), strict=name in READ_INTERVALS,
+                      interval=max(min_interval or 0, READ_INTERVALS.get(name, INTERVAL)),
+                      strict=name in READ_INTERVALS if strict is None else strict,
                       wake=wake)
     if 'waited_ms' in result:
         result['waited_ms'] += int(setup * 1000)

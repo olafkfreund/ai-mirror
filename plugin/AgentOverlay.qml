@@ -190,6 +190,38 @@ Item {
     onTriggered: indicatorCommand.run(["_audio-ui", "visible", String(root.audio.id), root.micRecording ? "microphone" : "playback"])
   }
 
+  // A watch needs no grant, so none of this follows root.agent (#145).
+  property var watch: null
+  readonly property bool watching: watch !== null && watch.phase === "watching" && now < watch.expires_at
+
+  FileView {
+    id: watchFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/watch.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      root.now = Date.now() / 1000
+      try { root.watch = JSON.parse(String(text() || "")) } catch (e) { root.watch = null }
+    }
+    onLoadFailed: root.watch = null
+  }
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.watch === null
+    onTriggered: watchFile.reload()
+  }
+
+  // A crashed server writes nothing more, so the clock alone hides its chip.
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.watch !== null && root.watch.phase === "watching"
+    onTriggered: root.now = Date.now() / 1000
+  }
+
   FileView {
     id: targetFile
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/target.json"
@@ -361,6 +393,7 @@ Item {
         }
 
         Rectangle {
+          id: indicatorChip
           anchors { top: parent.top; horizontalCenter: parent.horizontalCenter; topMargin: 4 }
           visible: root.audioRecording || root.speaking || (root.standaloneIndicator && root.agent)
           width: indicator.implicitWidth + 24
@@ -379,6 +412,29 @@ Item {
                   + "  ·  " + root.killKey + " to stop"
             textFormat: Text.PlainText
             color: root.micRecording ? root.appearance.background : root.appearance.foreground
+            font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize; bold: true }
+          }
+        }
+
+        // Its place is fixed under the indicator, shown or not.
+        Rectangle {
+          anchors { top: indicatorChip.bottom; horizontalCenter: parent.horizontalCenter; topMargin: 4 }
+          visible: root.watching
+          width: watchText.implicitWidth + 24
+          height: watchText.implicitHeight + 12
+          color: root.appearance.background
+          border.color: root.appearance.urgent
+          border.width: 2
+          radius: root.appearance.radius
+
+          Text {
+            id: watchText
+            anchors.centerIn: parent
+            text: root.watching ? "Watching for " + root.watch.kind + "  ·  "
+                  + Math.ceil((root.watch.expires_at - root.now) / 60) + " min left  ·  "
+                  + root.killKey + " to stop" : ""
+            textFormat: Text.PlainText
+            color: root.appearance.foreground
             font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize; bold: true }
           }
         }
