@@ -109,7 +109,7 @@ SECRET = 'synthetic desktop secret'
 READS = {
     'screenshot': {}, 'windows': {}, 'a11y_tree': {}, 'a11y_find': {}, 'ocr': {'region': [1, 2, 3, 4]},
     'terminal_read': {'window': '0x1', 'generation': 7}, 'index': {}, 'wait': {'layer': 'panel'},
-    'events': {}, 'shell_state': {}, 'clipboard': {'action': 'read'},
+    'events': {}, 'shell_state': {}, 'clipboard': {'action': 'read'}, 'point': {'name': 'Save'},
 }
 
 

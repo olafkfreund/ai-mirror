@@ -329,6 +329,26 @@ A `mark` from a `marks` screenshot is clicked at its centre. It is refused (`sta
 the frame is not this server's newest marked frame, the generation changed, or the mark's window
 is no longer the one under that point.
 
+### Pointing at a control
+
+`point` shows the person at the keyboard where a control is. It draws a ring
+and a label around the control for 4 seconds and changes nothing else: no
+input, no focus change, and no control grant needed. `name` matches an
+accessible name first, then text on the focused monitor; `role` and `app` narrow
+the accessible search.
+
+The ring clears after 4 seconds, or sooner when the active window or workspace
+changes. The label is always the control's own text with an `Agent:` prefix;
+the caller cannot choose it. `found: false` means the control is absent or that
+it was withheld (a private window, a password field, a control on a workspace
+that is not shown, or text whose password masking could not be checked), and
+the reply never says which. When observation policy does not allow the read,
+the call fails with `observation_denied` instead. With `ai-mirror observation --highlight off`
+the call still answers, but nothing is drawn.
+
+An overlay started before this release cannot draw the ring: `ai-mirror doctor`
+reports `"point": "unsupported"`. Run `omarchy-restart-shell` to load the new one.
+
 ### Comparing window captures
 
 MCP `screenshot` accepts `compare: true` with a nonempty `window` address and the current
