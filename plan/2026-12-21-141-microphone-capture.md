@@ -288,6 +288,7 @@ rollback, revert the merge commit. `audio.json` requests written without
 - 4: `nix flake check` → all checks passed
 - 4: built `.#ai-mirror` wrapper → unset AI_MIRROR_MICROPHONE, unset AI_MIRROR_AUDIO; `.#ai-mirror-with-audio` → unset AI_MIRROR_MICROPHONE, AI_MIRROR_AUDIO='1'
 - 4 red: `nix build .#checks.x86_64-linux.microphone-option` with the assertion replaced by `true` → error: assertion '((lib).any ((lib).hasInfix "audio.enable") alone)' failed, exit 1
+- 5: `python3 -m unittest discover -s tests` → OK after docs/usage.md, README.md and AGENTS.md
 
 ## Review triage
 
