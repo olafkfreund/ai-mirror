@@ -134,6 +134,11 @@ if os.environ.get('AI_MIRROR_AUDIO') == '1':
                       'Returns mono PCM in a WAV audio result.',
                       {'seconds': {'type': 'integer', 'minimum': 1, 'maximum': 5}, 'generation': INT},
                       ['seconds', 'generation']))
+if os.environ.get('AI_MIRROR_SPEECH') == '1':
+    TOOLS.append(tool('speak',
+                      'Say a short text (at most 300 characters) aloud on the desktop with local TTS. '
+                      'Requires control. Returns when playback ends; revoking control stops it.',
+                      {'text': STR, 'generation': INT}, ['text', 'generation']))
 SPECS = {t['name']: t for t in TOOLS}
 TYPES = {'string': str, 'array': list, 'object': dict}
 INSTRUCTIONS = (' Prefer a11y_find/windows over screenshots. Use the frame from the latest '

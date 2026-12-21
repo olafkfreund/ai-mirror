@@ -15,7 +15,7 @@ from . import control, guard, host
 from .control import MirrorError
 from .input import encode, needs_window
 
-MUTATING = {'input', 'window', 'launch', 'a11y_act'}
+MUTATING = {'input', 'window', 'launch', 'a11y_act', 'speak'}
 # Ungated reads. An agent doing any of these lights the watching mark in the bar.
 OBSERVING = {'screenshot', 'windows', 'clipboard', 'a11y_tree', 'a11y_find', 'ocr', 'wait', 'index', 'events', 'shell_state'}
 UNATTENDED_POLICY = 'ai-mirror/unattended-enabled'
@@ -888,6 +888,9 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         # scripted input never lands while control is off.
         generation = _generation(args)
         control.require_agent(generation)
+        if op == 'speak':
+            from . import speech
+            return speech.say(args['text'], generation, cancel=cancel)
         if op == 'input':
             actions = args.get('actions')
             window = args.get('window')

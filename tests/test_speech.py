@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'src'), str(Path(__file__).resolve().parent)]
-from ai_mirror import control, guard, mcp, speech
+from ai_mirror import api, cli, control, guard, mcp, speech
 from test_invariants import Base, grant
 
 RATE = 22050
@@ -28,6 +28,29 @@ with patch.object(control, '_instance_running', lambda sig: True):
         speech.say('me too', %d)
     except control.MirrorError as exc:
         print(exc)
+'''
+
+# A fresh server process, because mcp.TOOLS is built at import. api.run is stubbed.
+SERVER = '''
+import json, sys
+from unittest.mock import patch
+from ai_mirror import control, guard, mcp
+guard.arm()
+seen = {'spec': 'speak' in mcp.SPECS, 'calls': [], 'errors': []}
+def run(name, args, **settings):
+    seen['calls'].append([name, args, settings.get('cancel') is cancel, settings['by']])
+    return {'ok': True}
+cancel = mcp.Cancellation()
+for unattended in (None, ('/policy', 'test_sig')):
+    protocol = mcp.Protocol(unattended=unattended)
+    protocol.dispatch('initialize', {'protocolVersion': '2025-11-25'}, cancel)
+    seen.setdefault('listed', []).append(
+        'speak' in [tool['name'] for tool in protocol.dispatch('tools/list', {}, cancel)['tools']])
+    with patch.object(mcp.api, 'run', run):
+        for args in json.loads(sys.argv[1]):
+            result = protocol.dispatch('tools/call', {'name': 'speak', 'arguments': args}, cancel)
+            seen['errors'].append(result['isError'])
+print(json.dumps(seen))
 '''
 
 
@@ -423,6 +446,52 @@ class Spawn(Speech):
         finally:
             speech._stop(child)
         self.assertEqual(child.returncode, -15)
+
+
+class Wiring(Speech):
+    def server(self, enabled, *calls):
+        env = {**os.environ, 'PYTHONPATH': str(ROOT / 'src'), 'AI_MIRROR_SPEECH': enabled}
+        done = subprocess.run([sys.executable, '-c', SERVER, json.dumps(calls)], text=True,
+                              capture_output=True, timeout=20, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_mcp_offers_speak_only_when_enabled(self):
+        good = {'text': 'hi', 'generation': 3}
+        for enabled in ('0', ''):
+            with self.subTest(enabled=enabled):
+                self.assertEqual(self.server(enabled, good), {
+                    'spec': False, 'listed': [False, False], 'calls': [], 'errors': [True, True]})
+        # The control grant is the consent, so an unattended connection has it too.
+        self.assertEqual(self.server('1', good), {
+            'spec': True, 'listed': [True, True], 'calls': [['speak', good, True, 'agent']] * 2,
+            'errors': [False, False]})
+
+    def test_mcp_rejects_bad_arguments_before_dispatch(self):
+        bad = [{}, {'text': 'hi'}, {'generation': 3}, {'text': 7, 'generation': 3}, {'text': 'hi', 'generation': '3'},
+               {'text': 'hi', 'generation': True}, {'text': 'hi', 'generation': 3, 'voice': 'x'}]
+        seen = self.server('1', *bad)
+        self.assertTrue(seen['spec'])
+        self.assertEqual((seen['calls'], seen['errors']), ([], [True] * 2 * len(bad)))
+
+    def test_api_gates_and_dispatches(self):
+        with patch.object(speech, 'say', return_value={'ok': True}) as say:
+            with self.assertRaises(ValueError):
+                api.run('speak', {'text': 'hi'})
+            self.assertEqual(api.run('speak', {'text': 'hi', 'generation': self.generation}), {'ok': True})
+            say.assert_called_once_with('hi', self.generation, cancel=None)
+            control.set_owner('off', 'human')
+            with self.assertRaises(control.MirrorError) as caught:
+                api.run('speak', {'text': 'hi', 'generation': control.read_state()['generation']})
+        self.assertEqual(caught.exception.code, 'not_owner')
+        say.assert_called_once()
+
+    def test_cli(self):
+        self.assertEqual(vars(cli.build_parser().parse_args(['speak', '--generation', '3', 'hi'])),
+                         {'op': 'speak', 'generation': 3, 'text': 'hi'})
+        with patch.object(api, 'run', return_value={'ok': True}) as run, patch('builtins.print'):
+            self.assertEqual(cli.main(['speak', '--generation', '3', 'hi']), 0)
+        run.assert_called_once_with('speak', {'generation': 3, 'text': 'hi'}, by='human')
 
 
 if __name__ == '__main__':
