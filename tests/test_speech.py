@@ -243,6 +243,12 @@ class Speaking(Speech):
         self.assertEqual([(line['event'], line['text']) for line in seen['audit']], [('speak', 'x' * 299 + 'é')])
         self.outcome('done')
 
+    def test_an_admitted_utterance_refreshes_the_idle_deadline(self):
+        control._write({**control._load(), 'idle_deadline': control.monotonic() + 5})
+        self.children(lambda: Child(b'\0' * 2), lambda: Child())
+        speech.say('hi', self.generation)
+        self.assertGreater(control._load()['idle_deadline'], control.monotonic() + 60)
+
     def test_thirty_seconds_exactly_and_one_sample_over(self):
         limit = SECOND * 30
         self.children(lambda: Child(bytes(limit)), Child, lambda: Child(bytes(limit + 2)))

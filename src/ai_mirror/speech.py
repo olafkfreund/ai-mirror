@@ -214,6 +214,7 @@ def say(text, generation, cancel=None):
     piper, voice, rate = _config()
     claim, started = _claim(state, generation)
     try:
+        control.require_agent(generation, refresh=True)   # an admitted utterance is activity; polls below never refresh
         who = {'generation': generation, 'holder': state['held_by']}
         control.audit('speak', text=text, **who)
         outcome = 'failed'
