@@ -1,4 +1,4 @@
-"""Read one bounded PCM sample from a verified PipeWire playback monitor."""
+"""Read one bounded PCM sample from a verified PipeWire playback monitor or microphone."""
 from contextlib import ExitStack
 import io
 import json
@@ -17,6 +17,9 @@ POLL = 0.05
 MAX_EVENT = 8192
 MAX_OBJECTS = 4096
 KINDS = {'N': 4, 'P': 4, 'L': 5, 'C': 2, 'M': 0}
+# Default metadata key, required media class, and the name errors use.
+SOURCES = {'playback': ('default.audio.sink', 'Audio/Sink', 'output sink'),
+           'microphone': ('default.audio.source', 'Audio/Source', 'input source')}
 
 
 def unavailable(reason):
@@ -62,8 +65,10 @@ def _string(value):
 
 
 class Graph:
-    def __init__(self, child):
+    def __init__(self, child, source='playback'):
         self.child = child
+        self.source = source
+        _, self.media_class, self.label = SOURCES[source]
         self.buffer = b''
         self.objects = {}
         self.defaults = {}
@@ -119,7 +124,7 @@ class Graph:
                         or any(identifier in (link[2], link[4]) for link in self.links.values())):
                     raise unavailable('PipeWire recorder topology changed during capture')
                 if self.links is not None and kind == 'P' and any(identifier == link[2] for link in self.links.values()):
-                    raise unavailable('PipeWire sink monitor port disappeared')
+                    raise unavailable(f'PipeWire {self.label} port disappeared')
         elif event == 'D' and len(data) == 2:
             identifier = _unsigned(data[0])
             if identifier not in self.defaults:
@@ -143,23 +148,23 @@ class Graph:
                 if old is not None and old != value and self.links is not None and (
                         identifier in (self.recorder, self.client) or identifier in self.links
                         or any(identifier in (link[2], link[4]) for link in self.links.values())):
-                    raise unavailable('PipeWire recorder or sink monitor identity changed')
+                    raise unavailable(f'PipeWire recorder or {self.label} identity changed')
                 if self.links is not None and event == 'L' and self.recorder in (value[1], value[3]):
                     if self.links.get(identifier) != value:
                         raise unavailable('PipeWire recorder link changed during capture')
         else:
             raise ValueError('invalid PipeWire observer event')
-        if self.target is not None and self.sink() != self.target:
-            raise unavailable('Default PipeWire output sink changed')
+        if self.target is not None and self.target_node(self.media_class) != self.target:
+            raise unavailable(f'Default PipeWire {self.label} changed')
 
-    def sink(self):
+    def target_node(self, media_class):
         names = list(self.defaults.values())
         if len(names) != 1 or not isinstance(names[0], str) or not names[0]:
-            raise unavailable('Could not verify the default PipeWire output sink')
+            raise unavailable(f'Could not verify the default PipeWire {self.label}')
         nodes = [(identifier, info) for identifier, (kind, info) in self.objects.items()
                  if kind == 'N' and info and info[1] == names[0]]
-        if len(nodes) != 1 or not nodes[0][1][0] or nodes[0][1][2] != 'Audio/Sink':
-            raise unavailable('Default PipeWire output is not a unique live Audio/Sink')
+        if len(nodes) != 1 or not nodes[0][1][0] or nodes[0][1][2] != media_class:
+            raise unavailable(f'Default PipeWire {self.label} is not a unique live {media_class}')
         identifier, info = nodes[0]
         return identifier, info[0], info[1]
 
@@ -188,13 +193,17 @@ class Graph:
             if recorder not in (source, dest):
                 continue
             if not link_serial or dest != recorder or source != self.target[0]:
-                raise unavailable('Recorder linked to a source other than the approved output sink')
+                raise unavailable(f'Recorder linked to a source other than the approved {self.label}')
             out = self.objects.get(source_port, (None, None))[1]
             inp = self.objects.get(dest_port, (None, None))[1]
             if not out or not inp:
                 return None
-            if out[1:] != (source, 'true', 'o') or inp[1] != recorder or inp[3] != 'i':
-                raise unavailable('Recorder link is not from the approved sink monitor')
+            _, owner, monitor, direction = out
+            # Playback is heard only on a monitor port; a microphone must never be one.
+            if (owner != source or direction != 'o' or (monitor == 'true') != (self.source == 'playback')
+                    or inp[1] != recorder or inp[3] != 'i'):
+                raise unavailable(f'Recorder link is not from the approved {self.label} '
+                                  + ('monitor' if self.source == 'playback' else 'capture port'))
             links[identifier] = info
         inputs = {identifier for identifier, (kind, info) in self.objects.items()
                   if kind == 'P' and info and info[1] == recorder and info[3] == 'i'}
@@ -205,7 +214,7 @@ class Graph:
         check()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise unavailable('PipeWire playback capture timed out')
+            raise unavailable(f'PipeWire {self.source} capture timed out')
         readers = [self.child.stdout, *streams]
         if cancel:
             readers.append(cancel)
@@ -232,20 +241,23 @@ def _wave(data):
     return result.getvalue()
 
 
-def capture(seconds, request_id, check, cancel, scope: ExitStack):
+def capture(seconds, request_id, check, cancel, scope: ExitStack, source='playback'):
     """Return a WAV and a verifier; keep the graph observer owned by the caller."""
     check()
-    observer = _spawn([os.environ.get('AI_MIRROR_PLAYBACK_OBSERVER', 'ai-mirror-playback-observer')], observer=True)
+    observer = _spawn([os.environ.get('AI_MIRROR_PLAYBACK_OBSERVER', 'ai-mirror-playback-observer'),
+                       SOURCES[source][0]], observer=True)
     scope.callback(_stop, observer, True)
-    graph = Graph(observer)
+    graph = Graph(observer, source)
     deadline = time.monotonic() + LINK_TIMEOUT
     # Registry globals arrive first, then the bound node and metadata details.
     graph.sync(check, cancel, deadline)
     graph.sync(check, cancel, deadline)
-    graph.target = graph.sink()
-    graph.recorder_name = 'ai-mirror-playback-' + request_id
-    props = {'node.name': graph.recorder_name, 'stream.capture.sink': True, 'node.dont-fallback': True,
+    graph.target = graph.target_node(graph.media_class)
+    graph.recorder_name = f'ai-mirror-{source}-{request_id}'
+    props = {'node.name': graph.recorder_name, 'node.dont-fallback': True,
              'node.dont-reconnect': True, 'node.dont-move': True}
+    if source == 'playback':
+        props['stream.capture.sink'] = True
     # pw-record flushes its default stdout buffer after destroying the links.
     argv = ['stdbuf', '-o0', 'pw-record', '--raw', '--rate', str(RATE), '--format', 's16', '--channels', '1',
             '--sample-count', str(seconds * RATE), '--target', str(graph.target[1]),
@@ -264,7 +276,7 @@ def capture(seconds, request_id, check, cancel, scope: ExitStack):
         graph.recorder, graph.client, graph.links = verified
 
         # The observer watches from before recorder creation. Read no PCM
-        # until the first complete monitor-to-recorder topology is verified.
+        # until the first complete source-to-recorder topology is verified.
         expected = seconds * RATE * 2
         data = bytearray()
         deadline = time.monotonic() + seconds + 1
@@ -304,8 +316,8 @@ def capture(seconds, request_id, check, cancel, scope: ExitStack):
         graph.sync(check, cancel, deadline)
         if observer.poll() is not None or any(kind == 'L' and info is None for kind, info in graph.objects.values()):
             raise unavailable('Could not verify all PipeWire links before delivery')
-        if graph.sink() != graph.target:
-            raise unavailable('PipeWire output changed before delivery')
+        if graph.target_node(graph.media_class) != graph.target:
+            raise unavailable(f'PipeWire {graph.label} changed before delivery')
         check()
 
     verify()

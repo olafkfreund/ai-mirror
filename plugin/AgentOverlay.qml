@@ -40,6 +40,7 @@ Item {
   readonly property bool currentAudio: agent && audio !== null
                                       && audio.generation === controlState.generation
   readonly property bool audioRecording: currentAudio && audio.phase === "approved"
+  readonly property bool micRecording: audioRecording && audio.source === "microphone"
   property var target: null
   property bool targetFresh: false
   readonly property bool hasTarget: agent && target !== null && targetFresh
@@ -158,7 +159,7 @@ Item {
     interval: 400
     repeat: true
     running: root.audioRecording && Quickshell.screens.length > 0
-    onTriggered: indicatorCommand.run(["_audio-ui", "visible", String(root.audio.id)])
+    onTriggered: indicatorCommand.run(["_audio-ui", "visible", String(root.audio.id), root.micRecording ? "microphone" : "playback"])
   }
 
   FileView {
@@ -336,7 +337,7 @@ Item {
           visible: root.audioRecording || (root.standaloneIndicator && root.agent)
           width: indicator.implicitWidth + 24
           height: indicator.implicitHeight + 12
-          color: root.appearance.background
+          color: root.micRecording ? root.appearance.urgent : root.appearance.background
           border.color: root.appearance.urgent
           border.width: 2
           radius: root.appearance.radius
@@ -344,10 +345,11 @@ Item {
           Text {
             id: indicator
             anchors.centerIn: parent
-            text: (root.audioRecording ? "Capturing desktop playback" : "AI agent in control")
+            text: (root.micRecording ? "Recording microphone"
+                   : root.audioRecording ? "Capturing desktop playback" : "AI agent in control")
                   + "  ·  " + root.killKey + " to stop"
             textFormat: Text.PlainText
-            color: root.appearance.foreground
+            color: root.micRecording ? root.appearance.background : root.appearance.foreground
             font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize; bold: true }
           }
         }

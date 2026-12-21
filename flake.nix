@@ -37,7 +37,7 @@
         '';
       };
 
-      packagesFor = pkgs: languages: enableAudio:
+      packagesFor = pkgs: languages: enableAudio: enableMicrophone:
         let
           python = pythonFor pkgs;
           tesseract = tesseractFor pkgs languages;
@@ -80,6 +80,7 @@
                 --prefix GI_TYPELIB_PATH : ${lib.makeSearchPath "lib/girepository-1.0" [ pkgs.at-spi2-core pkgs.glib.out pkgs.gobject-introspection ]} \
                 --prefix PATH : ${lib.makeBinPath [ pkgs.wayland-utils ]} \
                 --suffix PATH : ${lib.makeBinPath (with pkgs; [ grim wl-clipboard systemd ])} \
+                ${if enableAudio && enableMicrophone then "--set AI_MIRROR_MICROPHONE 1" else "--unset AI_MIRROR_MICROPHONE"} \
                 ${if enableAudio then ''
                   --set AI_MIRROR_AUDIO 1 \
                   --set AI_MIRROR_PLAYBACK_OBSERVER ${playbackObserverFor pkgs}/bin/ai-mirror-playback-observer \
@@ -286,8 +287,8 @@
       packages = lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (
         target:
         let targetPkgs = nixpkgs.legacyPackages.${target};
-        in packagesFor targetPkgs [ ] false // {
-          ai-mirror-with-audio = (packagesFor targetPkgs [ ] true).ai-mirror;
+        in packagesFor targetPkgs [ ] false false // {
+          ai-mirror-with-audio = (packagesFor targetPkgs [ ] true false).ai-mirror;
         } // lib.optionalAttrs (target == system) { inherit compositor-check browser-reader-check; }
       );
 
@@ -295,7 +296,7 @@
         let
           cfg = config.programs.ai-mirror;
           targetPkgs = nixpkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system};
-          inherit (packagesFor targetPkgs cfg.ocr.languages cfg.audio.enable) ai-mirror ai-mirror-overlay plugin cursor;
+          inherit (packagesFor targetPkgs cfg.ocr.languages cfg.audio.enable cfg.audio.microphone.enable) ai-mirror ai-mirror-overlay plugin cursor;
           hasNixarchy = options ? programs.nixarchy.plugins;
           integration =
             if cfg.integration == "auto" then
@@ -323,6 +324,7 @@
             browser.enable = lib.mkEnableOption "the ai-mirror reader for a dedicated Chromium profile";
             remote.unattended.enable = lib.mkEnableOption "the dedicated ai-mirror MCP launcher for owner-armed unattended control";
             audio.enable = lib.mkEnableOption "consent-gated MCP desktop playback capture";
+            audio.microphone.enable = lib.mkEnableOption "consent-gated MCP microphone capture; it records the room";
             a11y.enable = lib.mkOption {
               type = lib.types.bool;
               default = true;
@@ -342,6 +344,9 @@
               home.packages = [ ai-mirror ];
               home.file.".local/share/icons/ai-mirror-agent".source = "${cursor}/share/icons/ai-mirror-agent";
               assertions = [{
+                assertion = !cfg.audio.microphone.enable || cfg.audio.enable;
+                message = "programs.ai-mirror.audio.microphone.enable requires programs.ai-mirror.audio.enable.";
+              } {
                 assertion = integration != "nixarchy" || hasNixarchy;
                 message = "programs.ai-mirror.integration = nixarchy requires programs.nixarchy.plugins.";
               }];
@@ -476,9 +481,46 @@
           '';
           installPhase = "touch $out";
         };
+        # The microphone is its own opt-in on top of audio, and off by default (#141).
+        microphone-option =
+          let
+            eval = settings: (lib.evalModules {
+              modules = [
+                self.homeManagerModules.default
+                {
+                  # Home Manager is not a flake input: stub the options the module writes.
+                  options.assertions = lib.mkOption { type = lib.types.listOf lib.types.unspecified; default = [ ]; };
+                  options.home = lib.mkOption {
+                    type = lib.types.submodule {
+                      freeformType = lib.types.lazyAttrsOf lib.types.anything;
+                      options.packages = lib.mkOption { type = lib.types.listOf lib.types.package; default = [ ]; };
+                    };
+                    default = { };
+                  };
+                  config = {
+                    _module.freeformType = lib.types.lazyAttrsOf lib.types.anything;
+                    _module.args.pkgs = pkgs;
+                    programs.ai-mirror = { enable = true; integration = "hyprland"; } // settings;
+                  };
+                }
+              ];
+            }).config;
+            wrapper = settings: lib.findFirst (p: (p.pname or "") == "ai-mirror") null (eval settings).home.packages;
+            failing = settings: map (a: a.message) (lib.filter (a: !a.assertion) (eval settings).assertions);
+            alone = failing { audio.microphone.enable = true; };
+          in
+          assert lib.any (lib.hasInfix "audio.enable") alone;
+          assert failing { } == [ ] && failing { audio.enable = true; audio.microphone.enable = true; } == [ ];
+          pkgs.runCommand "ai-mirror-microphone-option" { } ''
+            # Positive checks only: `! grep` is exempt from errexit and could never fail.
+            grep -q "unset AI_MIRROR_MICROPHONE" ${wrapper { }}/bin/ai-mirror
+            grep -q "AI_MIRROR_MICROPHONE='1'" ${wrapper { audio.enable = true; audio.microphone.enable = true; }}/bin/ai-mirror
+            grep -q "unset AI_MIRROR_MICROPHONE" ${wrapper { audio.enable = true; }}/bin/ai-mirror
+            touch $out
+          '';
         ocr-de =
           let
-            germanMirror = (packagesFor pkgs [ "deu" ] false).ai-mirror;
+            germanMirror = (packagesFor pkgs [ "deu" ] false false).ai-mirror;
             hyprctl = pkgs.writeShellScriptBin "hyprctl" ''
               case "$*" in
                 'clients -j'|'monitors -j') printf '[]\n' ;;

@@ -26,6 +26,25 @@ class PluginInvariants(unittest.TestCase):
                            for path in plugin.glob("*.qml"))
         self.assertEqual(declarations, 3)
 
+    def test_recording_starts_only_in_playback_capture(self):
+        # The microphone records the room (#141): one place may start a recorder, after consent.
+        import ast
+        src = Path(__file__).resolve().parents[1] / "src" / "ai_mirror"
+        found = []
+        for path in src.glob("*.py"):
+            tree = ast.parse(path.read_text())
+            for fn in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)] + [tree]:
+                body = fn.body if fn is tree else [fn]
+                for node in body:
+                    if fn is tree and isinstance(node, ast.FunctionDef):
+                        continue
+                    if any(isinstance(c, ast.Constant) and c.value == "pw-record" for c in ast.walk(node)):
+                        found.append((path.name, getattr(fn, "name", "<module>")))
+        self.assertEqual(sorted(set(found)), [("playback.py", "capture")])
+        callers = [path.name for path in src.glob("*.py")
+                   if path.name not in ("playback.py",) and "playback.capture(" in path.read_text()]
+        self.assertEqual(callers, ["mcp.py"])
+
 
 class FakeHelper(control.Helper):
     """Records lines; acks from a script (default OK)."""

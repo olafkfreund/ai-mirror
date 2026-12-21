@@ -136,6 +136,15 @@ if os.environ.get('AI_MIRROR_AUDIO') == '1':
                       'Returns mono PCM in a WAV audio result.',
                       {'seconds': {'type': 'integer', 'minimum': 1, 'maximum': 5}, 'generation': INT},
                       ['seconds', 'generation']))
+MICROPHONE = tool('microphone_listen',
+                  'Ask for human consent to record the microphone. It records the room: everyone '
+                  'and everything near the computer, not only the desktop. Requires active control '
+                  'and a visible microphone indicator. Returns mono PCM in a WAV audio result.',
+                  {'seconds': {'type': 'integer', 'minimum': 1, 'maximum': 5}, 'generation': INT},
+                  ['seconds', 'generation'])
+if os.environ.get('AI_MIRROR_AUDIO') == '1' and os.environ.get('AI_MIRROR_MICROPHONE') == '1':
+    TOOLS.append(MICROPHONE)
+AUDIO_TOOLS = ('audio_listen', 'microphone_listen')
 SPECS = {t['name']: t for t in TOOLS}
 TYPES = {'string': str, 'array': list, 'object': dict}
 INSTRUCTIONS = (' Prefer a11y_find/windows over screenshots. Use the frame from the latest '
@@ -524,22 +533,27 @@ def _call_tool(name, args, cancel=None, delivery=None, *, unattended=None):
         if name == 'observation':
             raise MirrorError('not_owner', 'only the person at the keyboard can manage observation policy')
         validate(name, args)
-        reading = name in OBSERVATION_READS or name == 'audio_listen' or name == 'clipboard' and args['action'] == 'read'
+        reading = name in OBSERVATION_READS or name in AUDIO_TOOLS or name == 'clipboard' and args['action'] == 'read'
         observation = _Observation(args.get('generation'))
         if reading:
             observation.check()
-        if name == 'audio_listen':
+        if name in AUDIO_TOOLS:
             from . import audio, playback
+            source = 'microphone' if name == 'microphone_listen' else 'playback'
+            if source == 'microphone' and unattended is not None:
+                raise MirrorError('not_owner', 'the microphone is not available to unattended sessions')
             seconds, generation = args['seconds'], args['generation']
+            # Playback keeps the original call shape; only the microphone names its source.
+            extra = () if source == 'playback' else (source,)
             with ExitStack() as local:
                 scope = delivery if delivery is not None else local
-                request_id = scope.enter_context(audio.consent(seconds, generation, cancel))
+                request_id = scope.enter_context(audio.consent(seconds, generation, cancel, *extra))
 
                 def check():
                     observation.check()
                     audio.require_visible(request_id, generation, cancel)
 
-                wav, verify = playback.capture(seconds, request_id, check, cancel, scope)
+                wav, verify = playback.capture(seconds, request_id, check, cancel, scope, *extra)
                 content = {'type': 'audio', 'mimeType': 'audio/wav', 'data': base64.b64encode(wav).decode('ascii')}
                 check()
                 if delivery is not None:
@@ -712,13 +726,14 @@ class Protocol:
                 raise ProtocolError(-32602, 'cursor must be a string')
             tools = [{**entry, 'description': self.control_description} if entry['name'] == 'control' else entry
                      for entry in TOOLS if _discoverable(entry)
-                     and (entry['name'] != 'audio_listen' or self.legacy_version != '2024-11-05')]
+                     and (entry['name'] not in AUDIO_TOOLS or self.legacy_version != '2024-11-05')
+                     and (entry['name'] != 'microphone_listen' or self.unattended is None)]
             result = {'tools': tools, **(CACHE_HINT if modern else {})}
         elif method == 'tools/call':
             name, args = params.get('name'), params.get('arguments', {})
             if modern and (not isinstance(name, str) or name not in SPECS or not isinstance(args, dict)):
                 raise ProtocolError(-32602, 'Unknown tool or malformed tools/call request')
-            if name == 'audio_listen' and self.legacy_version == '2024-11-05':
+            if name in AUDIO_TOOLS and self.legacy_version == '2024-11-05':
                 raise ProtocolError(-32602, 'This protocol revision does not support audio content')
             result = call_tool(name, args, cancel, delivery, unattended=self.unattended)
         else:
@@ -742,7 +757,7 @@ class Protocol:
             if not isinstance(params, dict):
                 raise ProtocolError(-32602, 'params must be an object')
             options = ({'delivery': delivery} if request['method'] == 'tools/call'
-                       and params.get('name') == 'audio_listen' else {})
+                       and params.get('name') in AUDIO_TOOLS else {})
             response['result'] = self.dispatch(request['method'], params, cancel, **options)
         except ProtocolError as exc:
             response['error'] = exc.error

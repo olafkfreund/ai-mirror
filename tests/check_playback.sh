@@ -52,7 +52,7 @@ set -euo pipefail
 scratch=$1
 pipewire > "$scratch/pipewire.log" 2>&1 &
 pipewire_pid=$!
-trap 'kill "$pipewire_pid" "${wireplumber_pid:-}" "${tone_pid:-}" 2>/dev/null || true; wait 2>/dev/null || true' EXIT
+trap 'kill "$pipewire_pid" "${wireplumber_pid:-}" "${tone_pid:-}" "${mic_pid:-}" 2>/dev/null || true; wait 2>/dev/null || true' EXIT
 for n in $(seq 1 50); do
   test -S "$XDG_RUNTIME_DIR/pipewire-0" && break
   sleep 0.04
@@ -83,5 +83,18 @@ pw-play --target aim-fixture "$scratch/tone.wav" > "$scratch/tone.log" 2>&1 &
 tone_pid=$!
 python3 tests/test_playback.py pipewire positive
 python3 tests/test_playback.py pipewire brief-relink
+# A null-audio-sink of class Audio/Source has no ports, so a tone player stands in for the microphone.
+pw-play --target 0 -P '{ "media.class": "Audio/Source", "node.name": "aim-default-mic", "priority.session": 3000 }' \
+  "$scratch/tone.wav" > "$scratch/mic.log" 2>&1 &
+mic_pid=$!
+default_mic='any(.[]; any(.metadata[]?; .key == "default.audio.source" and .value.name == "aim-default-mic"))'
+for n in $(seq 1 50); do
+  pw-dump > "$scratch/graph.json"
+  jq -e "$default_mic" "$scratch/graph.json" >/dev/null && break
+  sleep 0.04
+done
+jq -e "$default_mic" "$scratch/graph.json" >/dev/null
+python3 tests/test_playback.py pipewire microphone
+python3 tests/test_playback.py pipewire microphone-monitor
 python3 tests/test_playback.py pipewire missing
 SESSION
