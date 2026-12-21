@@ -229,11 +229,11 @@ def main(argv=None):
         except (MirrorError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f'ai-mirror: {exc}', file=sys.stderr)
             return 1
-    if len(argv) == 3 and argv[0] == '_audio-ui':
+    if len(argv) in (3, 4) and argv[0] == '_audio-ui':
         from . import audio
 
         try:
-            print(json.dumps(audio.ui(argv[1], argv[2])))
+            print(json.dumps(audio.ui(*argv[1:])))
             return 0
         except (MirrorError, ValueError, OSError) as exc:
             print(json.dumps({'error': {'code': getattr(exc, 'code', 'unavailable'), 'message': str(exc)}}))

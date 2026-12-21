@@ -24,8 +24,8 @@ class AudioConsent(Base):
 
     def approve(self, _):
         request = audio._load()
-        audio.ui('confirm', request['id'])
-        audio.ui('visible', request['id'])
+        audio.ui('confirm', request['id'], request['source'])
+        audio.ui('visible', request['id'], request['source'])
 
     def test_mcp_requires_human_answer_and_a_matching_mapped_overlay(self):
         with patch.object(audio, '_wait', self.approve), patch.object(audio, '_overlay_mapped', return_value=True):
@@ -123,6 +123,25 @@ class MicrophoneListen(AudioConsent):
         self.assertTrue(result['isError'], result)
         return json.loads(result['content'][0]['text'])['code']
 
+    def test_an_overlay_that_names_no_source_cannot_approve_or_show_the_microphone(self):
+        # An overlay older than the microphone passes no source and would show a playback prompt (#141).
+        refused = []
+
+        def old_overlay(_):
+            request_id = audio._load()['id']
+            try:
+                audio.ui('confirm', request_id)
+            except control.MirrorError as exc:
+                refused.append(str(exc))
+            audio.ui('deny', request_id)
+
+        with patch.object(audio, '_wait', old_overlay):
+            self.assertTrue(self.call()['isError'])
+        self.assertEqual(len(refused), 1)
+        self.assertIn('did not show this audio source', refused[0])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(audio._load(), {})
+
     def test_audio_only_after_the_human_confirms(self):
         seen = []
 
@@ -190,7 +209,7 @@ class MicrophoneListen(AudioConsent):
 
         def approve_hidden(_):
             if audio._load().get('phase') == 'pending':
-                audio.ui('confirm', audio._load()['id'])
+                audio.ui('confirm', audio._load()['id'], 'microphone')
 
         def deny(_):
             audio.ui('deny', audio._load()['id'])

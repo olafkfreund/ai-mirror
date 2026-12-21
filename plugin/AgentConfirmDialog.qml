@@ -34,7 +34,7 @@ Item {
   function answer(mode, via, key, mods) {
     if (!command || !request) return
     if (playback) {
-      command.run(["_audio-ui", mode, String(request.id)])
+      command.run(["_audio-ui", mode, String(request.id), microphone ? "microphone" : "playback"])
       return
     }
     var argv = [asking ? "_ask-ui" : "control", mode, String(request.id), "--via", via]

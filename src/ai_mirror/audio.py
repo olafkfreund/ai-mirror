@@ -61,8 +61,11 @@ def pending():
             and control.monotonic() < deadline)
 
 
-def ui(action, request_id):
-    """Private CLI entry point used by the real overlay's command process."""
+def ui(action, request_id, source='playback'):
+    """Private CLI entry point used by the real overlay's command process.
+
+    The overlay names the source it showed; an overlay older than the microphone
+    names none, so it can approve and show playback only (fails closed, #141)."""
     pid = os.getppid()
     overlay = {'pid': pid, 'start': control.proc_start(pid)}
     if not overlay['start']:
@@ -73,6 +76,8 @@ def ui(action, request_id):
         request = _load()
         if request.get('id') != request_id or not _matches(request, control._load()):
             raise MirrorError('not_owner', 'audio request no longer belongs to the active grant')
+        if action != 'deny' and request.get('source', 'playback') != source:
+            raise MirrorError('bad_request', 'the overlay did not show this audio source; update the overlay')
         if action in ('confirm', 'deny'):
             if request.get('phase') != 'pending' or control.monotonic() >= request['deadline']:
                 raise MirrorError('bad_request', 'audio request expired')

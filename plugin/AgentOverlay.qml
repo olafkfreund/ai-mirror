@@ -159,7 +159,7 @@ Item {
     interval: 400
     repeat: true
     running: root.audioRecording && Quickshell.screens.length > 0
-    onTriggered: indicatorCommand.run(["_audio-ui", "visible", String(root.audio.id)])
+    onTriggered: indicatorCommand.run(["_audio-ui", "visible", String(root.audio.id), root.micRecording ? "microphone" : "playback"])
   }
 
   FileView {

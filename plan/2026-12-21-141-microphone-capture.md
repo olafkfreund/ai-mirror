@@ -271,6 +271,7 @@ rollback, revert the merge commit. `audio.json` requests written without
 - Step 2: the class match is exactly Audio/Source as planned, so a default source reporting Audio/Source/Virtual (some echo-cancel or filter-chain setups) is refused with `unavailable`.
 - Step 3: on the urgent microphone fill the badge text uses appearance.background, not foreground, for contrast (about 5.6:1 against 3:1). `node --test tests/` fails on Node 24; the check runs `node --test tests/*.mjs`.
 - Step 4: the stub module also declares `home` as a freeform submodule with a typed `packages` list, because a bare freeform `home.packages` rejects the module's merged definitions as conflicting. The microphone wrapper flag sits before the audio block so neither branch needs a trailing continuation.
+- After the Codex PR review (P1 on audio.py:130): an overlay older than this change treats a microphone request as playback, so its "Allow desktop playback capture?" answer would authorize the microphone. The overlay now names the source it showed (`_audio-ui confirm|visible <id> <source>`), and `audio.ui` refuses a confirm or visible whose source differs from the request; an old overlay names none and is read as playback, so it fails closed for the microphone. Deny needs no source.
 
 ## Evidence
 
@@ -294,6 +295,8 @@ rollback, revert the merge commit. `audio.json` requests written without
 - O2: `node --test tests/*.mjs` → pass; the dialog asks "Allow microphone recording?" and the frame shows "Recording microphone" (a4d1a14)
 - O3: `PYTHONPATH=tests python3 -B -m unittest test_audio_consent test_playback` → OK: deny, expiry, revocation after capture and before delivery return no audio
 - O4: `PYTHONPATH=tests python3 -B -m unittest test_invariants` → OK: test_recording_starts_only_in_playback_capture; `nix build .#checks.x86_64-linux.microphone-option` → exit 0 (off by default)
+- 3: after the Codex PR review fix, `python3 -m unittest discover -s tests` → OK; `nix build .#plugin .#checks.x86_64-linux.overlay-load` → exit 0
+- 3 red: `python3 -m unittest test_audio_consent.MicrophoneListen.test_an_overlay_that_names_no_source_cannot_approve_or_show_the_microphone` without the audio.py fix → FAIL, 0 != 1 (the old overlay's confirm was accepted)
 
 ## Review triage
 
