@@ -289,6 +289,11 @@ rollback, revert the merge commit. `audio.json` requests written without
 - 4: built `.#ai-mirror` wrapper → unset AI_MIRROR_MICROPHONE, unset AI_MIRROR_AUDIO; `.#ai-mirror-with-audio` → unset AI_MIRROR_MICROPHONE, AI_MIRROR_AUDIO='1'
 - 4 red: `nix build .#checks.x86_64-linux.microphone-option` with the assertion replaced by `true` → error: assertion '((lib).any ((lib).hasInfix "audio.enable") alone)' failed, exit 1
 - 5: `python3 -m unittest discover -s tests` → OK after docs/usage.md, README.md and AGENTS.md
+- O1: `PYTHONPATH=tests python3 -B -m unittest test_audio_consent test_playback test_invariants` → OK: microphone_listen returns a WAV only after its own confirmation; only with AI_MIRROR_AUDIO=1 and AI_MIRROR_MICROPHONE=1; refused over unattended SSH
+- O1: `nix build .#checks.x86_64-linux.playback` → exit 0 (step 2): an isolated PipeWire source is recorded; monitor and virtual sources are refused
+- O2: `node --test tests/*.mjs` → pass; the dialog asks "Allow microphone recording?" and the frame shows "Recording microphone" (a4d1a14)
+- O3: `PYTHONPATH=tests python3 -B -m unittest test_audio_consent test_playback` → OK: deny, expiry, revocation after capture and before delivery return no audio
+- O4: `PYTHONPATH=tests python3 -B -m unittest test_invariants` → OK: test_recording_starts_only_in_playback_capture; `nix build .#checks.x86_64-linux.microphone-option` → exit 0 (off by default)
 
 ## Review triage
 
