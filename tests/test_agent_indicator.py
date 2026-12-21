@@ -45,6 +45,7 @@ class AgentIndicator(unittest.TestCase):
         self.assertIn('root.now = Date.now() / 1000', timer)
         # A crashed speaker leaves a valid record; only the clock clears the badge.
         self.assertIn('now < speech.expires', QML)
+        self.assertIn('speech.phase === "playing"', QML)    # not while piper may still fail
         self.assertIn('speech.generation === controlState.generation', QML)
         self.assertIn('"Agent speaking"', QML)
 

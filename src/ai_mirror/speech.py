@@ -62,9 +62,10 @@ def _claim(state, generation):
     with control.locked('control'):
         started, wall = control.monotonic(), time.time()
         current = _load()
-        expires = current.get('expires')
-        if type(expires) in (int, float) and wall < expires and control._holder_running(current):
-            raise MirrorError('busy', f'speech in progress; try again in {math.ceil(expires - wall)} s')
+        # Admission uses the monotonic deadline: a wall-clock step must not let a second player in.
+        deadline = current.get('deadline')
+        if type(deadline) in (int, float) and started < deadline and control._holder_running(current):
+            raise MirrorError('busy', f'speech in progress; try again in {math.ceil(deadline - started)} s')
         if len(_recent) == RATE_LIMIT and started - _recent[0] < RATE_WINDOW:
             wait = math.ceil(RATE_WINDOW - (started - _recent[0]))
             raise MirrorError('busy', f'at most {RATE_LIMIT} utterances a minute; try again in {wait} s')
@@ -72,9 +73,17 @@ def _claim(state, generation):
         control.atomic_write_json(_path(), {
             'id': claim, 'pid': os.getpid(), 'start': control.proc_start(os.getpid()),
             'generation': generation, 'instance': state['instance'], 'holder': state['held_by'],
-            'expires': wall + TOTAL_TIMEOUT})
+            'expires': wall + TOTAL_TIMEOUT, 'deadline': started + TOTAL_TIMEOUT, 'phase': 'synthesizing'})
         _recent.append(started)
     return claim, started
+
+
+def _playing(claim):
+    """The overlay's badge is for sound, not for a synthesizer that may never produce any."""
+    with control.locked('control'):
+        current = _load()
+        if current.get('id') == claim:
+            control.atomic_write_json(_path(), {**current, 'phase': 'playing'})
 
 
 def _release(claim):
@@ -106,18 +115,38 @@ def _stop(process):
         process.stdout.close()
 
 
+class _Lost(Exception):
+    """The grant looks gone; stop the child before the real gate runs its slow revocation cleanup."""
+
+
 def _check(generation, cancel):
     if cancel is not None:
         cancel.check()
+    state = control._load()     # a plain read: require_agent restores accessibility before it raises
+    deadline = state.get('idle_deadline')
+    if (state.get('owner') != 'agent' or state.get('generation') != generation
+            or type(deadline) in (int, float) and control.monotonic() >= deadline):
+        raise _Lost
     control.require_agent(generation)
+
+
+def _gate(generation):
+    control.require_agent(generation)   # raises with the real reason, then cleans up
+    raise MirrorError('not_owner', 'control changed while speaking')
 
 
 @contextmanager
 def _child(argv, generation, cancel):
-    _check(generation, cancel)
+    try:
+        _check(generation, cancel)
+    except _Lost:
+        _gate(generation)
     process = _spawn(argv)
     try:
         yield process
+    except _Lost:
+        _stop(process)
+        _gate(generation)
     finally:
         _stop(process)
 
@@ -191,6 +220,7 @@ def say(text, generation, cancel=None):
         try:
             pcm = _synthesize([piper, '-m', voice, '--output-raw'], text, rate * 2 * MAX_PCM_SECONDS,
                               generation, cancel, started + SYNTHESIS_TIMEOUT)
+            _playing(claim)
             _play(['pw-play', '--raw', '--rate', str(rate), '--format', 's16', '--channels', '1', '-'],
                   pcm, len(pcm) / (rate * 2), generation, cancel, started + TOTAL_TIMEOUT)
             outcome = 'done'

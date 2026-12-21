@@ -306,6 +306,22 @@ class Stopping(Speech):
         self.assertEqual(child.signals, ['TERM'])
         self.assertLess(took, 0.3)
 
+    def test_an_idle_expiry_stops_the_player_before_the_revocation_cleanup(self):
+        seen = []
+        real = control._finish_revocation
+
+        def cleanup(*args, **kwargs):
+            seen.append(list(self.spawned[-1][1].signals))     # what the player had been sent by then
+            return real(*args, **kwargs)
+        self.enterContext(patch.object(control, '_finish_revocation', cleanup))
+
+        def expire():
+            with control.locked('control'):
+                control._write({**control._load(), 'idle_deadline': control.monotonic() - 1})
+        child, took = self.stalled(expire, 'not_owner')
+        self.assertEqual(seen[:1], [['TERM']])
+        self.assertLess(took, 0.3)
+
     def test_a_child_that_ignores_terminate_is_killed(self):
         child, took = self.stalled(lambda: control.set_owner('off', 'human'), 'not_owner', stubborn=True)
         self.assertEqual(child.signals, ['TERM', 'KILL'])
@@ -374,7 +390,7 @@ class Stopping(Speech):
 class Claims(Speech):
     def record(self, **fields):
         value = {'id': 'other', 'pid': os.getpid(), 'start': control.proc_start(os.getpid()),
-                 'expires': time.time() + 20, **fields}
+                 'expires': time.time() + 20, 'deadline': control.monotonic() + 20, **fields}
         control.atomic_write_json(speech._path(), value)
         return value
 
@@ -392,6 +408,26 @@ class Claims(Speech):
         self.assertEqual([line['text'] for line in self.audit('speak')], ['first'])
         self.outcome('done')
 
+    def test_a_wall_clock_step_does_not_free_a_live_claim(self):
+        self.children(lambda: Child(b'ab'), Child)
+        self.record(expires=time.time() - 3600)      # the wall clock jumped; the monotonic deadline did not
+        self.refused('busy')
+        self.assertEqual(self.spawned, [])
+
+    def test_the_record_says_playing_only_once_synthesis_is_done(self):
+        phases = []
+
+        def synth():
+            phases.append(speech._load().get('phase'))
+            return Child(b'ab')
+
+        def player():
+            phases.append(speech._load().get('phase'))
+            return Child()
+        self.children(synth, player)
+        speech.say('hello', self.generation)
+        self.assertEqual(phases, ['synthesizing', 'playing'])
+
     def test_live_record_is_kept_and_dead_or_expired_ones_replaced(self):
         other = subprocess.Popen(['sleep', '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         self.addCleanup(other.wait)
@@ -400,7 +436,7 @@ class Claims(Speech):
         live = self.record(pid=other.pid, start=control.proc_start(other.pid))
         self.assertIn('try again in 20 s', self.refused('busy'))
         self.assertEqual((speech._load(), self.spawned), (live, []))
-        self.record(pid=other.pid, start=live['start'], expires=time.time() - 1)
+        self.record(pid=other.pid, start=live['start'], deadline=control.monotonic() - 1)
         speech.say('expired', self.generation)
         self.record(pid=other.pid, start='1')      # the pid was reused
         speech.say('dead', self.generation)

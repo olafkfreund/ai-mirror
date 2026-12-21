@@ -116,7 +116,7 @@ Item {
   property var speech: null
   property real now: Date.now() / 1000
   readonly property bool speaking: agent && speech !== null && speech.generation === controlState.generation
-                                   && now < speech.expires
+                                   && speech.phase === "playing" && now < speech.expires
 
   FileView {
     id: speechFile
