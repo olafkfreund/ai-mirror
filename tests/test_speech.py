@@ -335,7 +335,9 @@ class Stopping(Speech):
 
     def test_revoked_during_synthesis(self):
         def synth():
-            threading.Timer(0.1, control.set_owner, ('off', 'human')).start()
+            revoke = threading.Timer(0.1, control.set_owner, ('off', 'human'))
+            self.addCleanup(revoke.join, 5)     # its revocation cleanup still writes after the refusal
+            revoke.start()
             return Child(exits=False)
         self.children(synth)
         self.refused('not_owner')
