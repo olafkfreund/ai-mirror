@@ -9,7 +9,7 @@ tiers:
   1: "heavy — consent and the gate: who may record the room, refusal over unattended SSH, one question at a time"
   2: "heavy — privacy: link verification decides which device's audio is recorded"
   3: "standard — QML wording and badge fill, with an indicator regression test"
-  4: "standard — wrapper flag and a home-manager option with an assertion, checked by nix flake check"
+  4: "heavy — the opt-in that decides whether room recording exists on a host; checked by new module-eval and wrapper cases"
   5: "light — documentation only"
 reviewers:
   - codex       # plan review (agent-team default)
@@ -27,6 +27,7 @@ files:
   - tests/test_playback.py
   - tests/test_agent_indicator.py
   - tests/test_invariants.py
+  - tests/check_playback.sh   # real-PipeWire check gains a default Audio/Source
   - docs/usage.md
   - README.md
   - AGENTS.md
@@ -57,10 +58,10 @@ whisper transcript.
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 a bounded microphone recording reaches the agent only after the human allows that request | tests/test_audio_consent.py (confirm, unanswered, deny, timeout, unattended refusal and hidden from tools/list); tests/test_playback.py source fixtures | pre-merge |
-| O2 a microphone-specific indicator shows while recording | tests/test_agent_indicator.py badge text and fill per source; dialog wording per source | pre-merge |
-| O3 revoke or deny stops capture at once and no audio reaches the agent | tests/test_audio_consent.py revocation mid-capture, lost indicator, deny discards the request | pre-merge |
-| O4 nothing reads the microphone without a request | tests/test_audio_consent.py guard test that playback._spawn is not reached without approval; tests/test_invariants.py pw-record only in playback.capture | pre-merge |
+| O1 a bounded microphone recording reaches the agent only after the human allows that request | tests/test_audio_consent.py (confirm, unanswered, deny, timeout, unattended refusal, hidden from unattended and 2024-11-05 tools/list); tests/test_playback.py source fixtures; nix flake check playback (real PipeWire source) | pre-merge |
+| O2 a microphone-specific indicator shows while recording | tests/test_agent_indicator.py badge text and fill per source; dialog title and body with the room warning per source | pre-merge |
+| O3 revoke or deny stops capture at once and no audio reaches the agent | tests/test_audio_consent.py revocation mid-capture, lost indicator, deny discards the request; stdio test revoking after capture and before delivery sends no audio | pre-merge |
+| O4 nothing reads the microphone without a request | tests/test_audio_consent.py real capture entry with playback._spawn intercepted for denied, expired and approved-but-never-visible; tests/test_invariants.py pw-record only in playback.capture | pre-merge |
 
 ## Steps
 
@@ -71,9 +72,21 @@ whisper transcript.
      store it in the request dict (line 120), and let the denied and
      expired error text name it ("microphone recording was denied").
      `ui()`, `pending()` and `require_visible` stay unchanged.
+   - `audio.consent` keeps `source='playback'` as its default, and
+     `playback.capture` (step 2) does the same. Existing callers and the
+     `tests/test_playback.py` fixtures (`capture(1, 'fixture', ...)` at
+     lines 103 and 395) are unchanged.
    - `mcp.py` line 130: append a `microphone_listen` tool with the same
      schema as `audio_listen` when `AI_MIRROR_MICROPHONE == '1'`. The
      description says it records the room.
+   - Delivery (around line 741): `options = {'delivery': delivery}` is set
+     only for `audio_listen`. Extend it to `microphone_listen`, so a
+     revocation after capture and before the response is written still
+     runs `delivery.verify` and sends no audio.
+   - Legacy protocol 2024-11-05 (lines 713 and 719): both the `tools/list`
+     exclusion and the `tools/call` refusal name only `audio_listen`.
+     Apply both to `microphone_listen` too, through one shared tuple
+     `AUDIO_TOOLS`.
    - Add it to the reading set at line 525, next to `audio_listen`.
    - Dispatch it at line 529 by sharing the `audio_listen` branch, which
      passes `source` to `consent` and `capture`.
@@ -81,7 +94,8 @@ whisper transcript.
      `unattended is not None`, before `consent` writes anything.
    - In `tools/list` (line 711), leave it out when `self.unattended` is
      set.
-   - Tests in `tests/test_audio_consent.py`, with capture stubbed:
+   - Tests in `tests/test_audio_consent.py`. For the consent outcomes,
+     capture is stubbed:
      - it returns audio only after `_audio-ui confirm`;
      - unanswered, deny and timeout give `not_owner`;
      - the request file has `source: microphone`;
@@ -90,9 +104,21 @@ whisper transcript.
      - a revocation mid-capture (generation bump and cancel) returns no
        audio content;
      - a lost indicator gives `unavailable`;
-     - with `guard` armed, `playback._spawn` is never reached on deny or
-       timeout.
-   → verify by `python3 -m unittest tests.test_audio_consent -v`
+     - O4 calls the REAL `playback.capture` through the MCP dispatch,
+       with `playback._spawn` replaced by a recorder that fails the test
+       if it is called. That covers deny, timeout, and approved but the
+       indicator never visible. With `guard` armed, it is never reached.
+   - In the stdio tests in `tests/test_playback.py`, next to
+     `test_revoke_at_delivery_discards_audio` (line 326) and the
+     2024-11-05 case (line 294):
+     - a capture succeeds, control is revoked before delivery, and the
+       written response carries no audio content;
+     - under protocol 2024-11-05, `microphone_listen` is absent from
+       `tools/list`, and a direct `tools/call` gives -32602.
+   - `tests/test_invariants.py`: `pw-record` appears only inside
+     `playback.capture` (source grep), and the microphone tool is never
+     spawned from any other module.
+   → verify by `python3 -m unittest discover -s tests -p 'test_audio_consent.py' -v && python3 -m unittest discover -s tests -p 'test_playback.py' -v && python3 -m unittest discover -s tests -p 'test_invariants.py' -v`
    Deps: none
    Traps:
    - Tests cannot reach the desktop: `guard.arm()` in `setUp`, and the
@@ -126,7 +152,13 @@ whisper transcript.
      linked from a plain output port passes. These are refused: a monitor
      port, another node, two candidate sources, and a default source that
      changes before delivery. All existing playback cases pass unchanged.
-   → verify by `python3 -m unittest tests.test_playback -v && nix build .#ai-mirror` (the observer compiles)
+   - `tests/check_playback.sh` (the real-PipeWire flake check, `checks.playback`):
+     - add a `support.null-audio-sink` node with
+       `media.class = Audio/Source` and make it the default source;
+     - capture 1 s with `source='microphone'` and assert the expected byte
+       length;
+     - assert that a recorder linked to the sink monitor is refused.
+   → verify by `python3 -m unittest discover -s tests -p 'test_playback.py' -v && nix build .#ai-mirror-with-audio && nix build .#checks.x86_64-linux.playback`
    Deps: none
    Traps:
    - The `guard` check stays on `_spawn`, the innermost real call.
@@ -147,9 +179,15 @@ whisper transcript.
      fill.
    - `ConfirmKeys.js`, the `_audio-ui` handshake and the frame surface do
      not change.
-   - `tests/test_agent_indicator.py` pins the text and fill per source,
-     and the dialog title per source.
-   → verify by `python3 -m unittest tests.test_agent_indicator -v && node --test tests/ && nix build .#plugin`
+   - `tests/test_agent_indicator.py` pins these strings in the QML
+     source:
+     - the badge text and fill per source;
+     - for the microphone: the dialog title "Allow microphone
+       recording?", the body "seconds from the microphone" and the room
+       warning "It hears everyone in the room.";
+     - for playback: the unchanged "Allow desktop playback capture?" title
+       and body.
+   → verify by `python3 -m unittest discover -s tests -p 'test_agent_indicator.py' -v && node --test tests/ && nix build .#plugin`
    Deps: none
    Traps:
    - #78: the frame stays always mapped; no new layer surface.
@@ -167,11 +205,22 @@ whisper transcript.
      line 298.
    - Update every other `packagesFor` caller, including
      `ai-mirror-with-audio` at line 290 (microphone off).
-   → verify by `nix flake check && nix eval .#homeManagerModules.default` (with the assertion failing when microphone is set without audio)
+   - Add a flake check, `checks.microphone-option`. It runs
+     `lib.evalModules` on `homeManagerModules.default` plus a stub module:
+     a freeform type for the Home Manager options the module sets, and a
+     declared `assertions` option. It covers three cases:
+     - **default:** microphone off, and the built `bin/ai-mirror` wrapper
+       contains `--unset AI_MIRROR_MICROPHONE`;
+     - **audio and microphone on:** the wrapper sets
+       `AI_MIRROR_MICROPHONE 1`;
+     - **microphone alone:** a failing assertion that names
+       `audio.enable`.
+   → verify by `nix build .#checks.x86_64-linux.microphone-option && nix flake check`
    Deps: 1 (the env name)
    Traps:
    - The plugin and package versions are unchanged (that is the release's
      job).
+   - Do not add a home-manager flake input; stub the options instead.
    - The microphone stays off unless explicitly enabled.
    Skills: nix-language
 
@@ -192,7 +241,7 @@ whisper transcript.
 
 1. With the owner's OK, enable `audio.microphone.enable` on p620 and
    apply Home Manager. In a scratch window, request control, call
-   `microphone_listen {seconds: 2}`, and confirm in the dialog. Check
+   `microphone_listen {seconds: 2, generation: <from status>}`, and confirm in the dialog. Check
    that the WAV is non-silent and that a screenshot during capture shows
    the microphone badge. Then repeat, and press the kill key mid-capture:
    no audio is returned. If a USB or Bluetooth headset is refused with
@@ -223,3 +272,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex r1: 6 findings
+- codex r1 F1 [blocker] delivery scope forwarded only for audio_listen; extend to microphone_listen and test revoke after capture, before delivery => fixed (plan/2026-12-21-141-microphone-capture.md)
+- codex r1 F2 legacy 2024-11-05 exclusions name only audio_listen; apply to both and test discovery and direct call => fixed (plan/2026-12-21-141-microphone-capture.md)
+- codex r1 F3 O4 invariant test had no step and the spawn assertion was vacuous with capture stubbed; assign to step 1 and exercise real capture with _spawn intercepted => fixed (plan/2026-12-21-141-microphone-capture.md)
+- codex r1 F4 step 1 verify command fails and step 2 should build .#ai-mirror-with-audio => fixed (plan/2026-12-21-141-microphone-capture.md)
+- codex r1 F5 step 4 module eval does not instantiate configs; add eval cases and wrapper check, raise to heavy => fixed (plan/2026-12-21-141-microphone-capture.md)
+- codex r1 F6 dialog test must pin the microphone body and room warning => fixed (plan/2026-12-21-141-microphone-capture.md)
