@@ -183,6 +183,7 @@ account already has other ways to observe the desktop.
 
 | Tool | Purpose |
 |---|---|
+| `speak` (opt-in) | `text` (1–300 characters, no control characters) and the active `generation`. Says it aloud with local piper TTS and returns when playback ends. |
 | `audio_listen` (opt-in) | `seconds` (integer 1–5) and the active `generation`. Asks for a separate confirmation and returns an in-memory WAV of the current desktop playback mix. |
 | `status` | owner, generation, observation mode and pending request state. When observation is allowed, includes monitors `{name,x,y,w,h,scale,focused}` |
 | `control` | `mode: agent\|off\|handoff` — `agent` asks the human; poll `status` until `owner` is `agent` or `off`. `handoff` takes `reason` and `limit` (see [Handing off](#handing-off-to-the-human)) |
@@ -587,6 +588,25 @@ the sample.
 The TypeScript MCP client `@modelcontextprotocol/client` 2.4.0 decoded synthetic
 WAV results over stdio in legacy and 2026-07-28 modes. Availability to a model
 depends on the host application's handling of audio content.
+
+## Speech
+
+Set `programs.ai-mirror.speech.enable = true` and reconnect the MCP client to
+add the `speak` tool. It uses local piper TTS with the `en_US-lessac-medium`
+voice, pinned to one revision of `rhasspy/piper-voices`. For a different
+voice, set `speech.voice` to a piper `.onnx` file with its `.onnx.json` beside
+it. The `ai-mirror-with-speech` flake package enables the default voice.
+
+`speak` needs the control grant, like `input`, and nothing else. Unattended SSH
+grants may speak, since speech does not listen to the room. While it
+plays, the frame shows an "Agent speaking" badge. Revoking control, the kill
+switch or a client cancel stops it mid-sentence.
+
+Limits: 300 characters per call, 30 s of audio, 40 s per call in all, one
+utterance at a time on the host (otherwise `busy` with a retry hint), and 10
+a minute per server process. The audit log records `speak` with the text before
+playback and `speak_end` with `done`, `stopped` or `failed` afterwards. From the
+CLI: `ai-mirror speak --generation N "text"`.
 
 ## Accessibility per toolkit
 
