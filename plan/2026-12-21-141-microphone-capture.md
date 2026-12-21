@@ -267,7 +267,8 @@ rollback, revert the merge commit. `audio.json` requests written without
 
 ## Deviations
 
-None yet.
+- Step 2: a `support.null-audio-sink` with media.class Audio/Source exposes no ports, so `tests/check_playback.sh` uses a `pw-play` stream posing as the default source instead; it also proves real sound. Some playback error texts now name the source kind ("output sink" instead of "output"); no test assertion changed.
+- Step 2: the class match is exactly Audio/Source as planned, so a default source reporting Audio/Source/Virtual (some echo-cancel or filter-chain setups) is refused with `unavailable`.
 
 ## Evidence
 
@@ -276,6 +277,9 @@ None yet.
 - 1: `python3 -m unittest discover -s tests -p 'test_invariants.py'` → Ran 95 tests, OK
 - 1: `python3 -m unittest discover -s tests` → Ran 1108 tests, OK
 - 1 red: `python3 -m unittest discover -s tests -p 'test_audio_consent.py'` on unchanged src → FAILED (errors=13); `-p 'test_playback.py'` → FAILED (failures=2, errors=1)
+- 2: `python3 -m unittest discover -s tests` → Ran 1114 tests, OK
+- 2: `nix build .#ai-mirror-with-audio .#checks.x86_64-linux.playback` → exit 0 (microphone tone captured from a live Audio/Source, sink-monitor recorder refused)
+- 2 red: `python3 -m unittest discover -s tests -p 'test_playback.py'` with the new tests on f6da200 source → FAILED (errors=6)
 
 ## Review triage
 

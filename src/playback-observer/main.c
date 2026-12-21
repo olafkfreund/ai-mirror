@@ -10,6 +10,8 @@
 
 #define OBJECT_LIMIT 4096
 
+static const char *default_key = "default.audio.sink";
+
 struct observer {
 	struct pw_main_loop *loop;
 	struct pw_registry *registry;
@@ -89,7 +91,7 @@ static void link_info(void *data, const struct pw_link_info *info) {
 static int metadata(void *data, uint32_t subject, const char *key,
                     const char *type, const char *value) {
 	struct watch *w = data;
-	if (subject == PW_ID_CORE && (!key || !strcmp(key, "default.audio.sink"))) {
+	if (subject == PW_ID_CORE && (!key || !strcmp(key, default_key))) {
 		printf("D %u", w->id);
 		field(type && !strcmp(type, "Spa:String:JSON") ? value : NULL);
 		putchar('\n');
@@ -206,6 +208,8 @@ int main(int argc, char **argv) {
 	setlinebuf(stdout);
 	spa_list_init(&o.objects);
 	pw_init(&argc, &argv);
+	if (argc > 1)
+		default_key = argv[1];
 	o.loop = pw_main_loop_new(NULL);
 	if (!o.loop)
 		fail();
