@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 141
 intent: intent/2026-12-21-141-microphone-capture.md
 ---
