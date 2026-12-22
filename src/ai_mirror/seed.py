@@ -78,7 +78,7 @@ def logins(profile):
         'chrome': (chrome, [({'application': 'chrome',
                               'xdg:schema': 'chrome_libsecret_os_crypt_password_v2'}, True)]),
         'github': ({'.config/gh/hosts.yml': None, '.config/gh/config.yml': None}, [({'service': 'gh:github.com'}, False)]),
-        'gitlab': ({GLAB: _glab}, []),
+        'gitlab': ({GLAB: _glab}, [({'service': 'glab:gitlab.com:token'}, False)]),
         'claude': ({'.claude/.credentials.json': _json(_claude), '.claude.json': _json(_claude_account)}, []),
         'codex': ({'.codex/auth.json': _json(_codex)}, []),
         'agy': ({}, [({'service': 'gemini', 'username': 'antigravity'}, False)]),
@@ -231,7 +231,8 @@ def seed(out):
                         raise SeedError(f'{name}: {target} is not in the expected form') from None
                 copied[target] = data
         # Chrome cannot read its files without its key, nor agy anything without its entry.
-        if (wanted and name != 'github' and not secrets) or not (copied or secrets):
+        # gh and glab keep their token in the file or in the keyring.
+        if (wanted and name not in ('github', 'gitlab') and not secrets) or not (copied or secrets):
             print(f'{name}: no login found on this host, or its keyring is locked; skipped', file=sys.stderr)
             continue
         for target, data in copied.items():
