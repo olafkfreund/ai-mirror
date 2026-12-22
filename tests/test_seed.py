@@ -83,7 +83,18 @@ class SeedTest(unittest.TestCase):
         self.assertEqual((self.out / 'manifest').read_text().splitlines(), expected)
         for p in self.out.rglob('*'):
             self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o700 if p.is_dir() else 0o600, p)
-        self.assertEqual(len(json.loads((self.out / 'keyring.json').read_text())), 3)
+        self.assertEqual(len(json.loads((self.out / 'keyring.json').read_text())), 4)
+
+    def test_gitlab_token_in_the_keyring_or_in_the_file(self):
+        # glab keeps its token in either place. Never its refresh token.
+        self.run_seed()
+        services = [e['attributes'].get('service') for e in json.loads((self.out / 'keyring.json').read_text())]
+        self.assertIn('glab:gitlab.com:token', services)
+        self.assertNotIn('glab:gitlab.com:oauth2_refresh_token', services)
+
+    def test_gitlab_without_a_keyring_entry_is_still_copied(self):
+        self.no_key = ('glab:gitlab.com:token',)
+        self.run_seed(says='gitlab: 1 files')
 
     def test_leaves_out_what_the_vm_must_not_have(self):
         self.run_seed()

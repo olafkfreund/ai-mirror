@@ -491,11 +491,20 @@ def pipewire_fixture(case):
                         '{"name":"aim-fake-mic"}', 'Spa:String:JSON'],
                        check=True, timeout=2, stdout=subprocess.DEVNULL)
     try:
-        with (patch.object(playback.Graph, 'wait', watch), patch.object(playback, '_spawn', spawn),
-              ExitStack() as scope):
-            sample, verify = playback.capture(1, 'isolated', lambda: None, None, scope,
-                                              *(('microphone',) if microphone else ()))
-            verify()
+        for tries_left in reversed(range(20)):
+            try:
+                with (patch.object(playback.Graph, 'wait', watch), patch.object(playback, '_spawn', spawn),
+                      ExitStack() as scope):
+                    sample, verify = playback.capture(1, 'isolated', lambda: None, None, scope,
+                                                      *(('microphone',) if microphone else ()))
+                    verify()
+                break
+            except control.MirrorError as exc:
+                # WirePlumber can briefly unset a default while nodes settle. 'missing' tests that refusal.
+                if (case == 'missing' or relinked or not tries_left
+                        or 'Could not verify the default' not in str(exc)):
+                    raise
+                time.sleep(0.1)
         assert case in ('positive', 'microphone'), f'{case} returned audio'
         with wave.open(io.BytesIO(sample), 'rb') as wav:
             assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getnframes()) == (1, 2, 16000, 16000)
