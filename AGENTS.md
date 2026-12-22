@@ -42,6 +42,7 @@ owner-armed Hyprland session. See [Unattended SSH setup](docs/usage.md#unattende
 | `src/ai_mirror/speech.py` | Local TTS for `speak`: piper → pw-play, polled against the grant; one at a time per host; audited |
 | `src/ai_mirror/ocr.py` | tesseract on a `grim` capture: lines with boxes in global px, fuzzy `find`; for windows a11y cannot see (RDP) |
 | `src/ai_mirror_input/ai_mirror_input.c` | Persistent wlr virtual pointer + virtual keyboard; `C` releases all; stdin EOF releases and exits |
+| `src/ai_mirror/seed.py` | `libexec/ai-mirror-seed --out DIR`: copies a fixed list of the owner's logins for nixarchy's test desktop (#169). No MCP tool and no subcommand reaches it; prints names and sizes only |
 | `plugin/AgentConfirmDialog.qml` | The human's half of the gate: layer-shell dialog over everything, exclusive keyboard focus, keys in the first second deny; after that `A` allows (`ConfirmKeys.js`) |
 | `plugin/ConfirmKeys.js` | The dialog's key rule as one pure function, `decide(state, key, modifiers, autoRepeat)`; tested by `tests/test_confirm_keys.mjs` (`node --test`) |
 | `cursor/` | Agent cursor art + xcursorgen configs; built into `packages.cursor`, no `Inherits` (#78) |

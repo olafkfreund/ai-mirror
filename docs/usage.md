@@ -713,6 +713,34 @@ devices and the user's chosen capture sources, wait for confirmation, and use th
 granted devices and PipeWire streams. Closing or revoking the portal session
 would have to stop capture and input and release held keys. [RemoteDesktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html) · [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)
 
+## Logins for a test desktop
+
+nixarchy's `nixarchy-clone` VM is a clean desktop that is signed in as you. ai-mirror
+decides which logins it gets. Off unless you turn it on:
+
+```nix
+programs.ai-mirror.testDesktop = {
+  enable = true;
+  chromeProfile = "Default";      # or "Profile 2"
+  extraLogins = [ "aws" ];        # aws, azure, kube, docker
+};
+```
+
+By default it copies the logins of Chrome (one profile), GitHub, GitLab, Claude, Codex
+and agy. nixarchy runs `libexec/ai-mirror-seed --out DIR` at every launch of the VM; no
+MCP tool and no `ai-mirror` subcommand reaches it.
+
+- The refresh tokens of GitLab, Claude, Codex, AWS and Azure stay on this host, so the
+  VM cannot sign you out here. Its login ends when the copied one does: after up to two
+  hours for GitLab, hours for Claude, days for Codex. Start the VM again for a new copy.
+- Each launch uses `glab` once on this host, because only that renews GitLab's login.
+- Google Cloud is not in the list: it has no login without its refresh token.
+- A file with a private key in it stops the launch, and so does a link to another place. So a kubeconfig with a client key
+  cannot be copied.
+- Chrome's history, tabs, bookmarks, extensions and sync data are not copied. Its
+  settings are, and those include names of sites you visited.
+- The logins are real. Anything running in the VM can act as you on those services.
+
 ## Troubleshooting
 
 - `not_owner` means this caller has no active grant. Check `status` for a pending answer or an
