@@ -722,7 +722,7 @@ decides which logins it gets. Off unless you turn it on:
 programs.ai-mirror.testDesktop = {
   enable = true;
   chromeProfile = "Default";      # or "Profile 2"
-  extraLogins = [ "aws" ];        # aws, azure, gcloud, kube, docker
+  extraLogins = [ "aws" ];        # aws, azure, kube, docker
 };
 ```
 
@@ -734,7 +734,8 @@ MCP tool and no `ai-mirror` subcommand reaches it.
   VM cannot sign you out here. Its login ends when the copied one does: after up to two
   hours for GitLab, hours for Claude, days for Codex. Start the VM again for a new copy.
 - Each launch uses `glab` once on this host, because only that renews GitLab's login.
-- A file with a private key in it stops the launch. So a kubeconfig with a client key
+- Google Cloud is not in the list: it has no login without its refresh token.
+- A file with a private key in it stops the launch, and so does a link to another place. So a kubeconfig with a client key
   cannot be copied.
 - Chrome's history, tabs, bookmarks, extensions and sync data are not copied. Its
   settings are, and those include names of sites you visited.

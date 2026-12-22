@@ -85,34 +85,38 @@ def logins(profile):
         'aws': ({'.aws/config': None, '.aws/credentials': None, '.aws/sso/cache': _json(_without_refresh)}, []),
         'azure': ({'.azure/azureProfile.json': None, '.azure/clouds.config': None, '.azure/config': None,
                    '.azure/msal_token_cache.json': _json(_without_refresh)}, []),
-        # Google does not replace a refresh token on use, and gcloud has no login without it.
-        'gcloud': ({f'.config/gcloud/{n}': None for n in (
-            'active_config', 'configurations', 'credentials.db', 'access_tokens.db',
-            'application_default_credentials.json')}, []),
+        # No gcloud: it has no login without its refresh token, and none is ever copied.
         'kube': ({'.kube/config': None}, []),
         'docker': ({'.docker/config.json': None}, []),
     }
 
 
 KEY = re.compile(rb'-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----|AGE-SECRET-KEY-')
-KUBE_KEY = re.compile(rb'(?m)^[\s-]*"?client-key(-data)?"?\s*:\s*\S|"client-key(-data)?"\s*:')
+KUBE_KEY = re.compile(rb'client-key(-data)?["\']?\s*:')  # in any YAML layout
 
 
 def has_private_key(data):
     if KEY.search(data):
         return True
-    # base64 of "-----BEGIN"; a certificate starts the same way, so decode it.
-    for run in re.findall(rb'LS0tLS1CRUdJTi[A-Za-z0-9+/]*', data):
+    for run in re.findall(rb'[A-Za-z0-9+/]{20,}', data):
         if KEY.search(base64.b64decode(run[:len(run) // 4 * 4])):
             return True
     return False
 
 
 def _files(path):
-    """The regular files of one table entry: itself and its journal, or a directory's tree."""
+    """The files of one table entry: itself with its SQLite journals, or a directory's tree."""
     if path.is_dir():
-        return sorted(p for p in path.rglob('*') if p.is_file() and p.name != 'LOCK')
-    return [p for p in (path, path.with_name(path.name + '-journal')) if p.is_file()]
+        found = [p for p in path.rglob('*') if p.name != 'LOCK' and (p.is_symlink() or not p.is_dir())]
+    else:
+        found = [p for p in (path, *(path.with_name(path.name + s) for s in ('-journal', '-wal'))) if os.path.lexists(p)]
+    home = Path.home()
+    for p in found:
+        # A link could bring any file in under an allowed name. Home Manager's lead to the store.
+        real = p.resolve()
+        if real != home.resolve() / p.relative_to(home) and not real.is_relative_to('/nix/store'):
+            raise SeedError(f'{p.relative_to(home)} leads to another place; only the file itself is copied')
+    return sorted(p for p in found if p.is_file())
 
 
 def _stamp(path):
@@ -217,13 +221,14 @@ def seed(out):
         for relative, edit in files.items():
             for path, data in read_steady(home / relative, f'{name}: {relative}').items():
                 target = str(path.relative_to(home))
+                # The original, so a key in a part that is left out is refused as well.
+                if has_private_key(data) or (name == 'kube' and KUBE_KEY.search(data)):
+                    raise SeedError(f'{name}: {target} holds a private key, which is never copied')
                 if edit:
                     try:
                         data = edit(data)
                     except (ValueError, KeyError, TypeError, AttributeError):
                         raise SeedError(f'{name}: {target} is not in the expected form') from None
-                if has_private_key(data) or (name == 'kube' and KUBE_KEY.search(data)):
-                    raise SeedError(f'{name}: {target} holds a private key, which is never copied')
                 copied[target] = data
         # Chrome cannot read its files without its key, nor agy anything without its entry.
         if (wanted and name != 'github' and not secrets) or not (copied or secrets):

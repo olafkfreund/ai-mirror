@@ -372,7 +372,7 @@
                 description = "Directory name of the Chrome profile whose login is copied.";
               };
               extraLogins = lib.mkOption {
-                type = lib.types.listOf (lib.types.enum [ "aws" "azure" "gcloud" "kube" "docker" ]);
+                type = lib.types.listOf (lib.types.enum [ "aws" "azure" "kube" "docker" ]);
                 default = [ ];
                 description = "Logins copied besides Chrome, GitHub, GitLab, Claude, Codex and agy.";
               };

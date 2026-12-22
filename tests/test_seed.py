@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -97,15 +98,43 @@ class SeedTest(unittest.TestCase):
         self.put('.kube/config', f'certificate-authority-data: {certificate}\n')
         self.run_seed()
         for i, text in enumerate((PEM, json.dumps({'private_key': PEM}), 'AGE-SECRET-' + 'KEY-1DUMMY',
-                                  base64.b64encode(PEM.encode()).decode())):
+                                  base64.b64encode(PEM.encode()).decode(),
+                                  base64.b64encode(b'# a comment\nAGE-SECRET-' + b'KEY-1DUMMY').decode())):
             with self.subTest(form=i):
                 self.reset_out()
                 self.put('.docker/config.json', text)
                 self.run_seed(1, 'docker: .docker/config.json holds a private key')
         (self.home / '.docker/config.json').unlink()
-        for text in ('users:\n- user:\n    client-key-data: DUMMY\n', '  client-key: /x/y\n', '{"client-key-data":"DUMMY"}'):
+        for text in ('users:\n- user:\n    client-key-data: DUMMY\n', '  client-key: /x/y\n', '{"client-key-data":"DUMMY"}',
+                     'users: [{user: {client-key: /dummy}}]'):
             self.put('.kube/config', text)
             self.run_seed(1, 'kube: .kube/config holds a private key')
+
+    def test_a_key_in_a_part_that_is_left_out_is_refused_too(self):
+        self.config(extra=['aws'])
+        self.put('.aws/sso/cache/a.json', json.dumps({'refreshToken': PEM}))
+        self.run_seed(1, 'aws: .aws/sso/cache/a.json holds a private key')
+
+    def test_links_cannot_bring_in_other_files(self):
+        link = self.home / f'{CHROME}/Default/Local Storage/leveldb/2.log'
+        link.symlink_to(self.home / 'Documents/private.txt')
+        self.run_seed(1, 'leads to another place')
+        link.unlink()
+        gh = self.home / '.config/gh'
+        gh.rename(self.home / 'Documents/gh')
+        gh.symlink_to(self.home / 'Documents/gh')
+        self.run_seed(1, 'leads to another place')
+
+    def test_a_committed_change_in_a_wal_is_copied(self):
+        path = self.home / f'{CHROME}/Default/Web Data'
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            db.execute('pragma journal_mode=wal')
+            db.execute('create table t (v)')
+            db.execute("insert into t values ('kept')")
+            db.commit()
+            self.run_seed()
+        with contextlib.closing(sqlite3.connect(self.out / f'files/{CHROME}/Default/Web Data')) as db:
+            self.assertEqual(db.execute('select v from t').fetchall(), [('kept',)])
 
     def reset_out(self):
         self.out = self.out.with_name(self.out.name + 'x')
