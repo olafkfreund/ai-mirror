@@ -117,6 +117,9 @@
                 --add-flags "-m ai_mirror.browser" --set PYTHONPATH $out/lib
               makeWrapper ${python}/bin/python3 $out/libexec/ai-mirror-cursor \
                 --add-flags "-m ai_mirror.cursor" --set PYTHONPATH $out/lib
+              makeWrapper ${python}/bin/python3 $out/libexec/ai-mirror-seed \
+                --add-flags "-m ai_mirror.seed" --set PYTHONPATH $out/lib \
+                --prefix GI_TYPELIB_PATH : ${lib.makeSearchPath "lib/girepository-1.0" [ pkgs.libsecret pkgs.glib.out pkgs.gobject-introspection ]}
               ${licenceFiles}
             '';
             meta = { mainProgram = "ai-mirror"; license = lib.licenses.mit; };
@@ -360,6 +363,20 @@
               default = null;
               description = "Piper .onnx voice; its .onnx.json must sit beside it. null uses en_US-lessac-medium.";
             };
+            testDesktop = {
+              enable = lib.mkEnableOption "copying a short list of your logins into nixarchy's logged-in test desktop (`nixarchy-clone`)";
+              chromeProfile = lib.mkOption {
+                type = lib.types.strMatching "Default|Profile [0-9]{1,3}";
+                default = "Default";
+                example = "Profile 2";
+                description = "Directory name of the Chrome profile whose login is copied.";
+              };
+              extraLogins = lib.mkOption {
+                type = lib.types.listOf (lib.types.enum [ "aws" "azure" "gcloud" "kube" "docker" ]);
+                default = [ ];
+                description = "Logins copied besides Chrome, GitHub, GitLab, Claude, Codex and agy.";
+              };
+            };
             a11y.enable = lib.mkOption {
               type = lib.types.bool;
               default = true;
@@ -389,6 +406,10 @@
             (lib.mkIf cfg.browser.enable {
               home.packages = [ (browserLauncher targetPkgs ai-mirror) ];
               xdg.configFile."ai-mirror/browser-enabled".text = "1\n";
+            })
+            (lib.mkIf cfg.testDesktop.enable {
+              xdg.configFile."ai-mirror/test-desktop.json".text =
+                builtins.toJSON { inherit (cfg.testDesktop) chromeProfile extraLogins; };
             })
             (lib.mkIf cfg.remote.unattended.enable {
               home.packages = [ (unattendedLauncher targetPkgs {
@@ -551,6 +572,44 @@
             grep -q "unset AI_MIRROR_MICROPHONE" ${wrapper { }}/bin/ai-mirror
             grep -q "AI_MIRROR_MICROPHONE='1'" ${wrapper { audio.enable = true; audio.microphone.enable = true; }}/bin/ai-mirror
             grep -q "unset AI_MIRROR_MICROPHONE" ${wrapper { audio.enable = true; }}/bin/ai-mirror
+            touch $out
+          '';
+        # The test-desktop setting is written only when enabled, and the packaged
+        # program finds its modules: past the settings it stops at the missing keyring.
+        seed =
+          let
+            files = settings: (lib.evalModules {
+              modules = [
+                self.homeManagerModules.default
+                {
+                  options.home = lib.mkOption { type = lib.types.lazyAttrsOf lib.types.anything; default = { }; };
+                  options.xdg = lib.mkOption {
+                    type = lib.types.submodule { options.configFile = lib.mkOption { type = lib.types.attrsOf lib.types.anything; default = { }; }; };
+                    default = { };
+                  };
+                  config = {
+                    _module.freeformType = lib.types.lazyAttrsOf lib.types.anything;
+                    _module.args.pkgs = pkgs;
+                    programs.ai-mirror = { enable = true; integration = "hyprland"; testDesktop = settings; };
+                  };
+                }
+              ];
+            }).config.xdg.configFile;
+            name = "ai-mirror/test-desktop.json";
+            on = files { enable = true; chromeProfile = "Profile 2"; extraLogins = [ "aws" ]; };
+          in
+          assert !(files { } ? ${name});
+          pkgs.runCommand "ai-mirror-seed-check" { setting = on.${name}.text; } ''
+            export HOME=$PWD/home
+            unset DBUS_SESSION_BUS_ADDRESS
+            mkdir -p home/.config/ai-mirror && mkdir -m 700 out
+            code=0; ${ai-mirror}/libexec/ai-mirror-seed --out out 2> off || code=$?
+            [ "$code" = 1 ]; grep -q testDesktop.enable off
+            printf %s "$setting" > home/.config/ai-mirror/test-desktop.json
+            code=0; ${ai-mirror}/libexec/ai-mirror-seed --out out 2> on || code=$?
+            cat on
+            [ "$code" = 1 ]; grep -q "keyring service does not answer" on
+            [ -z "$(ls -A out)" ]
             touch $out
           '';
         # Speech is off unless enabled; a custom voice is copied with its sidecar (#142).
