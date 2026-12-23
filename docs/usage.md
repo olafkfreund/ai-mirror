@@ -230,7 +230,13 @@ basis and report `password_fields`:
   not marked as passwords, also reads as `none`. So does a password field on a layer surface (a
   panel, launcher or lock prompt) over an area with no window: layers are not looked at.
 - `not_checked`: the check could not run or could not place a box (accessibility is off, or a
-  window, a field position or another read under the captured area failed). Treat the image as if it may show a password.
+  window, a field position or another read under the captured area failed), or its answer is not complete:
+  a password field appeared, moved or went away while the picture was taken, or an application is nested deeper than 64
+  levels. What was found is still blacked out. Treat the image as if it may show a password.
+
+The check looks once before the picture and once after it. A page with a password field that scrolls or
+animates therefore gives `not_checked`; take another capture when it is still. A field that appears and is gone again
+between the two looks, or moves away and back, cannot be noticed.
 
 A GTK4 window with a showing password field is blacked out whole, because GTK4 does not report where
 the field is reliably. So is the window of an application that does not say which toolkit it uses. Use

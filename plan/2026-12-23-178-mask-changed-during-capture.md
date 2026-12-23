@@ -139,6 +139,8 @@ Revert the merge commit and bump the input again. No state or configuration chan
 - 2 red: the same command (new tests, code of step 1) → 6 failures, each `'none' != 'not_checked'`
 - O2: `python3 -m unittest test_unreadable` → level 65 gives `not_checked`, level 64 is found and gives `hidden`
 - O4: `python3 -m unittest test_unreadable` → `tree` and `find` return the same, with 0 child reads at the limit
+- 3: `bash tests/check_atspi_failures.sh` → exit 0, three new `#178` checks ok
+- 4: `python3 -m unittest` over all `tests/test_*.py`, in four parts → 1315 passed
 
 ## Review triage
 
