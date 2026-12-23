@@ -258,8 +258,48 @@ Revert the squash commit. No state, option or file format changes.
   other failure tests, and not in `tests/test_risk_input.py`.
 - Step 8: accessibility was switched off on the desktop, so `password_boxes` alone would have compared
   nothing. The measuring process skipped only that on/off check, for both versions.
+- Step 8, one limit is missed: the password check of a capture is about 19% slower than `master`, not
+  at most 10% (median 81.5 ms against 68.4 ms for both outputs together, 120 samples each; about 6 ms
+  per output, of a 150 ms limit). The cost is the direct read of each empty title, 0.4 ms each. Reading
+  fewer names elsewhere did not help. Skipping applications that seem to be outside the capture would,
+  but could miss a password field in a window that runs under another process. Left for the owner to accept.
+- Step 2 also changes `src/ai_mirror/watch.py`, which `files:` does not list: it passes `absent` on to
+  the child process that looks.
+- After the diff review: the identity of a focused element includes whether all of it could be read, so
+  a control that becomes readable during the question counts as changed; and a window placed by title or
+  class is not "outside" either when no window has its process id.
 
 ## Evidence
+
+"On master" means the same test files run against the source of `d9fa2d4`.
+
+- 1: 8b3865f
+- 1: `bash tests/check_atspi_failures.sh` → 43 ok, 0 failed; includes a bus that hangs, is missing or was closed
+- 1 red: `python3 -m unittest test_unreadable.Walks` on master → FAILED (failures=14, errors=1)
+- 2: 8b3865f
+- 2: `python3 -m unittest test_unreadable.Walks test_unreadable.Absence test_a11y_probe test_watch` → OK
+- 2 red: `python3 -m unittest test_unreadable.Absence` on master → FAILED (failures=6)
+- 3: 8b3865f
+- 3: `python3 -m unittest test_unreadable.Acts test_unreadable.Input test_unreadable.Point` → OK
+- 3 red: `python3 -m unittest test_unreadable.Acts test_unreadable.Input test_unreadable.Point` on master → FAILED (failures=60, errors=1)
+- 4: 8b3865f
+- 4: `python3 -m unittest test_unreadable.Mask` → OK
+- 4 red: `python3 -m unittest test_unreadable.Mask` on master → FAILED (failures=12)
+- 5: 8b3865f
+- 5: `python3 -m unittest test_unreadable.Hyprland test_atspi_child` → OK; on master both fail (9 and 1 failures)
+- 6: cd9af96
+- 6: `AI_MIRROR_SRC=<master>/src bash tests/check_atspi_failures.sh` → exit 1, 29 checks fail; on this branch exit 0
+- 7: 2b357ff
+- 8: read-only comparison on p620, 10 alternating pairs → `unreadable` 0; same `tree` counts and mask statuses within each pair; tree -3.8%; an empty find reached its 5 s limit on both versions, so its time says nothing (+1.5% in an earlier run, before the review fixes); 3 pairs run again because the number of visited nodes differed
+- 8: password check, 120 samples per version → +19%, over the 10% limit, see Deviations
+- 8: 40 first captures in new processes per version → `not_checked` 1 of 40, master 0 of 40 (4 and 5 of 40 in an earlier run); connecting takes 5 ms of the 150 ms
+- O1: `bash tests/check_atspi_failures.sh` → every O1 check ok
+- O2: `bash tests/check_atspi_failures.sh` → every O2 check ok
+- O3: `python3 -m unittest test_unreadable.Acts` → OK
+- O4: `python3 -m unittest test_unreadable.Acts test_unreadable.Input` → OK
+- O5: `python3 -m unittest test_unreadable.Mask` → OK
+- O6: `bash tests/check_atspi_failures.sh` → every O6 check ok
+- O7: `bash tests/check_atspi_failures.sh` → O7 ok for a name that stalls, errors or has a wrong type after it was cached
 
 ## Review triage
 
@@ -274,3 +314,15 @@ Revert the squash commit. No state, option or file format changes.
 - codex r1 F8 the listener could use a cached title => fixed (plan/2026-12-23-172-unreadable-private.md)
 - codex r1 F9 the connection had no time limit and the live check only used medians => fixed (plan/2026-12-23-172-unreadable-private.md)
 - codex r1 F10 red tests could fail in their setup => fixed (plan/2026-12-23-172-unreadable-private.md)
+- codex-diff r1: 11 findings
+- codex-diff r1 F1 [blocker] a read that fails as the time runs out was not recorded => fixed (bc9d6bb)
+- codex-diff r1 F2 [blocker] a focused control that became readable after the yes was not a change => fixed (bc9d6bb)
+- codex-diff r1 F3 [blocker] point could use OCR after another window was withheld => fixed (bc9d6bb)
+- codex-diff r1 F4 [blocker] a process id that no window has could still place a window outside => fixed (bc9d6bb)
+- codex-diff r1 F5 [blocker] an object path was accepted as a readable title => fixed (bc9d6bb)
+- codex-diff r1 F6 [blocker] malformed private window geometry raised or was ignored => fixed (bc9d6bb)
+- codex-diff r1 F7 the dialog scan read below an unreadable role => fixed (bc9d6bb)
+- codex-diff r1 F8 a label could come from a window whose role was unreadable => fixed (bc9d6bb)
+- codex-diff r1 F9 the check's helper modes did not test for the private bus => fixed (bc9d6bb)
+- codex-diff r1 F10 the listener scene could hang => fixed (bc9d6bb)
+- codex-diff r1 F11 watch.py was not accounted for in the plan => fixed (plan/2026-12-23-172-unreadable-private.md)
