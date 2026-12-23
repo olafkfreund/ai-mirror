@@ -750,7 +750,8 @@ def _point(args: dict, *, cancel=None, can_observe=None) -> dict:
         raise MirrorError('observation_denied', 'desktop observation is restricted')
     if control._highlight_enabled():
         control.atomic_write_json(control.root() / 'point.json', {'box': box, 'label': label, 'until': until})
-    return {'found': True, 'box': box, 'label': label, 'source': source, 'until': until}
+    return {'found': True, 'box': box, 'label': label, 'source': source, 'until': until,
+            **({'bounds_approximate': True} if source == 'a11y' and node.get('bounds_approximate') else {})}
 
 
 def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, can_observe=None,

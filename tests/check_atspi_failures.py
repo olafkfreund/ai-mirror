@@ -19,8 +19,8 @@ PASSWORD = {'role': 'password text', 'name': 'Account', 'text': SECRET, 'childre
 BANK = {'role': 'button', 'name': PAY}
 
 
-def app(*content, title='Mail', name='Mail', fail=None, frame_fail=None):
-    return {'role': 'application', 'name': name, 'fail': fail or {},
+def app(*content, title='Mail', name='Mail', fail=None, frame_fail=None, toolkit=('gtk', '3.24.52')):
+    return {'role': 'application', 'name': name, 'fail': fail or {}, 'toolkit': toolkit,
             'children': [{'role': 'frame', 'name': title, 'fail': frame_fail or {}, 'children': list(content)}]}
 
 
@@ -44,7 +44,10 @@ def look(scene_pid):
         elif what == 'find':
             out = a11y.find(role='button', enable=False)
         elif what == 'mask':
-            out = {'status': mask.password_boxes((0, 0, 100, 100))[1]}
+            boxes, status = mask.password_boxes((0, 0, 100, 100))
+            out = {'status': status, 'boxes': boxes}
+        elif what == 'toolkit':
+            out = {'toolkit': [a11y.toolkit(acc) for _, acc, level, *_ in a11y._walk(None, 0, enable=False)]}
         else:
             try:
                 a11y.resolve('0.0.0')
@@ -186,8 +189,28 @@ def main(part):
             check(f'O1 {how} title', PAY not in json.dumps(seen), seen)
     if part == 'rest':
         answers(check)
+        toolkits(check)
     print(f'{part}: {len(failures)} failed')
     raise SystemExit(bool(failures))
+
+
+def toolkits(check):
+    """#176: only a clear answer keeps a window with a password field visible."""
+    gtk4, whole = ('GTK', '4.24.1'), [[0, 0, 100, 100]]
+    for label, scene, expected in (
+            ('GTK 4', app(PASSWORD, toolkit=gtk4), 'gtk4'), ('GTK 3', app(PASSWORD, PASSWORD), 'other'),
+            ('Qt', app(PASSWORD, toolkit=('Qt', '6.10')), 'other'),
+            ('mute name', app(PASSWORD, toolkit=gtk4, fail={'toolkit': 'mute'}), 'unknown'),
+            ('error name', app(PASSWORD, toolkit=('Qt', '6.10'), fail={'toolkit': 'error'}), 'unknown'),
+            ('error version', app(PASSWORD, toolkit=gtk4, fail={'version': 'error'}), 'unknown')):
+        scene['children'][0]['name'] = 'Window'     # so that a request to the frame would show
+        seen, _ = run([scene], 'toolkit')
+        check(f'#176 {label}', seen['toolkit'] == [expected], seen)
+        # The password field is the first thing that needs the toolkit, and the application is what gets asked.
+        seen, calls = run([scene], 'mask')
+        asked = [name for name, kind in calls if kind == 'toolkit']
+        check(f'#176 {label}, mask', seen['boxes'] == ([] if expected == 'other' else whole)
+              and asked == ['Mail'], [seen, asked])
 
 
 def answers(check):

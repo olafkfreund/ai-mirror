@@ -288,6 +288,60 @@ class CapturePasswordTests(Base):
         boxes, status = mask.password_boxes((0, 0, 640, 480))
         self.assertEqual((boxes, status), ([], 'not_checked'))
 
+    def test_other_toolkits_keep_the_exact_box(self):
+        for toolkit in (('gtk', '3.24.52'), ('Qt', '6.10'), ('Chromium', '143.0'), ('Gecko', '146.0')):
+            with self.subTest(toolkit=toolkit):
+                self.app.toolkit = toolkit
+                self.assertEqual(mask.password_boxes((0, 0, 640, 480)), ([(120, 80, 80, 20)], 'hidden'))
+
+    def test_gtk4_hides_the_whole_window(self):
+        # Measured with zenity 4.24.1 (#176): the real field is 24 px right of and 32 px below this.
+        self.win_row.update(at=[1100, 576], size=[361, 314])
+        self.app.toolkit = ('GTK', '4.24.1')
+        self.pw_comp._window_bounds = (100, 147, 168, 34)
+        self.assertEqual(mask.password_boxes((0, 0, 2560, 1440)), ([(1100, 576, 361, 314)], 'hidden'))
+        # Only the part inside the captured area, wherever the field is reported.
+        self.assertEqual(mask.password_boxes((1000, 500, 200, 100)), ([(1100, 576, 100, 24)], 'hidden'))
+
+        self.frame._children.append(PidAccessible('password text', 'Again', component=self.pw_comp))
+        self.assertEqual(mask.password_boxes((0, 0, 2560, 1440)), ([(1100, 576, 361, 314)], 'hidden'))
+
+    def test_an_unknown_toolkit_hides_the_whole_window(self):
+        for toolkit in (('', ''), (None, None), ('GTK', '')):
+            with self.subTest(toolkit=toolkit):
+                self.app.toolkit = toolkit
+                self.assertEqual(mask.password_boxes((0, 0, 640, 480)), ([(100, 50, 200, 120)], 'hidden'))
+
+    def test_a_gtk4_field_outside_its_window_is_not_checked(self):
+        # A popover can reach past the window, and Hyprland does not list it.
+        self.app.toolkit = ('GTK', '4.24.1')
+        for bounds in ((20, 110, 80, 20), (150, 30, 80, 20), (20, 130, 80, 20), (-1, -1, 80, 20), None):
+            with self.subTest(bounds=bounds):
+                self.pw_comp._window_bounds = bounds
+                self.assertEqual(mask.password_boxes((0, 0, 640, 480)), ([(100, 50, 200, 120)], 'not_checked'))
+        self.pw_node._component = None
+        self.assertEqual(mask.password_boxes((0, 0, 640, 480)), ([(100, 50, 200, 120)], 'not_checked'))
+
+    def test_a_toolkit_read_that_uses_up_the_time_still_hides_the_window(self):
+        clock = [0.0]
+
+        def slow():
+            clock[0] += 1
+            return 'GTK'
+        self.app.get_toolkit_name = slow
+        with patch.object(mask.time, 'monotonic', lambda: clock[0]):
+            self.assertEqual(mask.password_boxes((0, 0, 640, 480)), ([(100, 50, 200, 120)], 'not_checked'))
+
+    def test_the_toolkit_is_read_once_and_only_for_a_password(self):
+        reads = []
+        self.app.get_toolkit_name = lambda: reads.append(1) or 'Gecko'
+        self.frame._children.append(PidAccessible('password text', 'Again', component=self.pw_comp))
+        mask.password_boxes((0, 0, 640, 480))
+        self.assertEqual(len(reads), 1)
+        self.frame._children[:] = [PidAccessible('entry', 'Name')]
+        mask.password_boxes((0, 0, 640, 480))
+        self.assertEqual(len(reads), 1)
+
     def test_off_area_frame_does_not_consume_walk_budget(self):
         self.windows.append(win('0xb', at=(800, 50), size=(200, 120), pid=4242, title='Other'))
         other = PidAccessible('frame', 'Other', pid=4242,

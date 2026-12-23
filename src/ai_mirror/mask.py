@@ -88,33 +88,49 @@ def _int(value) -> bool:
     return type(value) is int
 
 
-def _place_box(acc, win: dict, rect: tuple[int, int, int, int], Atspi):
+def _clip(box, rect: tuple[int, int, int, int]):
+    x, y, w, h = box
+    rx, ry, rw, rh = rect
+    x0, y0 = max(rx, x), max(ry, y)
+    x1, y1 = min(rx + rw, x + w), min(ry + rh, y + h)
+    return (x0, y0, x1 - x0, y1 - y0) if x1 > x0 and y1 > y0 else None
+
+
+def _window_rect(win: dict):
     try:
-        wx, wy = win['at']
-        ww, wh = win['size']
+        (x, y), (w, h) = win['at'], win['size']
     except (KeyError, TypeError, ValueError):
-        return None, False
-    if not (_int(wx) and _int(wy) and _int(ww) and _int(wh) and ww > 0 and wh > 0):
-        return None, False
-    comp = a11y._call(acc.get_component_iface)
-    if comp is None:
-        return None, False
-    ext = a11y._call(lambda: comp.get_extents(Atspi.CoordType.WINDOW))
+        return None
+    return (x, y, w, h) if all(map(_int, (x, y, w, h))) and w > 0 and h > 0 else None
+
+
+def _extents(acc, win: dict, Atspi):
+    """The reported box relative to the window, or None when it does not start inside the window."""
+    area = _window_rect(win)
+    comp = a11y._call(acc.get_component_iface) if area else None
+    ext = a11y._call(lambda: comp.get_extents(Atspi.CoordType.WINDOW)) if comp is not None else None
+    if ext is None:
+        return None
+    x, y, w, h = ext.x, ext.y, ext.width, ext.height
+    if not all(map(_int, (x, y, w, h))) or w <= 0 or h <= 0 or x < 0 or y < 0 or x >= area[2] or y >= area[3]:
+        return None
+    return x, y, w, h
+
+
+def _place_box(acc, win: dict, rect: tuple[int, int, int, int], Atspi):
+    ext = _extents(acc, win, Atspi)
     if ext is None:
         return None, False
-    ex, ey, ew, eh = ext.x, ext.y, ext.width, ext.height
-    if not (_int(ex) and _int(ey) and _int(ew) and _int(eh)):
-        return None, False
-    if ew <= 0 or eh <= 0 or ex < 0 or ey < 0 or ex >= ww or ey >= wh:
-        return None, False
-    x0, y0 = wx + ex, wy + ey
-    x1, y1 = min(wx + ww, x0 + ew), min(wy + wh, y0 + eh)
-    rx, ry, rw, rh = rect
-    ix0, iy0 = max(rx, x0), max(ry, y0)
-    ix1, iy1 = min(rx + rw, x1), min(ry + rh, y1)
-    if ix1 <= ix0 or iy1 <= iy0:
-        return None, True
-    return (ix0, iy0, ix1 - ix0, iy1 - iy0), True
+    area = _window_rect(win)
+    return _clip(_clip((area[0] + ext[0], area[1] + ext[1], ext[2], ext[3]), area), rect), True
+
+
+def _inside(acc, win: dict, Atspi) -> bool:
+    ext = _extents(acc, win, Atspi)
+    if ext is None:
+        return False
+    _, _, width, height = _window_rect(win)
+    return ext[0] + ext[2] <= width and ext[1] + ext[3] <= height
 
 
 def password_boxes(rect: tuple[int, int, int, int], *,
@@ -163,6 +179,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
     skip_children = set()
     missed = a11y.Missed()
     pids: dict[str, int | None] = {}
+    toolkits = a11y.Toolkits()
     out_of_time = []
     matched = []
 
@@ -185,6 +202,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
                 incomplete = True
                 break
             if level == 0:
+                toolkits.roots[node_id] = acc
                 app_name = (a11y._call(acc.get_name, '') or '').strip()
                 app_pid = pids[node_id] = a11y._pid(acc)
                 frame_state = ('none', None)
@@ -208,6 +226,18 @@ def password_boxes(rect: tuple[int, int, int, int], *,
             if frame_state[0] != 'match':
                 unplaceable = True
                 continue
+            # The whole window first: asking for the toolkit can use up the time and end the walk (#176).
+            area = _window_rect(frame_state[1])
+            whole = _clip(area, rect) if area else None
+            added = whole is not None and whole not in boxes
+            if added:
+                boxes.append(whole)
+            if toolkits.doubtful(node_id):
+                if whole is None or not _inside(acc, frame_state[1], Atspi):
+                    unplaceable = True      # perhaps in a popover, which can reach past the window
+                continue
+            if added:
+                boxes.pop()
             box, ok = _place_box(acc, frame_state[1], rect, Atspi)
             if not ok:
                 unplaceable = True

@@ -48,6 +48,12 @@ class Point(MCPFixtures):
         self.enterContext(patch.object(ocr, '_tesseract', return_value=['tesseract']))
         return self.enterContext(patch.object(ocr, '_recognise', return_value=(TSV, 'none')))
 
+    def test_a_position_that_may_be_wrong_says_so(self):
+        self.find.return_value = {'nodes': [dict(NODE, bounds_approximate=True)]}
+        self.assertIs(self.point()['bounds_approximate'], True)
+        self.find.return_value = {'nodes': []}      # found by OCR, on the pixels themselves
+        self.assertNotIn('bounds_approximate', self.point())
+
     def test_an_accessible_control_is_marked_without_a_grant(self):
         self.assertEqual(control.read_state()['owner'], 'off')
         before = control.now()
