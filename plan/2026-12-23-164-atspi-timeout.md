@@ -181,3 +181,6 @@ Revert the PR. No state, schema or configuration changes.
 - codex r1 F3 [blocker] the child's `note` can hold application names => fixed (spec/2026-12-23-164-atspi-timeout.md)
 - codex r1 F4 the O1 and O2 test could pass on the old code path => fixed (plan/2026-12-23-164-atspi-timeout.md)
 - codex r1 F5 the O3 and O4 checks had no time limits => fixed (plan/2026-12-23-164-atspi-timeout.md)
+- codex-diff r1: 2 findings
+- codex-diff r1 F1 a busy `element` start switched accessibility on before it was refused => fixed (e0b6939)
+- codex-diff r1 F2 a probe reply with extra fields was accepted, so an `absent` watch could match on it => fixed (e0b6939)
