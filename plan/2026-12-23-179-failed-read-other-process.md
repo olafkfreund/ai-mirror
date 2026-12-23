@@ -13,6 +13,7 @@ files:
   - spec/2026-12-23-179-failed-read-other-process.md
   - plan/2026-12-23-179-failed-read-other-process.md
   - src/ai_mirror/mask.py
+  - src/ai_mirror/a11y.py
   - tests/test_unreadable.py
 dependencies: []
 ---
@@ -29,11 +30,13 @@ Approved decisions carried from the spec:
   window is added before anything else about it is decided, so also when its title or role cannot be read.
 - **All must be elsewhere.** A failed read is ignored only when every id in the set has a window known to Hyprland and none of these is under the
   capture. An id that is unknown (`None`) counts as perhaps under the capture.
-- **Unchanged:** the window matching, `a11y.py`, the depth check of #178, and the user documentation.
-- **Known limits that stay:** an application that cannot list its windows is judged by its own process only. A readable window whose own process id cannot be read is
-  still matched by its application's id. libatspi keeps one id per application, so no real application is known to do either.
+- **Dropped windows count too.** The walk leaves out a node whose state cannot be read. `Missed` remembers it with its application, and its process joins the set.
+- **Unchanged:** the window matching, the depth check of #178, the replies of `a11y_find` and `a11y_tree`, and the user documentation.
+- **Known limits that stay:** when the application's own name or role cannot be read, or it cannot hand over its list of windows or one of them, only its own process is
+  known. A readable window whose own process id cannot be read is still matched by its application's id. libatspi keeps one id per application, so
+  no real application is known to have a window of another process.
 
-No worker: the change is one function of about ten lines, so the manager does it in this session.
+No worker: the change is about fifteen lines in two functions, so the manager does it in this session.
 
 ## Done when
 
@@ -45,28 +48,36 @@ No worker: the change is one function of about ten lines, so the manager does it
 
 ## Steps
 
-1. `src/ai_mirror/mask.py`, `password_boxes`:
+1. `src/ai_mirror/a11y.py`:
+   - 166-168, `Missed`: a list `dropped` of `(application, node)`.
+   - 442-445, `_showing`: when the state cannot be read and a `Missed` is active, append `(missed.app, acc)`.
+   `src/ai_mirror/mask.py`, `password_boxes`:
    - 181: `pids` maps an application to a set of process ids.
-   - 192-195, `elsewhere`: true only when the application is in `pids` and each of its ids is not `None`, has a row in `all_windows`, and has no row in `covered_keys`.
    - 207: start the set with the root's id; `app_pid` stays a single value.
    - 210-215: read the window's own id before the `withheld` test and add it to the set as it is, `None` included. The key is the part of `node_id` before the first
      dot. The matching below keeps using the window's id or else `app_pid`.
+   - 192-195, `elsewhere`: the set of the application, plus the process ids of its `dropped` nodes. True only when the set is known, holds no `None`, each id
+     has a row in `all_windows`, and no such row is in `covered_keys`.
    Tests in `tests/test_unreadable.py`, class `Mask`, with a second Hyprland window of process 300 outside the capture:
-   - application 300, its window process 100 under the capture, and a failed role, state, child count, child, window title and window role: each `not_checked`;
-     with nothing failing: `hidden`.
-   - the same application, a failed window title and an unknown window process: `not_checked`.
-   - an application 300 with two windows, 300 and 400, both elsewhere, and a failed read: `none`.
-   - the existing `test_o5_the_same_failure_elsewhere_is_still_none` stays unchanged.
-   → verify by `python3 -m unittest test_unreadable` in `tests/`; red first: the seven failing-read cases give `none`.
+   - application 300, its window process 100 under the capture, and a failed role, state, child count and child inside the window, and a failed title, role and state of the
+     window itself: each `not_checked`; the last three also with a readable second window of process 300. With nothing failing: `hidden`.
+   - the same application, a failed title of a window with an unknown process: `not_checked`.
+   - an application 300 with two windows, 300 and 400, both elsewhere, and a failed title or state of the second window: `none`, and the test asserts that the
+     failing read was made.
+   - `test_o5_the_same_failure_elsewhere_is_still_none` stays unchanged.
+   → verify by `python3 -m unittest test_unreadable` in `tests/`; red first: every failing-read case under the capture gives `none`.
    Deps: none
    Traps: `missed.app` and the keys of `pids` are strings. Private windows are also yielded as `withheld`: only their process id may be read, which the bus
-   answers and not the application.
+   answers and not the application. `dropped` also gets nodes inside windows; their process is the application's own.
    Skills: none
-2. Time `mask.password_boxes` before and after on a private D-Bus with `tests/atspi_fake.py` and 20 applications of 10 controls each: both versions look at the same fake
-   by turns, 200 times each, and the medians are compared. The script stays in the scratch directory.
+2. Time `mask.password_boxes` before and after on a private D-Bus with `tests/atspi_fake.py`: 20 applications of 10 controls each, and a password field as the very last
+   control. The script takes the window rows and the accessibility stub from `look` in `tests/check_atspi_failures.py`, with `MAX_SECONDS` raised to 4 as there. Both versions look at the
+   same fake by turns, 200 times each, and the medians are compared.
+   Every sample must end with the same status, and the fake's call log must show the role of the last control read once per sample: so no sample was cut short.
+   The script stays in the scratch directory.
    → verify by its output: at most 5 % slower.
    Deps: 1
-   Traps: never the desktop's bus: `AI_MIRROR_PRIVATE_BUS` as in `tests/check_atspi_failures.sh`.
+   Traps: never the desktop's bus: `AI_MIRROR_PRIVATE_BUS` as in `tests/check_atspi_failures.sh`. The toolkit must not be GTK4, or the box is the window's.
    Skills: none
 
 ## Post-merge
@@ -94,4 +105,7 @@ None yet.
 
 ## Review triage
 
-Plan review pending.
+- codex r1: 3 findings
+- codex r1 F1 [blocker] a covered window whose state cannot be read is dropped by the walk, so its process is never counted => fixed (spec/2026-12-23-179-failed-read-other-process.md)
+- codex r1 F2 the timing could compare two runs that were both cut short => fixed (plan/2026-12-23-179-failed-read-other-process.md)
+- codex r1 F3 the test for a window elsewhere could pass without the failing read => fixed (plan/2026-12-23-179-failed-read-other-process.md)
