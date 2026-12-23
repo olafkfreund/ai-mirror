@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 172
 intent: intent/2026-12-23-172-unreadable-private.md
 ---
