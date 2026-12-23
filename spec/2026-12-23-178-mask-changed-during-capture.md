@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 178
 intent: intent/2026-12-23-178-mask-changed-during-capture.md
 ---
