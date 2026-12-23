@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 178
 intent: intent/2026-12-23-178-mask-changed-during-capture.md
 ---
@@ -34,13 +34,15 @@ web application or an Electron application was not measured and could be deeper.
    still returned and painted. Order and repeated boxes do not count.
    - The clipping matters: a scaled capture is cut to whole blocks, so its second look covers a slightly
      smaller area than the first. Without it, a field at the edge would look as if it had changed.
+   - Only the comparison is clipped. The boxes and the choice between `hidden` and `none` stay as they are.
    - This replaces the special case for "nothing before, something after", which gives the same answer.
-2. **Report the depth limit.** The walk's `Missed` record gains an optional list of applications that were cut.
-   When the caller asks for it, the plain walk checks a node at the depth limit for children, and
-   records its application if it has any. A child count that cannot be read counts as a failed read, as now.
-   A password field at the limit is found, and needs nothing below it.
-3. **Use it in the mask.** `password_boxes` asks for that list and answers `not_checked` when a cut application
-   may have a window under the captured area. It uses the test that already exists for failed reads.
+2. **Report the depth limit.** The walk's `Missed` record gains an optional `cut` flag. When the caller asks for it,
+   the plain walk checks a node at the depth limit for children, and sets the flag if it has any or if their number
+   cannot be read. A password field at the limit is found, and needs nothing below it.
+3. **Use it in the mask.** `password_boxes` asks for the flag and answers `not_checked` when it is set. The mask never
+   goes into a window that is surely elsewhere, so a cut there cannot happen and needs no further test.
+   (Changed after the plan review: the first version reused the test for failed reads. That test looks at the
+   application's process, while windows are matched by their own process first, so it could drop a real cut.)
 4. **Leave the others alone.** `a11y_find`, `a11y_tree` and marks do not ask, so they make no extra reads and return
    what they return today. The mask never uses the Collection search, so that needs no change.
 5. **Text.** `docs/usage.md` says when `not_checked` now appears, and names the limit that stays.

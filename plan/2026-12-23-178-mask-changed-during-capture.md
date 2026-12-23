@@ -36,8 +36,8 @@ Approved decisions carried from the spec:
 - **Comparison.** `after_capture` clips the boxes of both looks to the area it is given and compares them as sets.
   Different sets give `not_checked`. Every box of both looks is returned and painted. Order and repeats do not count.
 - **Why clip.** A scaled capture is cut to whole blocks, so the second look covers a smaller area than the first.
-- **Depth.** `Missed` gains an optional record of the applications that were cut at the depth limit. Only the mask asks for it.
-  A cut application gives `not_checked` unless its windows are surely elsewhere, the test already used for failed reads.
+- **Depth.** `Missed` gains an optional `cut` flag, set when a node at the depth limit has children or their number cannot
+  be read. Only the mask asks for it, and answers `not_checked` when it is set. Windows that are surely elsewhere are never entered.
 - **Unchanged.** `a11y_find`, `a11y_tree` and marks return the same and make no extra reads. The refusal "a password
   field appeared during capture" stays. The limit stays at 64: the deepest of 13 measured page loads was 36.
 - **No second try** when the looks differ (owner's decision).
@@ -54,38 +54,41 @@ Approved decisions carried from the spec:
 
 ## Steps
 
-1. `src/ai_mirror/mask.py:257-264`, `after_capture`: clip each box of the first look with `_clip(box, rect)` and drop those
-   outside. If `set(before) != set(after)`, or either status is `not_checked`, return `before + after` with `not_checked`. Otherwise `hidden` with boxes and
-   `none` without. This covers the special case at 259-260, so remove it.
-   Tests in `tests/test_capture_password.py`: a field added, moved and removed, each through `control.screenshot`, a comparison capture and
-   `ocr.masked_capture`, with every pixel of every box of both looks black and the status `not_checked`; the same boxes in another
-   order and repeated stay `hidden`; a scaled capture whose second area cuts the field, and one whose second area leaves it out, do not
-   count as a change; nothing before and one after still refuses an unbuffered `screenshot`.
+1. `src/ai_mirror/mask.py:257-264`, `after_capture`: `combined = boxes + after`, always returned. Compare
+   `{_clip(b, rect) for b in boxes} - {None}` with the same set for `after`. If they differ, or either status is `not_checked`, the status is
+   `not_checked`; otherwise `hidden` with boxes and `none` without. This covers the special case at 259-260, so remove it.
+   Tests in `tests/test_capture_password.py`: change `test_screenshot_hides_password_field_and_tracks_movement` (402), which moves the field during
+   `grim` and expects `hidden`, to expect `not_checked` with every pixel of both boxes black. Add: a field added, moved and
+   removed, each through `control.screenshot`, a comparison capture and `ocr.masked_capture`, with the same two assertions; the same boxes in
+   another order and repeated stay `hidden`; a scaled capture whose second area cuts the field, and one whose second area
+   leaves it out, both stay `hidden` as today; nothing before and one after still refuses an unbuffered `screenshot`.
    → verify by `python3 -m unittest discover -s tests -p 'test_capture_password.py'`; red first: added and moved give `hidden`.
    Deps: none
-   Traps: `rect` can be a list or a tuple. Boxes are tuples; keep them so, or `set` fails. `control.py:2069` raises when `after_capture` returns
-   boxes and the capture was not buffered: a box outside the cut area must not cause that. Boxes must be painted even
-   when the status is `not_checked`.
+   Traps: `rect` can be a list or a tuple. Boxes must be painted even when the status is `not_checked`.
    Skills: none
-2. `src/ai_mirror/a11y.py:163-167` and `655-664`: `Missed` takes `depth=False`; with `depth=True` it has an empty list `cut`, otherwise `cut` is
-   `None`. In the plain walk, where `level < depth` is false and `missed.cut` is a list that does not hold this application yet, read the child count
-   with the `_read` call `_children` uses (288), and append `missed.app` when it is above 0.
-   `src/ai_mirror/mask.py:180`: ask for it. `mask.py:249`: test `[*missed.apps, *missed.cut]` with `elsewhere`.
+2. `src/ai_mirror/a11y.py:163-167` and `655-664`: `Missed` takes `depth=False` and sets `cut` to `False` with `depth=True`, else to `None`. In the
+   plain walk, where `level < depth` is false and `missed.cut is False`, read the child count with the `_read` call `_children` uses
+   (288) but with 1 as its default, and set `cut` to `True` when it is above 0.
+   `src/ai_mirror/mask.py:180`: ask for it. `mask.py:249`: `or missed.cut`.
    Tests in `tests/test_capture_password.py`: a chain that puts a password field at level 65 gives `not_checked`; so does the same chain without a
-   password; a field exactly at level 64 is found and gives `hidden`; a deep application whose window is elsewhere changes nothing; a child count that
-   fails at the limit gives `not_checked`. In `tests/test_unreadable.py`: `tree` with a small depth and `find` on a deep tree return the
-   same as before, without `unreadable`, and `tree` reads no child count at its limit.
+   password; a field exactly at level 64 is found and gives `hidden`; a deep application whose window is elsewhere changes nothing; a
+   deep covered window whose own process differs from its application's, while that application has a window elsewhere, gives
+   `not_checked`; so does a child count that fails at the limit, in both arrangements of processes. In `tests/test_unreadable.py`: `tree` with a small depth, and `find`
+   down to its limit through the plain walk, return the same as before without `unreadable`, and `child_reads` of the
+   node at the limit is 0 for both.
    → verify by `python3 -m unittest discover -s tests -p 'test_capture_password.py'` and `-p 'test_unreadable.py'`; red first: level 65 gives `none`.
    Deps: 1
-   Traps: `missed.apps` makes `tree` and `find` answer `unreadable`, so never put a cut application there. A password field and a withheld
+   Traps: `missed.apps` makes `tree` and `find` answer `unreadable`, so never record a cut there. A password field and a withheld
    node leave the loop before the limit is tested, which is right. Do not touch the Collection path: the mask never uses it.
    Skills: none
-3. `tests/check_atspi_failures.py`, part `rest`: a real walk with libatspi over an application of nested panels with a password at level 65, checked in
-   `mask` (`not_checked`) and `tree` (no `unreadable`), and one with the password at level 64 (`hidden` is not possible without bounds in the fake: check that its
-   window's box is returned with a GTK4 toolkit).
+3. `tests/check_atspi_failures.py`, part `rest`: a real walk with libatspi over an application of nested panels, the one at level 64 with its own
+   name. With a password at level 65: `mask` answers `not_checked`, and the fake's call log shows that the level-64 panel's child count was
+   read, and that neither its child nor the password was asked for. `tree` with depth 64 returns no `unreadable`. With the password at level
+   64 and a GTK4 toolkit: the window's whole box is returned (the fake has no positions, so `hidden` is not possible).
    → verify by `bash tests/check_atspi_failures.sh`: exit 0, about 35 s.
    Deps: 2
-   Traps: private D-Bus only. The scene is one JSON argument and nests 64 levels, which Python's `json` accepts.
+   Traps: private D-Bus only. The scene is one JSON argument and nests 64 levels, which Python's `json` accepts. `not_checked` alone proves
+   nothing here: a timeout gives it too.
    Skills: none
 4. `docs/usage.md`, "Password fields in captures": when `not_checked` now appears, and the limit that stays. `AGENTS.md`: one line under
    the invariants.
@@ -96,8 +99,10 @@ Approved decisions carried from the spec:
 5. Live on p620 with the owner's grant, deployed version against branch, throwaway windows only and one at a time, dummy values only:
    a. one still password window each in GTK3, GTK4 (zenity), Qt, Chromium and Firefox: same status and same black pixels in three
       captures each. A first Firefox capture that is refused because its tree is still loading is repeated and reported.
-   b. a GTK3 window that moves its password field every 20 ms: the branch gives `not_checked` in at least one of 10 captures and never `hidden` with a
-      visible field. The window draws the field on a plain light background, so the script finds visible field pixels by colour.
+   b. a GTK3 window that moves its password field once, on a signal. The script runs the capture in its own process and wraps
+      `mask.password_boxes`: after the first look it sends the signal, waits until the field reports its new place, and lets the capture go on. It
+      records the boxes of both looks, requires that they differ, that the status is `not_checked`, and that both places are black. The
+      deployed version, run the same way, shows `hidden`. Three runs each.
    c. median time of 20 area captures each: at most 10 % slower.
    → verify by a script that reads the pixels and prints one line per case. The PR carries its full output.
    Deps: 1, 2
@@ -131,4 +136,10 @@ None yet.
 
 ## Review triage
 
-Plan review pending.
+- codex r1: 6 findings
+- codex r1 F1 [blocker] a cut in a covered window could be dropped, because the test looks at the application's process => fixed (spec/2026-12-23-178-mask-changed-during-capture.md)
+- codex r1 F2 [blocker] live step 5b could fail a correct build, or pass without a movement => fixed (plan/2026-12-23-178-mask-changed-during-capture.md)
+- codex r1 F3 a field in the strip that a scaled capture cuts off would change from `hidden` to `none` => fixed (plan/2026-12-23-178-mask-changed-during-capture.md)
+- codex r1 F4 step 3 could pass on a timeout without reaching level 64 => fixed (plan/2026-12-23-178-mask-changed-during-capture.md)
+- codex r1 F5 `find` was not checked for extra reads => fixed (plan/2026-12-23-178-mask-changed-during-capture.md)
+- codex r1 F6 an existing test expects `hidden` for a moved field => fixed (plan/2026-12-23-178-mask-changed-during-capture.md)
