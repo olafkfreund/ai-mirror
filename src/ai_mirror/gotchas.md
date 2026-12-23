@@ -143,6 +143,14 @@ for anything the shell draws. Never assume a11y covers the desktop itself.
 
 Per-app results (what each action did in GTK4, Chrome, Firefox): `index --section measured`.
 
+## Positions in GTK4 windows can be off
+
+GTK4 leaves out the padding around a control when it reports a position. In a zenity
+dialog every control was 24 px further right and 32 px further down than reported (#176).
+
+**Do:** when a result has `bounds_approximate`, use `a11y_act`, or compare the position with a
+screenshot before you click. A GTK4 window that shows a password field is black in captures.
+
 ## Panels render on the focused monitor
 
 A panel opens on whichever monitor has focus, not the one being recorded or

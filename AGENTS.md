@@ -88,6 +88,9 @@ owner-armed Hyprland session. See [Unattended SSH setup](docs/usage.md#unattende
   raises. Read names with `a11y._title`, roles with `a11y._role` and children with `a11y._children`, and
   take the role the walk yields instead of reading it again. An empty title that was answered is
   normal (#172).
+- **A GTK4 position is never trusted to hide something.** GTK4 loses the padding of every parent, so a
+  password field hides its whole window there. `a11y.Toolkits` decides, from the application's root, and
+  an unknown toolkit counts as GTK4 (#176).
 - **Nothing inherits the MCP stdout** (the JSON-RPC channel): child processes get `DEVNULL`
   (`wl-copy` forks a long-lived daemon).
 - **Unexpected exceptions never kill the MCP server**: tool errors become `isError` results,

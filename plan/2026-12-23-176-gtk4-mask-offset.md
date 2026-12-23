@@ -165,6 +165,7 @@ None yet.
 - O4: `python3 -m unittest discover -s tests -p test_gtk4_bounds.py` → tree, find and marks carry `bounds_approximate` for GTK4 only
 - 4: `bash tests/check_atspi_failures.sh` → 0 failed in all four parts, 12 new cases, 35 s
 - O2: `bash tests/check_atspi_failures.sh` → no answer and an error hide the whole window; only the application's root is asked
+- 5: `python3 -m unittest discover -s tests` → 1305 tests, OK (run in four parts)
 - O1: `python3 -m unittest discover -s tests -p test_capture_password.py` → the zenity geometry hides the whole window
 - O2: `python3 -m unittest discover -s tests -p test_capture_password.py` → a field past its window is `not_checked`, and the window stays hidden
 - O3: `python3 -m unittest discover -s tests -p test_capture_password.py` → GTK3, Qt, Chromium and Gecko keep the exact box
