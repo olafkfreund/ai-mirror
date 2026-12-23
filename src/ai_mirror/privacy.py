@@ -67,7 +67,7 @@ def _placed(win) -> bool:
         (x, y), (w, h) = win['at'], win['size']
     except (KeyError, TypeError, ValueError):
         return False
-    return all(type(n) is int for n in (x, y, w, h))
+    return all(type(n) is int for n in (x, y, w, h)) and w > 0 and h > 0
 
 
 def covering(rect, windows, visible) -> list[dict]:
@@ -83,13 +83,9 @@ def covering(rect, windows, visible) -> list[dict]:
     x, y, w, h = rect
     found = []
     for win in windows:
-        if not _shown(win, visible):
+        if not _shown(win, visible) or not _placed(win):
             continue
-        try:
-            wx, wy = win['at']
-            ww, wh = win['size']
-        except (KeyError, TypeError, ValueError):
-            continue
+        (wx, wy), (ww, wh) = win['at'], win['size']
         if wx < x + w and x < wx + ww and wy < y + h and y < wy + wh:
             found.append(win)
     return found

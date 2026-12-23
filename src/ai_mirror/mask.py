@@ -196,7 +196,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
                 frame_name = (a11y._call(acc.get_name, '') or '').strip()
                 pid = a11y._pid(acc) or app_pid
                 frame_state = _match_window(pid, app_name, frame_name, covered_keys, all_windows)
-                if frame_state[0] == 'outside' and pid is None:
+                if frame_state[0] == 'outside' and not any(pid and w.get('pid') == pid for w in all_windows):
                     incomplete = True       # placed by title or class alone, which another window can share
                 if frame_state[0] == 'outside':
                     skip_children.add(node_id)

@@ -281,6 +281,39 @@ class Walks(Desk):
         self.assertEqual([m['name'] for m in marks], ['Save'])
 
 
+    def test_a_read_that_fails_as_the_time_runs_out_is_recorded(self):
+        for prop, call in (('name', a11y._title), ('child', lambda acc: a11y._child(acc, 0))):
+            with self.subTest(prop=prop):
+                node = Node('panel', 'Mail', children=[Node('label')], fail={prop: ALWAYS})
+                missed = a11y.Missed()
+                tokens = [(var, var.set(value)) for var, value in (
+                    (a11y._missed, missed), (a11y._walk_budget, (a11y.time.monotonic() + 0.05, None)))]
+                getter = 'get_name' if prop == 'name' else 'get_child_at_index'
+                real = getattr(node, getter)
+                setattr(node, getter, lambda *a: (a11y.time.sleep(0.06), real(*a))[1])
+                try:
+                    self.assertRaises(a11y._WalkStopped, call, node)
+                finally:
+                    for var, token in tokens:
+                        var.reset(token)
+                self.assertEqual(len(missed.apps), 1)
+
+    def test_o2_no_label_from_a_sibling_window_whose_role_cannot_be_read(self):
+        for kind in (Atspi, CollectingAtspi):
+            with self.subTest(kind=kind.__name__):
+                label = Node('label', 'secret label')
+                relation = SimpleNamespace(get_relation_type=lambda: 1, get_n_targets=lambda: 1,
+                                           get_target=lambda i: label)
+                app = Node('application', 'Mail', children=[
+                    Node('frame', 'Closed', children=[label], fail={'role': ALWAYS}),
+                    Node('frame', 'Mail', children=[Node('push button', 'Save', relations=[relation])])])
+                app.get_collection_iface = lambda: Collection(app)
+                self.desk(app, kind=kind)
+                rows = a11y.find(role='push button')['nodes']
+                self.assertEqual([row['name'] for row in rows], ['Save'])
+                self.assertNotIn('labelled_by', rows[0])
+
+
 class Absence(Desk):
     """`wait --element` through its public entry; the watch child uses the same lookup (test_a11y_probe)."""
 
@@ -328,6 +361,15 @@ class Point(Desk):
                         patch.object(host, 'monitor', return_value=dict(x=0, y=0, w=400, h=300)):
                     self.assertEqual(api._point({'name': 'Pay'}), {'found': False})
                 self.assertEqual(read.call_count, reads)
+
+
+    def test_no_ocr_when_another_window_was_withheld_and_the_match_has_no_place(self):
+        hidden = Node('application', 'Browser', pid=200, fail={'name': ALWAYS}, children=[Node('frame', 'Pay')])
+        self.desk(hidden, self.app(Node('push button', 'Pay')))
+        with patch.object(ocr, 'read', return_value={'lines': [], 'password_fields': 'none'}) as read, \
+                patch.object(host, 'monitor', return_value=dict(x=0, y=0, w=400, h=300)):
+            self.assertEqual(api._point({'name': 'Pay'}), {'found': False})
+        read.assert_not_called()
 
 
 class Acts(Desk):
@@ -404,6 +446,12 @@ class Acts(Desk):
                     self.act('0.0.0.0', reply='deny')
                 self.assertEqual(self.asked, [('unread', [])])
                 self.assertEqual(self.writes, [])
+
+    def test_o2_the_dialog_scan_stops_at_a_role_that_cannot_be_read(self):
+        sibling = Node('panel', 'x', children=[Node('label', 'inside')], fail={'role': ALWAYS})
+        self.desk(self.app(Node('dialog', 'Question', children=[self.button(None), sibling])))
+        self.act('0.0.0.0', reply='deny')
+        self.assertEqual((self.asked, sibling.child_reads), ([('unread', [])], 0))
 
     def test_o4_unattended_is_refused_and_focus_never_asks(self):
         self.desk(self.app(self.button({'name': ALWAYS})))
@@ -485,6 +533,16 @@ class Input(Desk):
         self.assertEqual(caught.exception.code, 'stale_node')
 
 
+    def test_a_fact_that_becomes_readable_after_the_yes_sends_nothing(self):
+        # The control itself was found and read; only its description was not.
+        self.desk(self.app(Node('entry', 'Subject', states=('focused',), fail={'description': [True, True]})))
+        with self.assertRaises(control.MirrorError) as caught:
+            self.asks('type')
+        self.assertEqual(caught.exception.code, 'stale_node')
+        self.desk(self.app(Node('entry', 'Subject', states=('focused',), fail={'description': ALWAYS})))
+        self.assertEqual(len(self.asks('type')), 1, 'still unreadable: the same element, so the yes holds')
+
+
 class Mask(Desk):
     """O5: the password check of a capture."""
     RECT = (0, 0, 400, 300)
@@ -541,6 +599,13 @@ class Mask(Desk):
         self.desk(app)
         self.assertEqual(self.status(), 'not_checked')
 
+    def test_o5_a_process_id_that_no_window_has_is_never_outside(self):
+        # Hyprland and the accessibility bus can know one application by different processes.
+        self.rows[0].update(title='Sign in - A')
+        self.rows.append({**self.rows[0], 'address': '0xb', 'pid': 300, 'title': 'Sign in', 'at': [1000, 0]})
+        self.desk(self.app(Node('password text', bounds=(5, 5, 50, 20)), title='Sign in', pid=555))
+        self.assertEqual(self.status(), 'not_checked')
+
     def test_o5_one_application_with_a_window_on_each_side(self):
         self.rows.append({**self.rows[0], 'address': '0xb', 'title': 'Other', 'at': [1000, 0]})
         app = Node('application', 'Mail', children=[Node('frame', 'Mail', fail={'name': ALWAYS}, children=[
@@ -589,7 +654,9 @@ class Hyprland(Base):
 
     def test_a_private_window_without_a_place_refuses_the_capture_while_it_is_shown(self):
         row = {'private': 'a password manager', 'workspace': '1'}
-        for place in ({}, {'at': [0, None], 'size': [1, 1]}, {'at': None, 'size': [1, 1]}):
+        for place in ({}, {'at': [0, None], 'size': [1, 1]}, {'at': None, 'size': [1, 1]},
+                      {'at': [500, None], 'size': [9, 9]}, {'at': [500, 500], 'size': [-1, 10]},
+                      {'at': [500, 500], 'size': [0, 0]}):
             with self.subTest(place=place):
                 self.assertIn('password manager', privacy.refuse((500, 500, 5, 5), [{**row, **place}], {'1'}) or '')
                 self.assertIsNone(privacy.refuse((500, 500, 5, 5), [{**row, **place}], {'2'}))

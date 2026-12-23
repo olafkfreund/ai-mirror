@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from unittest.mock import patch
 
@@ -77,6 +78,10 @@ def listen(how):
     listener = subprocess.Popen([sys.executable, str(here), 'listen'], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, text=True)
 
+    # A listener that drops an event must fail the check, not hang it: killed, it ends every read below.
+    limit = threading.Timer(20, lambda: (listener.kill(), fake.kill()))
+    limit.start()
+
     def tell(**command):
         fake.stdin.write(json.dumps(command) + '\n')
         fake.stdin.flush()
@@ -99,7 +104,10 @@ def listen(how):
         while seen[-1] != 4:
             seen.append(json.loads(listener.stdout.readline())['detail'])
         return seen
+    except (ValueError, OSError):       # an end of file instead of an event
+        return ['no event in time']
     finally:
+        limit.cancel()
         for child in (listener, fake):
             child.kill()
             child.wait()
@@ -142,8 +150,6 @@ def hung_bus():
 
 
 def main(part):
-    assert os.environ.get('AI_MIRROR_PRIVATE_BUS') == os.environ.get('AT_SPI_BUS_ADDRESS') \
-        == os.environ['DBUS_SESSION_BUS_ADDRESS'], 'run this through check_atspi_failures.sh'
     failures = []
 
     def check(label, ok, seen):
@@ -185,7 +191,7 @@ def main(part):
 
 
 def answers(check):
-    for how in PARTS[:3]:
+    for how in (*PARTS[:3], 'path'):
         seen = listen(how)
         check(f'O7 {how}', seen == [1, 4], seen)
     # O6: an application that answers is as before.
@@ -208,6 +214,8 @@ def answers(check):
 
 if __name__ == '__main__':
     sys.path.insert(0, os.environ.get('AI_MIRROR_SRC') or str(Path(__file__).resolve().parents[1] / 'src'))
+    assert os.environ.get('AI_MIRROR_PRIVATE_BUS') == os.environ.get('AT_SPI_BUS_ADDRESS') \
+        == os.environ['DBUS_SESSION_BUS_ADDRESS'], 'run this through check_atspi_failures.sh'
     if sys.argv[1:2] == ['look']:
         look(int(sys.argv[2]))
     elif sys.argv[1:] == ['listen']:

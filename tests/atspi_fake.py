@@ -1,11 +1,12 @@
 """A fake accessibility registry and applications on a private D-Bus, for check_atspi_failures.py.
 
 Usage: atspi_fake.py <scene>. The scene is a list of nodes in JSON. A node's `fail` maps a read to how it
-fails: `mute` (no answer), `error` or `type` (a wrong type), `null` (child only: an answered null reference), or `once-` and one of those for the first read
+fails: `mute` (no answer), `error`, `type` (a wrong type), `path` (an object path, for text), `null` (child only: an answered null reference), or `once-` and one of those for the first read
 only. A line on stdin is a command in JSON, `{"fail": [name, read, how]}` or `{"emit": [name, number]}` (a
 focus event from that node). Closing stdin prints every read that arrived.
 """
 import json
+import os
 import sys
 
 from gi.repository import Gio, GLib
@@ -74,8 +75,8 @@ class Tree:
                      'count': lambda: GLib.Variant('i', len(node['paths'])),
                      'parent': lambda: GLib.Variant('(so)', (me, node['parent']))}.get(
                          kind, lambda: GLib.Variant('i', len(node.get('text', ''))))()
-            if how == 'type':
-                value = GLib.Variant('d', 1.0)
+            if how in ('type', 'path'):
+                value = GLib.Variant('d', 1.0) if how == 'type' else GLib.Variant('o', '/a/path')
             return call.return_value(GLib.Variant('(v)', (value,)))
         app = path
         while self.nodes[app]['parent'] not in (ROOT, '/'):
@@ -92,6 +93,7 @@ class Tree:
 
 
 def main():
+    assert os.environ.get('AI_MIRROR_PRIVATE_BUS') == os.environ['DBUS_SESSION_BUS_ADDRESS'], 'not a private bus'
     tree = Tree(json.loads(sys.argv[1]))
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     for path in tree.nodes:

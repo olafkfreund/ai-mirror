@@ -230,36 +230,37 @@ def _request(acc, interface: str, method: str, args: tuple, reply: str):
     if _bus is None or _bus.is_closed():
         _bus = _connect(left)
     return _bus.call_sync(acc.app.bus_name, acc.path, interface, method, GLib.Variant(*args),
-                          GLib.VariantType(reply), Gio.DBusCallFlags.NO_AUTO_START, left(), None).unpack()[0]
+                          GLib.VariantType(reply), Gio.DBusCallFlags.NO_AUTO_START, left(), None).get_child_value(0)
 
 
 def _direct(acc, prop: str) -> str:
     """A text property of `acc`. Raises when it cannot be read."""
     value = _request(acc, 'org.freedesktop.DBus.Properties', 'Get',
-                     ('(ss)', ('org.a11y.atspi.Accessible', prop)), '(v)')
-    if not isinstance(value, str):
+                     ('(ss)', ('org.a11y.atspi.Accessible', prop)), '(v)').get_variant()
+    if value.get_type_string() != 's':      # (an object path would unpack to a str too)
         raise TypeError(f'{prop} is not text')
-    return value
+    return value.get_string()
 
 
 def _no_child(acc, i: int) -> bool:
     """Whether the application answers that it has no child there, as Qt WebEngine can despite its count."""
     return _request(acc, 'org.a11y.atspi.Accessible', 'GetChildAtIndex', ('(i)', (i,)),
-                    '((so))')[1] == '/org/a11y/atspi/null'
+                    '((so))').unpack()[1] == '/org/a11y/atspi/null'
 
 
 def _child(acc, i: int):
     """The child, or None. A None that the application did not confirm is recorded as a failed read."""
-    child = _call(lambda: acc.get_child_at_index(i))
-    if child is None:
-        _read(lambda: _no_child(acc, i), bool)
-    return child
+    # One read to `_read`: the time may run out between the two, and that must still be recorded.
+    def get():
+        child = acc.get_child_at_index(i)
+        return child, child is not None or _no_child(acc, i)
+    return _read(get, lambda answer: answer[1], (None, False))[0]
 
 
 def _text(acc, prop: str) -> str | None:
     """`Name` or `Description`; '' only when the application says so, None when it cannot be read."""
     getter = 'get_name' if prop == 'Name' else 'get_description'
-    return _call(lambda: getattr(acc, getter)()) or _read(lambda: _direct(acc, prop), lambda v: isinstance(v, str))
+    return _read(lambda: getattr(acc, getter)() or _direct(acc, prop), lambda v: isinstance(v, str))
 
 
 def _title(acc) -> str | None:
@@ -613,12 +614,13 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
                     title = _title(acc)
                     withheld = UNREADABLE if title is None else privacy.kind(root_name, title)
                     if not withheld:
-                        admitted.add(acc)
                         pid = _call(root.get_process_id)
                         matches = [w for w in windows if pid and w.get('pid') == pid and
                                    not w.get('private') and w.get('title') == title]
                         origin = matches[0] if len(matches) == 1 else None
                 role_name = '' if withheld == UNREADABLE else _role(acc)
+                if level == 1 and not withheld and not _closed(role_name):
+                    admitted.add(acc)
                 yield node_id, acc, level, Atspi, withheld, origin, role_name
                 if withheld or (skip_children and node_id in skip_children) or _closed(role_name):
                     continue  # yielded as a fact, never descended into
@@ -644,32 +646,33 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
             title = _title(frame)
             withheld = UNREADABLE if title is None else privacy.kind(root_name, title)
             origin = None
+            role_name = '' if withheld == UNREADABLE else _role(frame)
             if not withheld:
-                admitted.add(frame)
+                if not _closed(role_name):
+                    admitted.add(frame)
                 if not pid_fetched:
                     pid = _call(root.get_process_id)
                     pid_fetched = True
                 matches = [w for w in windows if pid and w.get('pid') == pid and
                            not w.get('private') and w.get('title') == title]
                 origin = matches[0] if len(matches) == 1 else None
-            frames.append((i, frame, withheld, origin))
+            frames.append((i, frame, withheld, origin, role_name))
 
         app_matches = None
-        if frames and depth >= 2 and not any(w for _, _, w, _ in frames):
+        if frames and depth >= 2 and not any(w for _, _, w, _, _ in frames):
             remaining = VISIT_CAP - budget[0]
             raw = _query_collection(root, rule, Atspi, remaining) if remaining > 0 else None
             if raw is not None:
-                vetted = {fi: frame for fi, frame, _, _ in frames}
+                vetted = {fi: frame for fi, frame, _, _, _ in frames}
                 app_matches = _app_matches(raw, remaining, root, depth, Atspi, vetted)
                 candidate = None
 
-        for fi, frame, withheld, origin in frames:
+        for fi, frame, withheld, origin, role_name in frames:
             _check_budget()
             budget[0] += 1
             if budget[0] > VISIT_CAP:
                 return
             frame_id = f'{index}.{fi}'
-            role_name = '' if withheld == UNREADABLE else _role(frame)
             yield frame_id, frame, 1, Atspi, withheld, origin, role_name
             if withheld or depth < 2 or _closed(role_name):
                 continue
@@ -997,7 +1000,10 @@ def risk_facts(acc, Atspi) -> dict:
                 while stack and seen < DIALOG_NODES:
                     node = stack.pop()
                     seen += 1
-                    if node is not parent and _role(node) == 'label':
+                    node_role = parent_role if node is parent else _role(node)
+                    if _closed(node_role):
+                        continue
+                    if node_role == 'label':
                         parts.append(_title(node) or '')
                     count = _read(lambda: node.get_child_count(), lambda n: isinstance(n, int) and n >= 0, 0)
                     stack.extend(reversed([c for c in (_child(node, i) for i in range(min(count, 50)))
@@ -1056,9 +1062,10 @@ def focused(window: str) -> dict | None:
             return None
         node_id, acc, Atspi = found[0]
         # The identity is the application and the index path, so twins with one name are still two,
-        # plus role and name, so an element swapped in at the same place is not taken for the old one.
+        # plus role and name, so an element swapped in at the same place is not taken for the old one, and
+        # whether all of it could be read: a yes to an unknown risk is not a yes to a known one.
         facts = risk_facts(acc, Atspi)
-        return {**facts, 'identity': (pid, node_id, facts['role'], facts['names'][0])}
+        return {**facts, 'identity': (pid, node_id, facts['role'], facts['names'][0], facts['unread'])}
     except _WalkStopped:
         return unread if failed() else None
     except (MirrorError, RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
