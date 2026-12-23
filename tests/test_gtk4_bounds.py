@@ -28,6 +28,7 @@ class Toolkit(Base):
             ('Qt', '6.10', 'other'), ('Gecko', '146.0', 'other'), ('Chromium', '', 'other'),
             ('', '4.24.1', 'unknown'), (None, None, 'unknown'), (failed, '4.24.1', 'unknown'),
             ('GTK', '', 'unknown'), ('GTK', None, 'unknown'), ('GTK', failed, 'unknown'), ('GTK', 'x.1', 'unknown'),
+            ('GTK', '4' * 5000, 'unknown'),
         ):
             with self.subTest(name=name, version=version):
                 self.assertEqual(a11y.toolkit(root(name, version)), expected)

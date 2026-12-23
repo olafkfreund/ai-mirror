@@ -371,7 +371,7 @@ def toolkit(app) -> str:
     if name != 'gtk':
         return 'other' if name else 'unknown'       # (libatspi hides a failed read as '')
     major = (_call(lambda: app.get_toolkit_version()) or '').split('.')[0]
-    if not (major.isascii() and major.isdigit()):
+    if not (major.isascii() and major.isdigit() and len(major) < 5):       # (int() refuses very long ones)
         return 'unknown'
     return 'gtk4' if int(major) >= 4 else 'other'
 

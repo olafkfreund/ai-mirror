@@ -304,8 +304,7 @@ class CapturePasswordTests(Base):
         self.assertEqual(mask.password_boxes((1000, 500, 200, 100)), ([(1100, 576, 100, 24)], 'hidden'))
 
         self.frame._children.append(PidAccessible('password text', 'Again', component=self.pw_comp))
-        boxes, status = mask.password_boxes((0, 0, 2560, 1440))
-        self.assertEqual((set(boxes), status), ({(1100, 576, 361, 314)}, 'hidden'))
+        self.assertEqual(mask.password_boxes((0, 0, 2560, 1440)), ([(1100, 576, 361, 314)], 'hidden'))
 
     def test_an_unknown_toolkit_hides_the_whole_window(self):
         for toolkit in (('', ''), (None, None), ('GTK', '')):

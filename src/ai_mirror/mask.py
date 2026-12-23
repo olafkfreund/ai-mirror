@@ -229,13 +229,14 @@ def password_boxes(rect: tuple[int, int, int, int], *,
             # The whole window first: asking for the toolkit can use up the time and end the walk (#176).
             area = _window_rect(frame_state[1])
             whole = _clip(area, rect) if area else None
-            if whole is not None:
+            added = whole is not None and whole not in boxes
+            if added:
                 boxes.append(whole)
             if toolkits.doubtful(node_id):
                 if whole is None or not _inside(acc, frame_state[1], Atspi):
                     unplaceable = True      # perhaps in a popover, which can reach past the window
                 continue
-            if whole is not None:
+            if added:
                 boxes.pop()
             box, ok = _place_box(acc, frame_state[1], rect, Atspi)
             if not ok:

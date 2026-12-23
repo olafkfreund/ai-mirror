@@ -198,18 +198,19 @@ def toolkits(check):
     """#176: only a clear answer keeps a window with a password field visible."""
     gtk4, whole = ('GTK', '4.24.1'), [[0, 0, 100, 100]]
     for label, scene, expected in (
-            ('GTK 4', app(PASSWORD, toolkit=gtk4), 'gtk4'), ('GTK 3', app(PASSWORD), 'other'),
+            ('GTK 4', app(PASSWORD, toolkit=gtk4), 'gtk4'), ('GTK 3', app(PASSWORD, PASSWORD), 'other'),
             ('Qt', app(PASSWORD, toolkit=('Qt', '6.10')), 'other'),
             ('mute name', app(PASSWORD, toolkit=gtk4, fail={'toolkit': 'mute'}), 'unknown'),
             ('error name', app(PASSWORD, toolkit=('Qt', '6.10'), fail={'toolkit': 'error'}), 'unknown'),
             ('error version', app(PASSWORD, toolkit=gtk4, fail={'version': 'error'}), 'unknown')):
+        scene['children'][0]['name'] = 'Window'     # so that a request to the frame would show
         seen, _ = run([scene], 'toolkit')
         check(f'#176 {label}', seen['toolkit'] == [expected], seen)
         # The password field is the first thing that needs the toolkit, and the application is what gets asked.
         seen, calls = run([scene], 'mask')
-        asked = {name for name, kind in calls if kind == 'toolkit'}
+        asked = [name for name, kind in calls if kind == 'toolkit']
         check(f'#176 {label}, mask', seen['boxes'] == ([] if expected == 'other' else whole)
-              and asked == {'Mail'}, [seen, sorted(asked)])
+              and asked == ['Mail'], [seen, asked])
 
 
 def answers(check):
