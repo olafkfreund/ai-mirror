@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 164
 author: olafkfreund
 ---
@@ -65,10 +65,7 @@ second case the worst outcome is not only a late reply.
 
 ## Open questions
 
-1. **Should unsafe defaults be fixed here too?** An application that hangs for
-   over a second can make a role or title read fail with no second walk
-   involved. Recommendation: a separate issue, because it changes privacy rules
-   in every walk, while this task removes the concurrent cause.
+None. The unsafe defaults in `_call` are a separate issue (owner, 2026-12-23).
 
 The mechanism (a lock, a separate process or a timeout per call) is left to the
 spec. A timeout set before each call does not meet O1 and O2 alone: the other
