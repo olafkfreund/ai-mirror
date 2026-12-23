@@ -161,6 +161,8 @@ None yet.
 
 - 1: `python3 -m unittest discover -s tests -p test_a11y_probe.py` → OK, 8 tests
 - 1 red: `python3 -m unittest discover -s tests -p test_a11y_probe.py` → FAILED (errors=2): a stuck child raised "Cannot send input after starting communication" on the second wait
+- 2: `python3 -m unittest` over every tests/test_*.py, in four parallel groups → OK, 1236 tests
+- 2 red: `python3 -m unittest tests.test_watch.Watch.test_the_element_watch_leaves_libatspi_to_the_main_thread` → FAILED: unavailable instead of confirmed, because the walk ran in the server
 
 ## Review triage
 

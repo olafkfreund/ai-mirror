@@ -11,7 +11,7 @@ import json
 import secrets
 import threading
 
-from . import control, privacy, wait
+from . import a11y, a11y_probe, control, privacy, wait
 from .control import MirrorError
 
 TIMEOUT = 600.0
@@ -84,16 +84,24 @@ def _run(record: dict, spec: dict, cancel: threading.Event, can_observe) -> None
         cancel.set()
         return False
 
+    def gone() -> bool:
+        # cancel() and `control off` change only the file, from any process.
+        current = _load()
+        if current.get('id') != record['id'] or current.get('phase') != 'watching':
+            cancel.set()
+        return cancel.is_set()
+
     def wrap(name, value, probe):
         if name == 'window_title':
             probe = lambda budget: _window_title(value, budget)
+        elif name == 'element':
+            # Never libatspi on this thread: its timeout and state are shared with the main thread (#164).
+            probe = lambda budget: a11y_probe.ask(value, budget, gone)
 
         def checked(budget):
             # With the event set, poll stops whatever this returns, so `absent` cannot match on it.
             nonlocal stopped
-            current = _load()
-            if current.get('id') != record['id'] or current.get('phase') != 'watching':
-                cancel.set()
+            if gone():
                 return False
             if not allowed():
                 return False
@@ -149,6 +157,9 @@ def start(args: dict, *, can_observe) -> dict:
     value, timeout = spec[kind], spec['timeout']
     label = ' '.join(value.values()) if isinstance(value, dict) else str(value)
     cancel = threading.Event()
+    if kind == 'element' and can_observe():
+        # Here, not in the watch thread: it can take seconds, and exit restores what it switched on.
+        a11y.ensure_enabled()
     with control.locked('watch'):
         previous = _load()
         if not _free(previous):
