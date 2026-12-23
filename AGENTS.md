@@ -83,6 +83,11 @@ owner-armed Hyprland session. See [Unattended SSH setup](docs/usage.md#unattende
   restoration and audit follow release.
 - **No free-form string reaches `hyprctl dispatch`.** Addresses, workspaces, ints and enums are
   validated in `host.window_dispatch`. `launch` uses argv without a shell.
+- **A failed accessibility read is never "not private", "nothing to ask" or "absent".** libatspi hides
+  failures: a name comes back as `''`, a count as -1, a child or parent as `None`; only a role read
+  raises. Read names with `a11y._title`, roles with `a11y._role` and children with `a11y._children`, and
+  take the role the walk yields instead of reading it again. An empty title that was answered is
+  normal (#172).
 - **Nothing inherits the MCP stdout** (the JSON-RPC channel): child processes get `DEVNULL`
   (`wl-copy` forks a long-lived daemon).
 - **Unexpected exceptions never kill the MCP server**: tool errors become `isError` results,
@@ -99,6 +104,7 @@ owner-armed Hyprland session. See [Unattended SSH setup](docs/usage.md#unattende
 nix develop
 python3 -m unittest discover -s tests -v
 nix flake check
+bash tests/check_atspi_failures.sh   # the real libatspi against applications that stall, on a private D-Bus
 nix build .#ai-mirror .#ai-mirror-input .#plugin
 AI_MIRROR_HELPER=$(nix build .#ai-mirror-input --print-out-paths)/bin/ai-mirror-input python3 tests/smoke.py   # moves the mouse
 ```
