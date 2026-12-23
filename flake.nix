@@ -468,6 +468,16 @@
           bash tests/check_playback.sh
           touch $out
         '';
+        # The real libatspi against applications that stall or answer wrongly, on a private bus (#172).
+        atspi-failures = pkgs.runCommand "ai-mirror-atspi-failures" {
+          nativeBuildInputs = [ python pkgs.dbus ];
+          GI_TYPELIB_PATH = lib.makeSearchPath "lib/girepository-1.0" [ pkgs.at-spi2-core pkgs.glib.out pkgs.gobject-introspection ];
+          DBUS_SESSION_CONFIG = "${pkgs.dbus}/share/dbus-1/session.conf";
+        } ''
+          cd ${./.}
+          bash tests/check_atspi_failures.sh
+          touch $out
+        '';
         confirm-keys = pkgs.runCommand "ai-mirror-confirm-keys" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
           cd ${./.}
           node --test tests/test_confirm_keys.mjs tests/test_preview_rule.mjs
