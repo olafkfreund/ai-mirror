@@ -376,6 +376,20 @@ def toolkit(app) -> str:
     return 'gtk4' if int(major) >= 4 else 'other'
 
 
+class Toolkits:
+    """The toolkit of each application in one walk, asked once. Give `roots` the level 0 nodes, by id."""
+
+    def __init__(self):
+        self.roots, self._doubtful = {}, {}
+
+    def doubtful(self, node_id: str) -> bool:
+        """Whether the position reported for this node may be wrong. An unknown toolkit counts."""
+        root = node_id.split('.')[0]
+        if root not in self._doubtful:
+            self._doubtful[root] = toolkit(self.roots[root]) != 'other'
+        return self._doubtful[root]
+
+
 def _node(acc, node_id: str, Atspi, value: bool = True, origin=None, role=None) -> dict:
     """`role` is the walk's answer, which also decided whether it went below this node; None reads it here."""
     role = _role(acc) if role is None else role

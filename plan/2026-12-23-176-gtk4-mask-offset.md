@@ -157,6 +157,11 @@ None yet.
 
 - 1 red: `python3 -m unittest discover -s tests -p test_gtk4_bounds.py` → 13 errors, no attribute 'toolkit'
 - 1: `python3 -m unittest discover -s tests -p test_gtk4_bounds.py` → OK
+- 2 red: `python3 -m unittest discover -s tests -p test_capture_password.py` → 12 failures; zenity gives (1200, 723, 168, 34), not the window
+- 2: `python3 -m unittest discover -s tests -p test_capture_password.py` → 20 tests, OK
+- O1: `python3 -m unittest discover -s tests -p test_capture_password.py` → the zenity geometry hides the whole window
+- O2: `python3 -m unittest discover -s tests -p test_capture_password.py` → a field past its window is `not_checked`, and the window stays hidden
+- O3: `python3 -m unittest discover -s tests -p test_capture_password.py` → GTK3, Qt, Chromium and Gecko keep the exact box
 - O2: `python3 -m unittest discover -s tests -p test_gtk4_bounds.py` → a failed or empty answer is `unknown`
 
 ## Review triage
