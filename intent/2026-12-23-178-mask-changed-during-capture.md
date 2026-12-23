@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 178
 author: olafkfreund
 ---
@@ -48,6 +48,5 @@ search that ran out of time (#144) as `not_checked`. These three cases were left
 
 ## Open questions
 
-1. When the two looks differ, should the capture only report `not_checked`, or first try once more?
-   - **Only report it (recommended).** Simple, no extra time, and the agent can take another capture itself.
-   - **Try once more.** Fewer `not_checked` answers with animated windows, but such a capture takes about twice as long.
+None. Decided by the owner on 2026-12-23: when the two looks differ, the capture only reports
+`not_checked`. It does not try again.
