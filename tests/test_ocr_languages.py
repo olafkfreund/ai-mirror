@@ -7,10 +7,11 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from test_invariants import Base
 from ai_mirror import api, cli, mcp, ocr
 
 
-class Languages(unittest.TestCase):
+class Languages(Base):     # a private control state: a capture masks more just after a real grant changes
     def fake_run(self, argv, **kwargs):
         if argv[-1] == '--list-langs':
             kwargs['stdout'].write(b'List of available languages (3):\neng\ndeu\nosd\n')
