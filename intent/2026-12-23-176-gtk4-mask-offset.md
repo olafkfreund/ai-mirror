@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 176
 author: olafkfreund
 ---
@@ -43,10 +43,7 @@ miss. The bug is older than #173 and #174.
 
 ## Open questions
 
-1. When the field cannot be placed reliably, what should a GTK4 capture hide?
-   - **The whole window (recommended).** Safe whatever the layout, but the agent cannot see that
-     window while a password field is showing.
-   - **A larger area around the reported position.** The agent sees more, but a layout with enough
-     padding could still leave the field visible, which breaks O2.
-2. Is a warning on GTK4 positions (O4) enough for now, with correcting them left to a later issue?
-   Recommended: yes. The leak is the urgent part.
+None. Decided by the owner on 2026-12-23:
+
+1. When a GTK4 password field cannot be placed reliably, a capture hides the whole window.
+2. A warning on GTK4 positions is enough for now; correcting them is a later issue.
