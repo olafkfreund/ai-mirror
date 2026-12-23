@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 172
 author: olafkfreund
 ---
@@ -78,6 +78,6 @@ The AT-SPI event listener already drops an event when the role is unknown
 
 ## Open questions
 
-1. Items 3 and 4 go further than the issue, which names roles and titles only
-   in walks and the mask. The cause is the same. Recommended: include both
-   (O4 and O5 as written). Otherwise they become a separate issue.
+None. Items 3 and 4 are included, and the spec must cover every read whose
+failure weakens a privacy or consent decision, not only the ones listed here
+(owner, 2026-12-23).
