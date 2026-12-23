@@ -26,7 +26,8 @@ class Targeting(Base):
         acc.get_role_name.return_value = role
         acc.get_child_count.return_value = len(children)
         acc.get_child_at_index.side_effect = children.__getitem__
-        for iface in ('state_set', 'action_iface', 'text_iface', 'value_iface'):
+        acc.get_state_set.return_value.contains.side_effect = lambda state: state is not self.spi.StateType.DEFUNCT
+        for iface in ('action_iface', 'text_iface', 'value_iface'):
             getattr(acc, 'get_' + iface).return_value = None
         acc.get_component_iface.return_value.get_extents.return_value = SimpleNamespace(x=3, y=5, width=10, height=12)
         return acc

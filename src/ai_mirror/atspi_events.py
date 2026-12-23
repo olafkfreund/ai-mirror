@@ -51,8 +51,8 @@ def _event_line(Atspi, event, pid, epoch):
         node = parent
     else:
         return None
-    app_name, title = app.get_name(), node.get_name()
-    if app_name is None or title is None or privacy.kind(app_name, title):
+    # Not get_name(): it gives '' for a name it could not read, and here also a cached one. This raises (#172).
+    if privacy.kind(a11y._direct(app, 'Name'), a11y._direct(node, 'Name')):
         return None
     row = dict(kind=kind, pid=pid, epoch=epoch)
     if source_password:

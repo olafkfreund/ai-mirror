@@ -51,7 +51,7 @@ class Watch(Base):
         self.asked = self.enterContext(patch.object(wait, '_ask', side_effect=self.ask))
         self.enterContext(patch.object(host, 'monitors', side_effect=lambda timeout=None: [
             {'name': 'DP-1', 'focused': self.true}]))
-        self.found = self.enterContext(patch.object(a11y_probe, 'ask', side_effect=lambda *a: self.true))
+        self.found = self.enterContext(patch.object(a11y_probe, 'ask', side_effect=lambda *a, **k: self.true))
         self.enabled = self.enterContext(patch.object(a11y, 'ensure_enabled'))
         self.addCleanup(self.stop_threads)
 
@@ -129,8 +129,15 @@ class Watch(Base):
             self.start(element={'name': 'Ready'})
             self.assertEqual(self.ended()['result'], 'confirmed')
         ask.assert_called_once()
+        self.assertIs(ask.call_args.kwargs['absent'], False)
         atspi.assert_not_called()
         find.assert_not_called()
+
+    def test_the_child_is_told_that_a_no_means_gone(self):
+        self.true = False
+        self.start(element={'name': 'Ready'}, absent=True)
+        self.assertEqual(self.ended()['result'], 'confirmed')
+        self.assertIs(self.found.call_args.kwargs['absent'], True)
 
     def test_refused_predicates(self):
         for args in ({'text': {'query': 'x', 'region': [0, 0, 2, 2]}},

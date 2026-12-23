@@ -259,6 +259,9 @@ def visible_workspaces(timeout=10) -> set[str]:
             name = (m.get(key) or {}).get('name')
             if name:
                 names.add(str(name))
+            elif key == 'activeWorkspace':
+                # Without it, a private window on that monitor would count as hidden.
+                raise ValueError('Hyprland reported a monitor without a workspace name')
     return names
 
 
@@ -312,7 +315,8 @@ def windows(timeout=10, *, env=None) -> list[dict]:
         row = {k: (w[k][:240] if isinstance(w[k], str) else w[k]) for k in keys if k in w}
         row['workspace'] = (w.get('workspace') or {}).get('name')
         # On the full strings: a private-browsing marker sits at the end of a long title.
-        row['private'] = privacy.kind(str(w.get('class') or ''), str(w.get('title') or ''))
+        known = isinstance(w.get('class'), str) and isinstance(w.get('title'), str)
+        row['private'] = privacy.kind(w['class'], w['title']) if known else privacy.UNKNOWN
         if row['private']:
             row['title'] = f'<withheld: {row["private"]}>'
         rows.append(row)

@@ -26,10 +26,13 @@ def _spawn():
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
-def ask(value: dict, budget: float, stopped) -> bool:
-    """Whether an element matching `value` is showing. False once `stopped()` or out of budget."""
+def ask(value: dict, budget: float, stopped, *, absent: bool = False) -> bool:
+    """Whether an element matching `value` is showing. False once `stopped()` or out of budget.
+
+    `absent`: a no will be taken as proof that it is gone, so the child also checks unnamed controls.
+    """
     deadline = time.monotonic() + budget
-    request = json.dumps({**value, 'deadline': deadline}).encode()
+    request = json.dumps({'query': value, 'absent': absent, 'deadline': deadline}).encode()
     with _spawn() as child:
         try:
             while True:
@@ -57,11 +60,11 @@ def ask(value: dict, budget: float, stopped) -> bool:
 
 def main() -> None:
     request = json.load(sys.stdin)
-    deadline = request.pop('deadline')
-    result = a11y.find(**request, limit=1, enable=False, deadline=deadline)
+    result = a11y.look(request['query'], absent=request['absent'], enable=False, deadline=request['deadline'])
     # Two booleans only: nodes and find's note hold names from the screen.
     print(json.dumps({'found': bool(result['nodes']),
-                      'complete': not result.get('truncated') and result.get('content') is not False}))
+                      'complete': not result.get('truncated') and not result.get('unreadable')
+                                  and result.get('content') is not False}))
 
 
 if __name__ == '__main__':

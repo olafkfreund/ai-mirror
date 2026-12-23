@@ -36,6 +36,9 @@ SENSITIVE = (
 )
 
 
+UNKNOWN = 'a window that could not be identified'
+
+
 def kind(cls: str, title: str) -> str | None:
     """What kind of private thing this window is, or None.
 
@@ -55,6 +58,18 @@ def of(win: dict) -> str | None:
     return kind(str(win.get('class') or ''), str(win.get('title') or ''))
 
 
+def _shown(win, visible) -> bool:
+    return win.get('workspace') is None or str(win['workspace']) in visible
+
+
+def _placed(win) -> bool:
+    try:
+        (x, y), (w, h) = win['at'], win['size']
+    except (KeyError, TypeError, ValueError):
+        return False
+    return all(type(n) is int for n in (x, y, w, h)) and w > 0 and h > 0
+
+
 def covering(rect, windows, visible) -> list[dict]:
     """Windows from `windows` that lie inside `rect` and are on screen.
 
@@ -68,13 +83,9 @@ def covering(rect, windows, visible) -> list[dict]:
     x, y, w, h = rect
     found = []
     for win in windows:
-        if win.get('workspace') is not None and str(win['workspace']) not in visible:
+        if not _shown(win, visible) or not _placed(win):
             continue
-        try:
-            wx, wy = win['at']
-            ww, wh = win['size']
-        except (KeyError, TypeError, ValueError):
-            continue
+        (wx, wy), (ww, wh) = win['at'], win['size']
         if wx < x + w and x < wx + ww and wy < y + h and y < wy + wh:
             found.append(win)
     return found
@@ -82,7 +93,9 @@ def covering(rect, windows, visible) -> list[dict]:
 
 def refuse(rect, windows, visible) -> str | None:
     """Why this rectangle must not be captured, or None."""
-    for win in covering(rect, windows, visible):
+    # A private window whose place is unknown may be anywhere, so it counts as inside.
+    placed = covering(rect, windows, visible)
+    for win in placed + [w for w in windows if not _placed(w) and _shown(w, visible)]:
         found = of(win)
         if found:
             return (f'{found} is visible in that area, so nothing was captured. Capture a '

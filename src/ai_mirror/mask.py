@@ -150,6 +150,10 @@ def password_boxes(rect: tuple[int, int, int, int], *,
     boxes: list[tuple[int, int, int, int]] = []
     unplaceable = False
     incomplete = False
+    try:
+        a11y._atspi()   # loading the library takes half of MAX_SECONDS, once per process: not part of the check
+    except MirrorError:
+        return [], 'not_checked'
     deadline = time.monotonic() + capture_budget(deadline, MAX_SECONDS)
     visited = 0
     app_name = ''
@@ -157,6 +161,8 @@ def password_boxes(rect: tuple[int, int, int, int], *,
     frame_state: tuple[str, dict | None] = ('none', None)
 
     skip_children = set()
+    missed = a11y.Missed()
+    pids: dict[str, int | None] = {}
     out_of_time = []
     matched = []
 
@@ -166,17 +172,21 @@ def password_boxes(rect: tuple[int, int, int, int], *,
             return True
         return False
 
+    def elsewhere(app) -> bool:
+        """Whether this application surely has no window under the capture, so that its failed read does not matter."""
+        rows = [w for w in all_windows if pids.get(app) is not None and w.get('pid') == pids[app]]
+        return bool(rows) and not any(_win_key(w) in covered_keys for w in rows)
+
     try:
-        for node_id, acc, level, Atspi, withheld, _origin in a11y._walk(None, MAX_DEPTH, enable=False,
-                                                               skip_children=skip_children, stop=stop, deadline=deadline):
+        for node_id, acc, level, Atspi, withheld, _origin, role in a11y._walk(
+                None, MAX_DEPTH, enable=False, skip_children=skip_children, stop=stop, deadline=deadline, missed=missed):
             visited += 1
             if visited > MAX_NODES or time.monotonic() >= deadline:
                 incomplete = True
                 break
             if level == 0:
                 app_name = (a11y._call(acc.get_name, '') or '').strip()
-                raw_pid = a11y._call(acc.get_process_id)
-                app_pid = raw_pid if type(raw_pid) is int and raw_pid > 0 else None
+                app_pid = pids[node_id] = a11y._pid(acc)
                 frame_state = ('none', None)
                 continue
             if level == 1:
@@ -184,16 +194,16 @@ def password_boxes(rect: tuple[int, int, int, int], *,
                     frame_state = ('outside', None)
                     continue
                 frame_name = (a11y._call(acc.get_name, '') or '').strip()
-                raw_pid = a11y._call(acc.get_process_id)
-                pid = raw_pid if type(raw_pid) is int and raw_pid > 0 else app_pid
+                pid = a11y._pid(acc) or app_pid
                 frame_state = _match_window(pid, app_name, frame_name, covered_keys, all_windows)
+                if frame_state[0] == 'outside' and not any(pid and w.get('pid') == pid for w in all_windows):
+                    incomplete = True       # placed by title or class alone, which another window can share
                 if frame_state[0] == 'outside':
                     skip_children.add(node_id)
                 elif frame_state[0] == 'match':
                     matched.append(node_id)
                 continue
-            role = a11y._call(acc.get_role_name, '')
-            if not a11y._is_password(role):
+            if not a11y._is_password(role):     # (an unreadable role is in `missed`)
                 continue
             if frame_state[0] != 'match':
                 unplaceable = True
@@ -206,7 +216,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
     except (a11y._WalkStopped, MirrorError, OSError):
         return boxes, 'not_checked'
 
-    if incomplete or unplaceable or out_of_time:
+    if incomplete or unplaceable or out_of_time or not all(elsewhere(app) for app in missed.apps):
         return boxes, 'not_checked'
     # An app without an accessibility tree yields no frame to inspect: that is not "no password".
     if require_window and not matched:
