@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 164
 intent: intent/2026-12-23-164-atspi-timeout.md
 ---
@@ -38,16 +38,19 @@ main thread uses libatspi in the server process.
 1. **New module `src/ai_mirror/a11y_probe.py`.** Run as
    `python -m ai_mirror.a11y_probe`, it reads one JSON request from stdin (role,
    name, app and an absolute monotonic deadline), calls
-   `a11y.find(..., limit=1, enable=False)` and prints one JSON line: found or
-   not, plus the `truncated`, `content` and `note` fields the caller needs. It
-   never returns a node, so no element text leaves it.
+   `a11y.find(..., limit=1, enable=False)` and prints one JSON line with two
+   booleans, `found` and `complete`. It returns no node and no note (`find`'s
+   notes can hold application names), so no text from the screen leaves it.
 2. **`watch.py` replaces the probe for `element`** in `wrap`, as it already does
    for `window_title`. `wait.py` and foreground `wait --element` do not change.
 3. **One child per poll.** It is killed when the watch is cancelled or the
-   deadline passes, even inside a native call. The parent checks for a cancel
-   every 50 ms and always reaps the child.
-4. **The parent turns accessibility on** with `a11y.ensure_enabled()`, which uses
-   `busctl` and not libatspi, so `release_bus` still undoes it at exit.
+   deadline passes, even inside a native call. Every 50 ms the parent checks the
+   cancel event and whether `watch.json` still holds this watch, because an MCP
+   cancel and `control off` only change the file. It always reaps the child.
+4. **`watch.start` turns accessibility on** for an `element` watch with
+   `a11y.ensure_enabled()`, on the main thread. It uses `busctl` and not
+   libatspi, and can wait on a lock and several 5 s calls. On the watch thread
+   that could outlast the deadline or race `release_bus` at server exit.
 5. **Results keep their meaning.** Found is true; a complete lookup without a
    match is false. An incomplete lookup, a crash or unreadable output is
    `unavailable`, unless the deadline passed or the watch was cancelled. An
