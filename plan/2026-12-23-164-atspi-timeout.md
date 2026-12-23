@@ -165,6 +165,11 @@ None yet.
 - 2 red: `python3 -m unittest tests.test_watch.Watch.test_the_element_watch_leaves_libatspi_to_the_main_thread` → FAILED: unavailable instead of confirmed, because the walk ran in the server
 - 3: docs/usage.md
 - 3: AGENTS.md
+- 4: `live.py` on p620, a scratch script → 8 of 8 overlapping a11y_find complete, no probe child left after cancel, server exit 0
+- O1: `python3 -m unittest tests.test_watch.Watch.test_the_element_watch_leaves_libatspi_to_the_main_thread` → OK
+- O2: `python3 -m unittest discover -s tests -p test_a11y_probe.py` → OK, the child gets its own deadline
+- O3: `live.py` on p620 → largest overrun of a 0.3 s walk 0.4 ms alone, 0.5 ms during a child walk (limit: 100 ms more)
+- O4: `live.py` on p620 → median a11y_find 762 ms alone, 822 ms during child walks, ratio 1.08 (limit 1.5), slowest 862 ms
 
 ## Review triage
 
