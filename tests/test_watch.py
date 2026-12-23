@@ -1,6 +1,7 @@
 """The bounded watch (#145): one background wait, one file. Every desktop reader is stubbed."""
 import io
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -9,9 +10,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from ai_mirror import a11y, api, cli, control, host, mcp, wait
+from ai_mirror import a11y, a11y_probe, api, cli, control, host, mcp, wait
 from test_invariants import Base, grant
 
+REAL_ASK = a11y_probe.ask     # Watch.setUp stubs it
 PREDICATES = {
     'layer': 'panel', 'window_class': 'foot', 'window_title': 'Inbox', 'workspace': 8,
     'monitor': 'DP-1', 'layout': 'English (US)', 'element': {'name': 'Ready'},
@@ -49,8 +51,8 @@ class Watch(Base):
         self.asked = self.enterContext(patch.object(wait, '_ask', side_effect=self.ask))
         self.enterContext(patch.object(host, 'monitors', side_effect=lambda timeout=None: [
             {'name': 'DP-1', 'focused': self.true}]))
-        self.found = self.enterContext(patch.object(a11y, 'find', side_effect=lambda **kw: {
-            'nodes': [{'name': 'Ready to leak'}] if self.true else []}))
+        self.found = self.enterContext(patch.object(a11y_probe, 'ask', side_effect=lambda *a: self.true))
+        self.enabled = self.enterContext(patch.object(a11y, 'ensure_enabled'))
         self.addCleanup(self.stop_threads)
 
     def stop_threads(self):
@@ -119,6 +121,17 @@ class Watch(Base):
         self.assertEqual(ops, [])
         shot.assert_not_called()
 
+    def test_the_element_watch_leaves_libatspi_to_the_main_thread(self):
+        # #164: libatspi's timeout and state are per process and unlocked.
+        with patch.object(a11y, '_atspi', side_effect=AssertionError('libatspi in the server')) as atspi, \
+                patch.object(a11y, 'find', side_effect=AssertionError('a walk in the server')) as find, \
+                patch.object(a11y_probe, 'ask', return_value=True) as ask:
+            self.start(element={'name': 'Ready'})
+            self.assertEqual(self.ended()['result'], 'confirmed')
+        ask.assert_called_once()
+        atspi.assert_not_called()
+        find.assert_not_called()
+
     def test_refused_predicates(self):
         for args in ({'text': {'query': 'x', 'region': [0, 0, 2, 2]}},
                      {'settled': {'quiet_ms': 200, 'region': [0, 0, 2, 2]}},
@@ -136,6 +149,8 @@ class Watch(Base):
         self.start(layer='panel')
         before = self.record()
         self.refused('busy', window_class='foot')
+        self.refused('busy', element={'name': 'Ready'})
+        self.enabled.assert_not_called()    # a refused start must not switch accessibility on
         self.assertEqual(self.record(), before)
 
     def test_timeout_default_and_clamp(self):
@@ -260,11 +275,69 @@ class Watch(Base):
                     self.assertEqual(reader.call_count, after[0])
 
     def test_observation_denied_inside_the_element_probe(self):
-        # wait's own element probe asks again after the wrapper did; that refusal must keep its name.
-        answers = iter([True, False])
+        # Paused while the child was looking: its match is dropped and the refusal keeps its name.
+        self.true = True
+        answers = iter([True, True, False])     # at start, before the probe, after it
         self.start(lambda: next(answers), element={'name': 'Ready'})
         self.assertEqual(self.ended()['result'], 'observation_denied')
-        self.found.assert_not_called()
+        self.found.assert_called_once()
+
+    def test_a_failed_element_probe_is_unavailable_even_for_absent(self):
+        self.found.side_effect = control.MirrorError('unavailable', 'child died')
+        for absent in (False, True):
+            with self.subTest(absent=absent):
+                self.start(element={'name': 'Ready'}, absent=absent)
+                self.assertEqual(self.ended()['result'], 'unavailable')
+
+    def test_accessibility_is_switched_on_by_start_and_only_for_an_element(self):
+        self.start(layer='panel')
+        watch.cancel('test')
+        self.enabled.assert_not_called()
+        threads = []
+        self.enabled.side_effect = lambda: threads.append(threading.current_thread())
+        self.start(element={'name': 'Ready'})
+        watch.cancel('test')
+        self.assertEqual(threads, [threading.current_thread()])
+        before = self.record()
+        self.enabled.side_effect = control.MirrorError('unavailable', 'no bus')
+        self.refused('unavailable', element={'name': 'Ready'})
+        self.assertEqual(self.record(), before)     # no slot taken
+        self.enabled.reset_mock()
+        self.start(lambda: False, element={'name': 'Ready'})
+        self.assertEqual(self.ended()['result'], 'observation_denied')
+        self.enabled.assert_not_called()
+
+    def test_every_way_to_stop_reaps_a_stuck_child(self):
+        children = []
+
+        def spawn():
+            children.append(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+            return children[-1]
+
+        self.found.side_effect = REAL_ASK
+        self.enterContext(patch.object(a11y_probe, '_spawn', spawn))
+        stops = {
+            'mcp cancel': lambda: self.call(action='cancel'),
+            'control off': lambda: control.set_owner('off', 'human'),
+            'server exit': watch.stop_for_exit,
+            'slot reused': lambda: (watch.cancel('test'), self.start(layer='panel')),
+        }
+        for how, stop in stops.items():
+            for absent in (False, True):
+                with self.subTest(how=how, absent=absent):
+                    children.clear()
+                    mine = self.start(element={'name': 'Ready'}, absent=absent)
+                    thread = watch.MINE[2]
+                    self.until(lambda: children)
+                    stop()
+                    thread.join(1)
+                    self.assertFalse(thread.is_alive())
+                    self.assertEqual(len(children), 1)
+                    self.assertIsNotNone(children[0].returncode)
+                    self.assertEqual(self.audited('watch-end')[-1]['result'], 'cancelled')
+                    self.assertEqual(self.record()['id'] == mine['id'], how != 'slot reused')
+                    watch.cancel('test')
 
     def test_cancel_during_a_blocked_probe_wins(self):
         entered, release = threading.Event(), threading.Event()
