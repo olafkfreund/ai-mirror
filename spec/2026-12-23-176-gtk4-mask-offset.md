@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 176
 intent: intent/2026-12-23-176-gtk4-mask-offset.md
 ---
