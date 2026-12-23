@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 164
 intent: intent/2026-12-23-164-atspi-timeout.md
 ---
