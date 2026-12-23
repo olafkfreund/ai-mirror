@@ -128,13 +128,17 @@ Revert the merge commit and bump the input again. No state or configuration chan
 
 ## Deviations
 
-None yet.
+- Step 2: all its tests are in `tests/test_unreadable.py`, which already has nested nodes, failing reads and process ids.
 
 ## Evidence
 
 - 1: `python3 -m unittest test_capture_password test_masking test_capture_seam test_point test_preview_mask` → 112 passed (Codex wrote it, the manager reran it)
 - 1 red: `python3 -m unittest test_capture_password` (new tests, code before the fix) → 10 failures, each `'hidden' != 'not_checked'`
 - O1: `python3 -m unittest test_capture_password` → added, moved and removed give `not_checked` in screenshot, comparison and OCR, every pixel of both looks black
+- 2: `python3 -m unittest test_capture_password test_unreadable test_a11y_collection test_a11y_password test_gtk4_bounds` → 95 passed (Codex wrote it, the manager reran it)
+- 2 red: the same command (new tests, code of step 1) → 6 failures, each `'none' != 'not_checked'`
+- O2: `python3 -m unittest test_unreadable` → level 65 gives `not_checked`, level 64 is found and gives `hidden`
+- O4: `python3 -m unittest test_unreadable` → `tree` and `find` return the same, with 0 child reads at the limit
 
 ## Review triage
 

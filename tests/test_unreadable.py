@@ -173,8 +173,26 @@ def other():
         Node('frame', '', pid=200, children=[Node('push button', 'Refresh', pid=200, actions=['click'])])])
 
 
+def nested(node, level):
+    # The frame's immediate content starts at level 2.
+    for _ in range(2, level):
+        node = Node('panel', children=[node])
+    return node
+
+
 class Walks(Desk):
     """O1, O2 and O6: tree and find, by the plain walk and by both kinds of collection search."""
+
+    def test_tree_and_find_leave_children_at_the_depth_limit_unread(self):
+        for depth in (2, 64):
+            with self.subTest(depth=depth):
+                edge = Node('label', 'Edge', children=[Node('label', 'Edge child')], fail={'count': ALWAYS})
+                self.desk(self.app(nested(edge, depth)))
+                reply = a11y.tree(depth=depth) if depth == 2 else a11y.find(name='Edge')
+                names = [row['name'] for row in reply['nodes']]
+                self.assertEqual(names, ['Mail', 'Mail', 'Edge'] if depth == 2 else ['Edge'])
+                self.assertNotIn('unreadable', reply)
+                self.assertEqual(edge.child_reads, 0)
 
     def everything(self, *apps, kind=Atspi, **kwargs):
         """The replies an agent could get; fresh fakes are the caller's job when `fail` is a list."""
@@ -550,6 +568,30 @@ class Mask(Desk):
     def status(self, rect=RECT):
         with patch.object(mask, '_a11y_enabled', return_value=True), patch.object(mask, 'MAX_SECONDS', 5):
             return mask.password_boxes(rect)[1]
+
+    def test_password_search_at_the_depth_limit(self):
+        for role, depth, status in (('password text', 65, 'not_checked'), ('label', 65, 'not_checked'),
+                                    ('password text', 64, 'hidden'), ('label', 64, 'none')):
+            with self.subTest(role=role, depth=depth):
+                self.desk(self.app(nested(Node(role, bounds=(5, 5, 50, 20)), depth)))
+                self.assertEqual(self.status(), status)
+
+    def test_deep_window_elsewhere_is_not_entered(self):
+        self.rows.append({**self.rows[0], 'address': '0xb', 'pid': 300, 'title': 'Other', 'at': [1000, 0]})
+        self.desk(self.app(), self.app(nested(Node('label'), 65), title='Other', pid=300))
+        self.assertEqual(self.status(), 'none')
+        self.assertEqual(self.frame.child_reads, 0)
+
+    def test_depth_limit_uses_the_covered_window_even_when_application_pid_is_elsewhere(self):
+        self.rows.append({**self.rows[0], 'address': '0xb', 'pid': 300, 'title': 'Other', 'at': [1000, 0]})
+        for pid in (100, 300):
+            for fail in (None, {'count': ALWAYS}):
+                with self.subTest(app_pid=pid, fail=fail):
+                    edge = Node('panel', fail=fail, children=[] if fail else [Node('label')])
+                    app = self.app(nested(edge, 64))
+                    app.pid = pid
+                    self.desk(app)
+                    self.assertEqual(self.status(), 'not_checked')
 
     def test_o5_each_failed_read_under_the_capture_is_not_checked(self):
         password = lambda **kwargs: Node('password text', 'Account', bounds=(5, 5, 50, 20), **kwargs)

@@ -177,7 +177,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
     frame_state: tuple[str, dict | None] = ('none', None)
 
     skip_children = set()
-    missed = a11y.Missed()
+    missed = a11y.Missed(depth=True)
     pids: dict[str, int | None] = {}
     toolkits = a11y.Toolkits()
     out_of_time = []
@@ -246,7 +246,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
     except (a11y._WalkStopped, MirrorError, OSError):
         return boxes, 'not_checked'
 
-    if incomplete or unplaceable or out_of_time or not all(elsewhere(app) for app in missed.apps):
+    if incomplete or unplaceable or out_of_time or missed.cut or not all(elsewhere(app) for app in missed.apps):
         return boxes, 'not_checked'
     # An app without an accessibility tree yields no frame to inspect: that is not "no password".
     if require_window and not matched:
