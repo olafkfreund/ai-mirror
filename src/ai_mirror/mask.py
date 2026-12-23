@@ -191,7 +191,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
 
     def elsewhere(app) -> bool:
         """Whether this application surely has no window under the capture, so that its failed read does not matter."""
-        known = pids.get(app, {None}) | {a11y._pid(acc) for owner, acc in missed.dropped if owner == app}
+        known = pids.get(app, {None}) | {pid for owner, pid in missed.dropped if owner == app}
         rows = [w for w in all_windows if w.get('pid') in known]
         return None not in known and known == {w['pid'] for w in rows} \
             and not any(_win_key(w) in covered_keys for w in rows)
@@ -251,7 +251,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
     except (a11y._WalkStopped, MirrorError, OSError):
         return boxes, 'not_checked'
 
-    if incomplete or unplaceable or out_of_time or missed.cut or not all(elsewhere(app) for app in missed.apps):
+    if incomplete or unplaceable or out_of_time or missed.cut or not all(elsewhere(app) for app in set(missed.apps)):
         return boxes, 'not_checked'
     # An app without an accessibility tree yields no frame to inspect: that is not "no password".
     if require_window and not matched:

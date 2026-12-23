@@ -166,7 +166,7 @@ class Missed:
     def __init__(self, depth=False):
         self.apps, self.app = [], None
         self.cut = False if depth else None
-        self.dropped = []       # (application, node) that a walk leaves out: its state cannot be read
+        self.dropped = []       # (application, process id) of a node left out: its state cannot be read
 
 
 _missed = ContextVar('a11y_missed', default=None)
@@ -445,7 +445,7 @@ def _showing(acc, Atspi) -> bool:
     if state_set is None:
         missed = _missed.get()
         if missed is not None:
-            missed.dropped.append((missed.app, acc))
+            missed.dropped.append((missed.app, _pid(acc)))
         return False
     return _call(lambda: state_set.contains(Atspi.StateType.SHOWING), True)
 

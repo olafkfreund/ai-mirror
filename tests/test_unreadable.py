@@ -666,6 +666,14 @@ class Mask(Desk):
                     self.assertEqual(self.status(), 'none')
                 failing.assert_called()
 
+    def test_many_unreadable_windows_ask_for_each_process_once(self):
+        self.rows.append({**self.rows[0], 'address': '0xb', 'pid': 300, 'title': 'Other', 'at': [1000, 0]})
+        self.desk(Node('application', 'Slow', pid=300, children=[
+            Node('frame', 'Other', pid=300, fail={'state': ALWAYS}) for _ in range(40)]))
+        with patch.object(a11y, '_pid', wraps=a11y._pid) as asked:
+            self.assertEqual(self.status(), 'none')
+        self.assertEqual(asked.call_count, 41)
+
     def test_o5_a_window_placed_without_a_process_id_is_never_outside(self):
         # The title belongs to a window outside the capture, the password field to one inside.
         self.rows[0].update(title='Sign in - A')
