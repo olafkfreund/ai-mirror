@@ -151,3 +151,6 @@ Revert the merge commit and bump the input again. No state or configuration chan
 - codex r1 F4 step 3 could pass on a timeout without reaching level 64 => fixed (plan/2026-12-23-178-mask-changed-during-capture.md)
 - codex r1 F5 `find` was not checked for extra reads => fixed (plan/2026-12-23-178-mask-changed-during-capture.md)
 - codex r1 F6 an existing test expects `hidden` for a moved field => fixed (plan/2026-12-23-178-mask-changed-during-capture.md)
+- claude-diff r1: 2 findings
+- claude-diff r1 F1 `cut` is one flag for the whole walk, not one per application => rejected: this is the approved design, and the stricter one
+- claude-diff r1 F2 a child count that cannot be read sets `cut` and is also recorded as a failed read => rejected: both give `not_checked`
