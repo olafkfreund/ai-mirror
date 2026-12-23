@@ -132,7 +132,9 @@ None yet.
 
 ## Evidence
 
-None yet.
+- 1: `python3 -m unittest test_capture_password test_masking test_capture_seam test_point test_preview_mask` → 112 passed (Codex wrote it, the manager reran it)
+- 1 red: `python3 -m unittest test_capture_password` (new tests, code before the fix) → 10 failures, each `'hidden' != 'not_checked'`
+- O1: `python3 -m unittest test_capture_password` → added, moved and removed give `not_checked` in screenshot, comparison and OCR, every pixel of both looks black
 
 ## Review triage
 

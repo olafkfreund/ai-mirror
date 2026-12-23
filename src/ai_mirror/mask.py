@@ -256,10 +256,10 @@ def password_boxes(rect: tuple[int, int, int, int], *,
 
 def after_capture(rect, boxes, status, *, window=None, deadline=None):
     after, second = password_boxes(rect, window=window, deadline=deadline)
-    if not boxes and after:
-        return after, 'not_checked'
     combined = boxes + after
-    if 'not_checked' in (status, second):
+    before_boxes = {_clip(box, rect) for box in boxes} - {None}
+    after_boxes = {_clip(box, rect) for box in after} - {None}
+    if 'not_checked' in (status, second) or before_boxes != after_boxes:
         return combined, 'not_checked'
     return combined, 'hidden' if combined else 'none'
 
