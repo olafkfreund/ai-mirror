@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 176
 spec: spec/2026-12-23-176-gtk4-mask-offset.md
 # coders: none. The steps are sequential in the same files, so the manager does them.
