@@ -189,3 +189,8 @@ Revert the merge commit and bump the input again. No state or configuration chan
 - codex r1 F2 [blocker] The plan does not say that the toolkit is read from the application's root => fixed (plan/2026-12-23-176-gtk4-mask-offset.md)
 - codex r1 F3 [blocker] A field that appears or moves during the capture, or lies deeper than 64 levels, can be missed under `hidden` => rejected: true and reproduced, but older than this task and outside O2, which is about placing a field that was found; `docs/usage.md:227` says others may be missed; the owner decides on a separate issue
 - codex r1 F4 The unchanged boxes of Qt, Chromium and Firefox have no exact check => fixed (plan/2026-12-23-176-gtk4-mask-offset.md)
+- codex-diff r1: 4 findings
+- codex-diff r1 F1 [blocker] The live evidence is a summary without its output => fixed (the PR description holds the full output and the tested commit)
+- codex-diff r1 F2 The private-bus test cannot tell the application from its frame => fixed (e7d8e5e)
+- codex-diff r1 F3 Several password fields paint the same window several times => fixed (e7d8e5e)
+- codex-diff r1 F4 A GTK version of thousands of digits ends the walk => fixed (e7d8e5e)
