@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 179
 spec: spec/2026-12-23-179-failed-read-other-process.md
 tiers:
