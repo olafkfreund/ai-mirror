@@ -129,6 +129,15 @@ class FakeAccessible:
         self._component = FakeComponent(bounds, on_focus=lambda: self.states.add('focused'))
         self._action = FakeAction(actions) if actions else None
 
+    # libatspi answers for an application's root only; FakeAtspi gives its applications this.
+    toolkit = None
+
+    def get_toolkit_name(self):
+        return self.toolkit[0]
+
+    def get_toolkit_version(self):
+        return self.toolkit[1]
+
     def get_role_name(self):
         return self._role
 
@@ -170,6 +179,8 @@ class FakeAtspi:
     CoordType = _CoordType
 
     def __init__(self, apps):
+        for app in apps:
+            app.toolkit = getattr(app, 'toolkit', None) or ('gtk', '3.24.52')
         self._desktop = FakeAccessible('desktop frame', children=apps)
 
     def get_desktop(self, _index):

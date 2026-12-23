@@ -362,6 +362,20 @@ def _state_names(acc, Atspi) -> list | None:
             if _call(lambda s=s: state_set.contains(getattr(Atspi.StateType, s.upper().replace('-', '_'))), False)]
 
 
+def toolkit(app) -> str:
+    """'gtk4', 'other' or 'unknown', from an application's root: libatspi answers for no other node.
+
+    GTK4 loses the padding and border of every parent in the positions it reports (#176).
+    """
+    name = (_call(lambda: app.get_toolkit_name()) or '').strip().lower()
+    if name != 'gtk':
+        return 'other' if name else 'unknown'       # (libatspi hides a failed read as '')
+    major = (_call(lambda: app.get_toolkit_version()) or '').split('.')[0]
+    if not (major.isascii() and major.isdigit()):
+        return 'unknown'
+    return 'gtk4' if int(major) >= 4 else 'other'
+
+
 def _node(acc, node_id: str, Atspi, value: bool = True, origin=None, role=None) -> dict:
     """`role` is the walk's answer, which also decided whether it went below this node; None reads it here."""
     role = _role(acc) if role is None else role
