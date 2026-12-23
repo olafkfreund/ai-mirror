@@ -342,6 +342,11 @@ on the host at a time; a second `start` gets `busy`. It only observes: no
 grant, no input and no captures. A private window's title never confirms a
 `window_title` watch.
 
+An `element` watch looks from a short-lived child process, so it does not slow
+or cut short an `a11y_find` made meanwhile. Starting the child adds about a
+quarter of a second to each look, and an `element` watch shorter than about
+0.3 s ends as `not_confirmed`.
+
 `action: "status"` reads the current or last watch, and `action: "cancel"` ends
 it. Once `phase` is `ended`, `result` is one of `confirmed`, `not_confirmed`
 (it did not hold in time), `cancelled`, `observation_denied` or `unavailable`
