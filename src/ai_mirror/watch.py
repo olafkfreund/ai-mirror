@@ -157,13 +157,16 @@ def start(args: dict, *, can_observe) -> dict:
     value, timeout = spec[kind], spec['timeout']
     label = ' '.join(value.values()) if isinstance(value, dict) else str(value)
     cancel = threading.Event()
+    busy = MirrorError('busy', 'another watch is running; cancel it or wait for it to end')
     if kind == 'element' and can_observe():
+        if not _free(_load()):
+            raise busy      # before switching anything on; checked again under the lock
         # Here, not in the watch thread: it can take seconds, and exit restores what it switched on.
         a11y.ensure_enabled()
     with control.locked('watch'):
         previous = _load()
         if not _free(previous):
-            raise MirrorError('busy', 'another watch is running; cancel it or wait for it to end')
+            raise busy
         last = previous.get('last')
         if previous.get('phase') == 'ended':
             last = {key: previous.get(key) for key in ('id', 'kind', 'result', 'ended_at')}

@@ -155,7 +155,9 @@ Revert the PR. No state, schema or configuration changes.
 
 ## Deviations
 
-None yet.
+- Step 2: `watch.start` also checks for a busy slot before the accessibility
+  setup, so a refused start switches nothing on (Codex diff review F1). The check
+  under the lock stays.
 
 ## Evidence
 

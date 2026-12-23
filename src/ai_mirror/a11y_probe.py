@@ -45,11 +45,11 @@ def ask(value: dict, budget: float, stopped) -> bool:
             child.kill()    # does nothing once the child has been reaped
     try:
         reply = json.loads(out)
-        found, complete = reply['found'], reply['complete']
-    except (ValueError, KeyError, TypeError):
-        found = complete = None
-    if child.returncode == 0 and type(found) is bool and type(complete) is bool and (found or complete):
-        return found
+    except ValueError:
+        reply = None
+    if (child.returncode == 0 and isinstance(reply, dict) and reply.keys() == {'found', 'complete'}
+            and all(type(flag) is bool for flag in reply.values()) and any(reply.values())):
+        return reply['found']
     if time.monotonic() >= deadline or stopped():
         return False
     raise MirrorError('unavailable', 'accessibility search failed or was incomplete')

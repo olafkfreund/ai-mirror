@@ -51,6 +51,7 @@ class Probe(Base):
         for code in ('print(\'{"found": false, "complete": false}\')', 'raise SystemExit(3)', 'pass', 'print("no")',
                      'print("[]")', 'print("null")', 'print(\'{"found": false}\')', 'print(\'{"complete": true}\')',
                      'print(\'{"found": 0, "complete": 1}\')',
+                     'print(\'{"found": false, "complete": true, "error": true}\')',
                      'print(\'{"found": false, "complete": true}\', flush=True); raise SystemExit(1)'):
             with self.subTest(code=code), self.assertRaises(control.MirrorError) as caught:
                 self.ask(code)

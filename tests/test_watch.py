@@ -149,6 +149,8 @@ class Watch(Base):
         self.start(layer='panel')
         before = self.record()
         self.refused('busy', window_class='foot')
+        self.refused('busy', element={'name': 'Ready'})
+        self.enabled.assert_not_called()    # a refused start must not switch accessibility on
         self.assertEqual(self.record(), before)
 
     def test_timeout_default_and_clamp(self):
