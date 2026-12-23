@@ -35,7 +35,7 @@ which. The black box over a password field can therefore miss it while the captu
 
 Approved decisions carried from the spec:
 
-- **Toolkit.** `a11y.toolkit(acc)` answers `gtk4`, `other` or `unknown`. `gtk4`: the name is `gtk` in any
+- **Toolkit.** `a11y.toolkit(app)`, given the application's root and never a control, answers `gtk4`, `other` or `unknown`. `gtk4`: the name is `gtk` in any
   letter case and the major version is 4 or higher. An empty or failed name is `unknown`. So is `gtk` with
   a version that is empty, failed or not a number. GTK3 and every other name is `other`.
 - **Mask.** A showing password field of a `gtk4` or `unknown` application hides the part of its window
@@ -55,27 +55,34 @@ Not in this plan: correcting GTK4 positions, and a report to GTK (the owner's to
 | Outcome | Proven by | When |
 |---|---|---|
 | O1 no pixel of the zenity password field is visible in a capture | step 2 tests, step 6 live pixel check | pre-merge |
-| O2 `hidden` is never reported when the field cannot be placed reliably, except the accepted gap | step 1, 2 and 4 tests | pre-merge |
+| O2 a capture never reports `hidden` when it cannot place the password field reliably, except the accepted gap | step 1, 2 and 4 tests | pre-merge |
 | O3 GTK3, Qt, Chromium and Firefox fields are covered as before, with no larger area | step 2 tests, step 6 live check of each | pre-merge |
 | O4 an agent is told that a GTK4 position may be off | step 3 tests, step 6 live reply | pre-merge |
 
 ## Steps
 
-1. `src/ai_mirror/a11y.py`, next to `_node` (line 365): add `toolkit(acc)`. Read
-   `acc.get_toolkit_name` and `acc.get_toolkit_version` through `_call`, so the walk's time limit applies.
+1. `src/ai_mirror/a11y.py`, next to `_node` (line 365): add `toolkit(app)`. Read
+   `app.get_toolkit_name` and `app.get_toolkit_version` through `_call`, so the walk's time limit applies.
+   libatspi documents both as working on application roots only. Every caller therefore keeps the level 0
+   accessible that `_walk` yields and passes that one, never the control it is looking at.
    New `tests/test_gtk4_bounds.py`: `GTK` 4.24.1, `gtk` 3.24, `Qt`, `Gecko`, `Chromium`, empty name, raising
    name, `GTK` with empty, raising and non-numeric version.
    → verify by `python3 -m unittest discover -s tests -p 'test_gtk4_bounds.py'`; red first: no such function.
    Deps: none
    Traps: libatspi hides failures as `''` or `None` (#172), so neither may become `other`. The fakes in
-   `tests/` have no toolkit methods and would all read as `unknown`: give `FakeAccessible` a GTK3 default.
+   `tests/` have no toolkit methods and would all read as `unknown`: give the fake application roots a GTK3
+   default, and make the methods raise on every other fake, so a read from a control fails a test.
    Skills: none
 2. `src/ai_mirror/mask.py:206-215`, inside `password_boxes`: when the field's application is not `other`,
    add the window's intersection with `rect` as the box, and set `unplaceable` when `_place_box` refuses or the
    reported box reaches past the window's right or bottom edge. Keep one answer per application in a dict,
-   as `pids` does. Tests in `tests/test_capture_password.py`: the zenity geometry (window 1100,576 361x314,
+   as `pids` does. Add the window's box before the toolkit is read, and replace it by the placed box only once
+   the answer is `other`: a read that uses up the time limit ends the walk, and the window must stay hidden.
+   Tests in `tests/test_capture_password.py`: the zenity geometry (window 1100,576 361x314,
    field reported at 100,147 168x34) hides the whole window with `hidden`; a reported box outside `rect`; one past the
-   edge; no component; `unknown`; two fields in one window; GTK3 gives today's exact box.
+   edge; no component; `unknown`; two fields in one window; a toolkit read that crosses the time limit, which
+   gives the window's box and `not_checked`. The existing exact-box test runs for GTK3, Qt, Chromium and
+   Firefox roots and keeps its box and status.
    → verify by `python3 -m unittest discover -s tests -p 'test_capture_password.py'`; red first: the
    zenity case returns the 168x34 box.
    Deps: 1
@@ -87,7 +94,7 @@ Not in this plan: correcting GTK4 positions, and a report to GTK (the owner's to
    bounds, and `interactive_in` (830) to marks; one toolkit read per application in each walk.
    `src/ai_mirror/api.py:753`: `point` passes the field on when `source` is `a11y`. Tests in
    `tests/test_gtk4_bounds.py` and `tests/test_point.py`: present for `gtk4` and `unknown`, absent for `other`, absent
-   on a row without bounds, and one read per application.
+   on a row without bounds, absent on marks and points found by OCR, and one read per application.
    → verify by `python3 -m unittest discover -s tests -p 'test_gtk4_bounds.py'` and `-p 'test_point.py'`.
    Deps: 1
    Traps: a withheld application or window returns no row fields: do not read its toolkit. Marks are written
@@ -95,12 +102,13 @@ Not in this plan: correcting GTK4 positions, and a report to GTK (the owner's to
    Skills: none
 4. `tests/atspi_fake.py` and `tests/check_atspi_failures.py`: the fake application answers `ToolkitName` and
    `Version`. Add one that never answers `ToolkitName` and one that answers with an error; both must read as `unknown` with the
-   real libatspi, and `GTK` 4.24.1 as `gtk4`.
+   real libatspi, and `GTK` 4.24.1 as `gtk4`. Assert that the requests reached the application's root when a
+   control is the first match in a fresh process.
    → verify by `bash tests/check_atspi_failures.sh` (about 35 s; parts run side by side already).
    Deps: 1
    Traps: private D-Bus only, never the desktop. Put the new cases in the shortest part so the total stays level.
    Skills: none
-5. `docs/usage.md:222-233`, the `a11y_find`, `a11y_tree`, `screenshot` and `point` entries,
+5. `docs/usage.md:222-233` and the entries for `screenshot` (191), `a11y_tree` and `a11y_find` (197-198) and `point` (385),
    `src/ai_mirror/gotchas.md`, and one line under the invariants in `AGENTS.md`: the hidden GTK4 window,
    `bounds_approximate`, and the popover gap.
    → verify by reading the diff, and the full unit suite (some tests read the docs).
@@ -112,8 +120,9 @@ Not in this plan: correcting GTK4 positions, and a report to GTK (the owner's to
    a. zenity username and password dialog: `screenshot` by area and by window, and a comparison capture. Every pixel of
       the window's area is black, the status is `hidden`, `ocr` returns no text from it, and `a11y_find` carries
       `bounds_approximate`.
-   b. one password field each in GTK3, Qt, Chromium and Firefox: the box and status equal those of the
-      deployed version, and the field is black.
+   b. one password field each in GTK3, Qt, Chromium and Firefox, in a test window with a plain light background:
+      the field is black, and the black pixels are the same rectangle as with the deployed version. Replies do
+      not contain the box, so the script measures it from the pixels.
    c. capture time with a password field on screen, 20 captures each, deployed version against branch.
       Pass: the median is at most 10 % slower.
    → verify by a script that reads the PNG pixels and prints one line per case, not by eye.
@@ -150,4 +159,8 @@ None yet.
 
 ## Review triage
 
-Plan review pending.
+- codex r1: 4 findings
+- codex r1 F1 [blocker] A toolkit read that uses up the time limit leaves the password window unpainted => fixed (plan/2026-12-23-176-gtk4-mask-offset.md)
+- codex r1 F2 [blocker] The plan does not say that the toolkit is read from the application's root => fixed (plan/2026-12-23-176-gtk4-mask-offset.md)
+- codex r1 F3 [blocker] A field that appears or moves during the capture, or lies deeper than 64 levels, can be missed under `hidden` => rejected: true and reproduced, but older than this task and outside O2, which is about placing a field that was found; `docs/usage.md:227` says others may be missed; the owner decides on a separate issue
+- codex r1 F4 The unchanged boxes of Qt, Chromium and Firefox have no exact check => fixed (plan/2026-12-23-176-gtk4-mask-offset.md)
