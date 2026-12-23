@@ -166,6 +166,7 @@ class Missed:
     def __init__(self, depth=False):
         self.apps, self.app = [], None
         self.cut = False if depth else None
+        self.dropped = []       # (application, node) that a walk leaves out: its state cannot be read
 
 
 _missed = ContextVar('a11y_missed', default=None)
@@ -442,6 +443,9 @@ def _node(acc, node_id: str, Atspi, value: bool = True, origin=None, role=None) 
 def _showing(acc, Atspi) -> bool:
     state_set = _state_set(acc, Atspi)
     if state_set is None:
+        missed = _missed.get()
+        if missed is not None:
+            missed.dropped.append((missed.app, acc))
         return False
     return _call(lambda: state_set.contains(Atspi.StateType.SHOWING), True)
 

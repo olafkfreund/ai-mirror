@@ -178,7 +178,7 @@ def password_boxes(rect: tuple[int, int, int, int], *,
 
     skip_children = set()
     missed = a11y.Missed(depth=True)
-    pids: dict[str, int | None] = {}
+    pids: dict[str, set[int | None]] = {}       # of each application and of its windows (#179)
     toolkits = a11y.Toolkits()
     out_of_time = []
     matched = []
@@ -191,8 +191,10 @@ def password_boxes(rect: tuple[int, int, int, int], *,
 
     def elsewhere(app) -> bool:
         """Whether this application surely has no window under the capture, so that its failed read does not matter."""
-        rows = [w for w in all_windows if pids.get(app) is not None and w.get('pid') == pids[app]]
-        return bool(rows) and not any(_win_key(w) in covered_keys for w in rows)
+        known = pids.get(app, {None}) | {a11y._pid(acc) for owner, acc in missed.dropped if owner == app}
+        rows = [w for w in all_windows if w.get('pid') in known]
+        return None not in known and known == {w['pid'] for w in rows} \
+            and not any(_win_key(w) in covered_keys for w in rows)
 
     try:
         for node_id, acc, level, Atspi, withheld, _origin, role in a11y._walk(
@@ -204,15 +206,18 @@ def password_boxes(rect: tuple[int, int, int, int], *,
             if level == 0:
                 toolkits.roots[node_id] = acc
                 app_name = (a11y._call(acc.get_name, '') or '').strip()
-                app_pid = pids[node_id] = a11y._pid(acc)
+                app_pid = a11y._pid(acc)
+                pids[node_id] = {app_pid}
                 frame_state = ('none', None)
                 continue
             if level == 1:
+                pid = a11y._pid(acc)
+                pids[node_id.partition('.')[0]].add(pid)
                 if withheld:
                     frame_state = ('outside', None)
                     continue
                 frame_name = (a11y._call(acc.get_name, '') or '').strip()
-                pid = a11y._pid(acc) or app_pid
+                pid = pid or app_pid
                 frame_state = _match_window(pid, app_name, frame_name, covered_keys, all_windows)
                 if frame_state[0] == 'outside' and not any(pid and w.get('pid') == pid for w in all_windows):
                     incomplete = True       # placed by title or class alone, which another window can share
