@@ -59,7 +59,8 @@ class Tree:
         node, args = self.nodes[path], args.unpack()
         kind = {'GetRole': 'role', 'GetState': 'state', 'GetChildAtIndex': 'child', 'GetText': 'text'}.get(method)
         if method == 'Get':
-            kind = {'Name': 'name', 'ChildCount': 'count', 'Parent': 'parent', 'Description': 'description'}.get(args[1])
+            kind = {'Name': 'name', 'ChildCount': 'count', 'Parent': 'parent', 'Description': 'description',
+                    'ToolkitName': 'toolkit', 'Version': 'version'}.get(args[1])
         self.calls.append((node.get('name', ''), kind or method))
         how = self.how(path, kind)
         if how == 'mute':
@@ -72,6 +73,8 @@ class Tree:
         if method == 'Get':
             value = {'name': lambda: GLib.Variant('s', node.get('name', '')),
                      'description': lambda: GLib.Variant('s', ''),
+                     'toolkit': lambda: GLib.Variant('s', node.get('toolkit', ['gtk'])[0]),
+                     'version': lambda: GLib.Variant('s', node.get('toolkit', ['', '3.24.52'])[1]),
                      'count': lambda: GLib.Variant('i', len(node['paths'])),
                      'parent': lambda: GLib.Variant('(so)', (me, node['parent']))}.get(
                          kind, lambda: GLib.Variant('i', len(node.get('text', ''))))()
