@@ -632,6 +632,48 @@ class Mask(Desk):
                 self.desk(self.app(), Node('application', 'Slow', pid=300, fail={fail: ALWAYS}, children=[Node('frame')]))
                 self.assertEqual(self.status(), 'none')
 
+    def test_a_failed_read_counts_when_only_the_application_process_is_elsewhere(self):
+        self.rows.append({**self.rows[0], 'address': '0xb', 'pid': 300, 'title': 'Other', 'at': [1000, 0]})
+
+        def password(**fail):
+            return Node('password text', 'Account', bounds=(5, 5, 50, 20), fail=fail)
+        for label, content, fail, status in (
+                ('nothing', password(), {}, 'hidden'),
+                ('role', password(role=ALWAYS), {}, 'not_checked'),
+                ('state', password(state=ALWAYS), {}, 'not_checked'),
+                ('children', Node('panel', children=[password()], fail={'count': ALWAYS}), {}, 'not_checked'),
+                ('child', Node('panel', children=[password()], fail={'child': ALWAYS}), {}, 'not_checked'),
+                ('window title', password(), {'name': ALWAYS}, 'not_checked'),
+                ('window role', password(), {'role': ALWAYS}, 'not_checked'),
+                ('window state', password(), {'state': ALWAYS}, 'not_checked'),
+                ('window title and process', password(), {'name': ALWAYS, 'pid': ALWAYS}, 'not_checked')):
+            for more in ([], [Node('frame', 'Other', pid=300)]):
+                with self.subTest(label=label, windows=1 + len(more)):
+                    app = self.app(content, frame_fail=fail)
+                    app.pid = 300
+                    app.children.extend(more)
+                    self.desk(app)
+                    self.assertEqual(self.status(), status)
+
+    def test_a_failed_read_in_a_second_window_elsewhere_does_not_matter(self):
+        self.rows.extend({**self.rows[0], 'address': f'0x{pid}', 'pid': pid, 'title': str(pid), 'at': [1000, 0]}
+                         for pid in (300, 400))
+        for read, getter in (('name', 'get_name'), ('state', 'get_state_set')):
+            with self.subTest(read=read):
+                second = Node('frame', '400', pid=400, fail={read: ALWAYS})
+                self.desk(Node('application', 'Slow', pid=300, children=[Node('frame', '300', pid=300), second]))
+                with patch.object(second, getter, wraps=getattr(second, getter)) as failing:
+                    self.assertEqual(self.status(), 'none')
+                failing.assert_called()
+
+    def test_many_unreadable_windows_ask_for_each_process_once(self):
+        self.rows.append({**self.rows[0], 'address': '0xb', 'pid': 300, 'title': 'Other', 'at': [1000, 0]})
+        self.desk(Node('application', 'Slow', pid=300, children=[
+            Node('frame', 'Other', pid=300, fail={'state': ALWAYS}) for _ in range(40)]))
+        with patch.object(a11y, '_pid', wraps=a11y._pid) as asked:
+            self.assertEqual(self.status(), 'none')
+        self.assertEqual(asked.call_count, 41)
+
     def test_o5_a_window_placed_without_a_process_id_is_never_outside(self):
         # The title belongs to a window outside the capture, the password field to one inside.
         self.rows[0].update(title='Sign in - A')
