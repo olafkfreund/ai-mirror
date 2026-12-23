@@ -97,11 +97,20 @@ Revert the merge commit and bump the input again. No state or configuration chan
 
 ## Deviations
 
-None yet.
+- Step 1: `dropped` holds `(application, process id)` instead of `(application, node)`, so the id is read once and within the time limit of the walk, and each
+  application is judged once. This came out of the diff review.
+- Step 2: 125 samples per version instead of 200, because the script stops after 75 seconds. libatspi asks for the role again only sometimes, so each version also
+  counted that it reached the last control: once in every sample. It was timed before the fix from the diff review, which only changes
+  what happens after a failed read.
 
 ## Evidence
 
-None yet.
+- 1: `python3 -m unittest` over all `tests/test_*.py`, in four parts → 1318 passed
+- 1 red: `python3 -m unittest test_unreadable` (new tests, code before the fix) → 16 failures, each `'none' != 'not_checked'`
+- 2: `time.py` on a private D-Bus, 20 applications, 125 samples per version → median 291.8 ms before, 288.7 ms after (-1.1 %), every sample reached the last control
+- O1: `python3 -m unittest test_unreadable` → eight kinds of failed read give `not_checked`, with one and with two windows
+- O2: `python3 -m unittest test_unreadable` → a failed title or state of a second window elsewhere, and the older cases, stay `none`
+- O3: `bash tests/check_atspi_failures.sh` → exit 0, 0 failed in all four parts
 
 ## Review triage
 
@@ -109,3 +118,5 @@ None yet.
 - codex r1 F1 [blocker] a covered window whose state cannot be read is dropped by the walk, so its process is never counted => fixed (spec/2026-12-23-179-failed-read-other-process.md)
 - codex r1 F2 the timing could compare two runs that were both cut short => fixed (plan/2026-12-23-179-failed-read-other-process.md)
 - codex r1 F3 the test for a window elsewhere could pass without the failing read => fixed (plan/2026-12-23-179-failed-read-other-process.md)
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 many unreadable windows of one application cause quadratic process lookups after the time limit => fixed (e905bee)
