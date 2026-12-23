@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 172
 intent: intent/2026-12-23-172-unreadable-private.md
 ---
@@ -45,12 +45,21 @@ is the same property read through Gio's D-Bus client.
    process, made on first use and made again if it has closed. The address comes
    from `AT_SPI_BUS_ADDRESS` or `org.a11y.Bus`, the same places libatspi uses. It
    never starts a service. If the connection fails, the title is `None`.
+   Finding the address, connecting and signing in share the same time limit and
+   are cancelled at its end, so a bus that hangs cannot hold up a capture.
 3. **`_role(acc)`** returns the role name, or `None` when the read fails or gives
-   an empty or `invalid` role.
+   an empty or `invalid` role. **The walk reads a role once** and hands it to its
+   caller with the node. Today the walk and its caller each read it, so an
+   application that recovers in between could have its text withheld but its
+   children read, or the reverse.
 4. **A walk records failed reads** of a role, title, state, child count, child,
-   parent or index, with the application they belong to. Ordinary control names
-   are not checked: they decide nothing about privacy, and the check would cost
-   one read for each unnamed control.
+   parent or index, with the application they belong to. A parent of `None`
+   before the application is reached is a failed read too: libatspi gives it for a
+   malformed reply (`atspi-accessible.c:433`).
+5. **Names of ordinary controls** decide nothing about privacy, and checking them
+   all would add about 230 ms to a 1 s walk (600 unnamed controls). They are
+   checked in one case: when a lookup by name is about to report that a control
+   is absent.
 
 ### What each caller does with a failed read
 
@@ -59,20 +68,24 @@ is the same property read through Gio's D-Bus client.
 | `_walk_desktop`, both paths: application name, window title | walks into it | yields it as withheld (`unreadable`), does not walk into it |
 | `_walk_desktop`, `_walk_subtree`: role | walks below it | does not walk below it |
 | `_node`: role | returns text | returns `withheld: unreadable`, with no text, value, caret or labels |
-| `_path_from`: role of a control above the match | accepts the match | drops the match |
+| `_path_from`: role or parent of a control above the match | accepts the match | drops the match |
 | `_labelled_by`: role above the label | returns the label | drops the label |
 | `tree`, `find` | say nothing | add `unreadable: <count>`; an empty `find` says to try again, not to close a window |
-| `wait --element`, `watch` | a miss can confirm `absent` | `unavailable` when nothing was found and something was unreadable |
-| `point` | could ring a control in a private window | does not see it; the answer stays "not found", without a reason |
+| `wait --element`, `watch` | a miss can confirm `absent` | a lookup that found nothing and had failed reads runs once more; then `unavailable` |
+| `point` | could ring a control in a private window | "not found" without a reason, and no OCR fallback: the application may have recovered by then |
 | `interactive_in` (screenshot marks) | could mark it | leaves it out |
-| `resolve`: application name, window title | lets `a11y_act` in | `unavailable`, nothing is done |
+| `resolve`: application name, window title, role of each control on the path | lets `a11y_act` in | `unavailable`, nothing is done; below a password field `sensitive` |
 | `risk_facts`: role, name, description, parents, dialog and its labels, multi-line state | empty means harmless | the facts say `unread` |
 | `act`, every action but `focus` | does not ask | asks the owner when `unread` |
-| `focused` | could pick the wrong control | `None` (unknown) if a state could not be read; `unread` if the focused control's facts could not |
-| `input` rules | type, Space or Enter without asking | ask when the focused control is `unread` |
+| `focused` | could pick the wrong control, or say "no focus" | three answers: the control, no focus after a complete search, or `unread` when a read failed |
+| `input` rules | type, Space, Enter, Delete or Ctrl+D without asking | ask when the focus is `unread` |
 | `_read_back` after `set_text` | can return a password | does not read text back when the role is unreadable |
-| `password_boxes` | can say `none` | `not_checked` when the failed read belongs to an application with a window in the captured area, or one that cannot be placed |
-| event listener: application name, window title | treats `''` as no title | drops the event |
+| `password_boxes` | can say `none` | `not_checked` unless the failed read belongs to an application whose process id is known and has windows, none of them in the captured area |
+| `password_boxes`: process id | falls back to title and class, which can match another window | a window placed that way never counts as "outside" |
+| event listener: application name, window title | treats `''` as no title, and can use a cached one | reads both directly for every event; drops the event on a failure |
+| `host.windows`: class or title missing or not text | treated as empty | the window is private |
+| `host.visible_workspaces`: a monitor without a workspace name | left out, so its private windows look hidden | raises |
+| `privacy.refuse`: a visible private window without a usable position | skipped | refuses the capture |
 
 - **A new word for an agent:** `withheld: unreadable` on a row, and the
   `unreadable` count. Tool arguments do not change.
@@ -85,17 +98,25 @@ is the same property read through Gio's D-Bus client.
 - **Only the stalled application is affected.** Others are still returned. An
   application outside the captured area does not change `password_fields`,
   unless it uses up the 150 ms, as now.
+- **After a yes for an `unread` focus,** the focus is read again, as now. Still
+  `unread` means the window check decides, as for applications that never show
+  focus (#144). Readable now means it changed, so nothing is sent.
 
 ### Checked and left alone
 
-- Hyprland's own windows (`host.windows`): class, title, position and size come
-  in one reply, so one of them cannot fail alone, and a failed reply raises.
+- A failed read of the layers on screen (`control._refuse_new_surfaces`): it
+  decides where typing lands, not what is private. Letting it pass was chosen
+  and documented there: refusing would block all typing for the whole grant.
+- An unreadable Hyprland config (`api._close_binds`): only the owner's own close
+  shortcuts are then unknown; the built-in ones still ask (#144).
 - `_a11y_enabled`: a failed read already gives `not_checked`.
-- A failed read of actions, bounds, value or process id: it hides a control or
-  its position and does not reveal anything.
+- A failed read of actions, bounds or value: it hides a control or its position
+  and does not reveal anything.
+- `a11y_find` with a name: an unnamed control is not checked, for the cost above.
+  Its reply still has the `unreadable` count for every other failed read.
 - `focus` in `a11y_act` never asks, by design (#144). It is still refused in an
   unreadable window.
-- Typing when no focused control is found at all: does not ask now (#144) and
+- Typing after a complete search that found no focus: does not ask now (#144) and
   will not. Many applications never report focus.
 - An application that lies about its title or role. This change is about failed
   reads, not hostile applications.
@@ -121,8 +142,8 @@ is the same property read through Gio's D-Bus client.
   makes it visible.
 - **The mask has 150 ms.** The first capture of a process pays about 9 ms to
   connect, plus about 0.5 ms for each window without a title.
-- **`wait` ends with `unavailable`** on one failed read when nothing matched. It
-  already does that for an incomplete search.
+- **A control that vanishes during a walk is also a failed read,** and that is just
+  what `wait --element --absent` waits for. The second lookup is there for that.
 - **Hosts:** p620, razer and p510 at their next update. No migration.
 
 ## Verification
@@ -130,22 +151,27 @@ is the same property read through Gio's D-Bus client.
 A new flake check runs the real libatspi against the fake application on a
 private D-Bus, for each kind of failure in the table above. Unit tests with fakes
 cover each row of the caller table. Each test must fail on the old code first,
-except those for O6.
+at its own assertion and not in its setup, except those for O6.
 
 - O1: `tree` and `find` on a private window whose title stalls or gives an error
   return no content and a count of what was unreadable. Same for the
   application's name. Same in a window that recovers after the title read.
 - O2: a password field whose role fails returns no text, value or label, and
-  nothing below it, in both walk paths and after `set_text`.
+  nothing below it, in both walk paths and after `set_text`. The text and child
+  getters are never called, also when the role fails and recovers in turn.
 - O3: `act` on a control in such a window raises `unavailable` and writes nothing.
 - O4: `act` and `input` ask the owner for each failed fact; no answer means
-  nothing is written; an unattended session is refused.
+  nothing is written; an unattended session is refused. The three answers of
+  `focused` are tested through the input gate.
 - O5: each kind of failed read in a captured window gives `not_checked`; the same
-  failure in an application outside the capture still gives `none`.
+  failure in an application outside the capture still gives `none`. Also: a failed
+  process id with another window of the same title, one application with a window
+  inside and one outside the capture, and a desktop whose children cannot be read.
 - O6: a window that answers with an empty title gives the same `tree` and `find`
-  result as before. On p620, before and after: same number of nodes, 0
-  unreadable, the same `password_fields`, and a median time at most 10% longer
-  for `a11y_find` and for the mask.
-- O7: the listener reports nothing for each kind of failure and still reports
-  events from a window with an empty title.
+  result as before, and so does a control without a name. On p620, before and
+  after: same number of nodes, 0 unreadable, the same `password_fields`, a median
+  time at most 10% longer for `a11y_find` and for the mask, and a first capture
+  with a cold connection inside the 150 ms.
+- O7: the listener reports nothing for each kind of failure, also when it has a
+  cached title, and still reports events from a window with an empty title.
 - All: the full unit suite and `nix flake check`.
