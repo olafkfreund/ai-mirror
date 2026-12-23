@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 164
 spec: spec/2026-12-23-164-atspi-timeout.md
 # coders: none. The steps are sequential and short, so the manager does them.
