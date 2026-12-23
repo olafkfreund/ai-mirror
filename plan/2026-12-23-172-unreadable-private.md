@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 172
 spec: spec/2026-12-23-172-unreadable-private.md
 # coders: none. The steps are sequential in one file, so the manager does them.
