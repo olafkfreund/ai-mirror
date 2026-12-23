@@ -91,6 +91,8 @@ owner-armed Hyprland session. See [Unattended SSH setup](docs/usage.md#unattende
 - **A GTK4 position is never trusted to hide something.** GTK4 loses the padding of every parent, so a
   password field hides its whole window there. `a11y.Toolkits` decides, from the application's root, and
   an unknown toolkit counts as GTK4 (#176).
+- **`hidden` needs two equal looks and a complete search.** `mask.after_capture` answers `not_checked` when the
+  password boxes before and after the capture differ, and `password_boxes` when the walk was cut at its depth limit (#178).
 - **Nothing inherits the MCP stdout** (the JSON-RPC channel): child processes get `DEVNULL`
   (`wl-copy` forks a long-lived daemon).
 - **Unexpected exceptions never kill the MCP server**: tool errors become `isError` results,

@@ -415,16 +415,67 @@ class CapturePasswordTests(Base):
             result = control.screenshot(dest, window='0xa')
 
         self.assertIn('password_fields', result)
-        self.assertEqual(result['password_fields'], 'hidden')
+        self.assertEqual(result['password_fields'], 'not_checked')
         self.assertIn('ppm', calls[0])
         w, h, pixels = decode_png_rgb(dest.read_bytes())
         self.assertEqual((w, h), (200, 120))
         # Original box (20..100, 30..50) and moved box (20..100, 60..80) are both black.
-        self.assertEqual(rgb_at(pixels, w, 50, 40), (0, 0, 0))
-        self.assertEqual(rgb_at(pixels, w, 50, 70), (0, 0, 0))
+        for top in (30, 60):
+            for y in range(top, top + 20):
+                self.assertEqual(pixels[(y * w + 20) * 3:(y * w + 100) * 3], bytes(80 * 3))
         # Area outside both boxes stays non-black.
         self.assertEqual(rgb_at(pixels, w, 5, 5), NON_BLACK)
         self.assertEqual(rgb_at(pixels, w, 150, 100), NON_BLACK)
+
+    def test_capture_compares_password_boxes_and_paints_both_looks(self):
+        dest = control.root() / 'shot.png'
+        _, grim = self._fake_grim_run()
+
+        def screenshot():
+            meta = control.screenshot(dest, window='0xa')
+            return meta['password_fields'], decode_png_rgb(dest.read_bytes())
+
+        def comparison():
+            meta, png, _ = control.comparison_capture('0xa')
+            return meta['password_fields'], decode_png_rgb(png)
+
+        def read_ocr():
+            ppm, status = ocr.masked_capture([100, 50, 200, 120], None, None, None, scale=1)
+            return status, ppm_pixels(ppm)
+
+        a, b = (120, 80, 4, 3), (140, 90, 5, 2)
+        with patch.object(control.subprocess, 'run', grim), \
+                patch.object(control, '_grim_stdout', side_effect=lambda *_: FakeGrimProcess(make_ppm(200, 120))):
+            for capture in (screenshot, comparison, read_ocr):
+                for change, before, after, expected in (
+                    ('added', [a], [a, b], 'not_checked'),
+                    ('moved', [a], [b], 'not_checked'),
+                    ('removed', [a], [], 'not_checked'),
+                    ('reordered and repeated', [a, b], [b, a, b], 'hidden'),
+                ):
+                    with self.subTest(capture=capture.__name__, change=change), patch.object(
+                        mask, 'password_boxes', side_effect=[(before, 'hidden'), (after, 'hidden' if after else 'none')],
+                    ):
+                        status, (width, _, pixels) = capture()
+                        for x, y, w, h in before + after:
+                            for row in range(y - 50, y - 50 + h):
+                                start = (row * width + x - 100) * 3
+                                self.assertEqual(pixels[start:start + w * 3], bytes(w * 3))
+                        self.assertEqual(rgb_at(pixels, width, 0, 0), NON_BLACK)
+                        self.assertEqual(status, expected)
+
+    def test_scaled_comparison_clips_password_boxes_to_whole_blocks(self):
+        self.win_row['size'] = [640, 121]
+        ppm = make_ppm(640, 121)
+        with raw_capture(lambda *args, **kw: FakeGrimProcess(ppm)), patch.object(host, 'check_display'):
+            for top, expected in ((119, (0, 0, 0)), (120, NON_BLACK)):
+                with self.subTest(top=top):
+                    self.pw_comp._window_bounds = (20, top, 2, 121 - top)
+                    meta, png, _ = control.comparison_capture('0xa', max_size=320)
+                    self.assertEqual(meta['region'], [100, 50, 640, 120])
+                    self.assertEqual(meta['password_fields'], 'hidden')
+                    w, _, pixels = decode_png_rgb(png)
+                    self.assertEqual(rgb_at(pixels, w, 10, 59), expected)
 
     def test_marked_capture_excludes_password_field_from_labels_and_ocr(self):
         _, grim = self._fake_grim_run()

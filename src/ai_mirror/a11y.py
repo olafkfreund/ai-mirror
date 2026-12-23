@@ -163,8 +163,9 @@ UNREADABLE = 'unreadable'
 class Missed:
     """The failed reads of one walk, each by its application's index (None: the desktop itself)."""
 
-    def __init__(self):
+    def __init__(self, depth=False):
         self.apps, self.app = [], None
+        self.cut = False if depth else None
 
 
 _missed = ContextVar('a11y_missed', default=None)
@@ -662,6 +663,8 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
                     # (`stop` ends the children early; the check at the top of this loop then ends the walk)
                     stack.extend([(f'{node_id}.{i}', child, level + 1, origin)
                                   for i, child in _children(acc, Atspi, stop)][::-1])
+                elif missed.cut is False:
+                    missed.cut = _read(lambda: acc.get_child_count(), lambda n: isinstance(n, int) and n >= 0, 1) > 0
             continue
 
         _check_budget()

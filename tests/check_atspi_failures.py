@@ -41,6 +41,8 @@ def look(scene_pid):
         what = sys.argv[3]
         if what == 'tree':
             out = a11y.tree(enable=False)
+        elif what == 'deep-tree':
+            out = a11y.tree(depth=mask.MAX_DEPTH, enable=False)
         elif what == 'find':
             out = a11y.find(role='button', enable=False)
         elif what == 'mask':
@@ -190,6 +192,7 @@ def main(part):
     if part == 'rest':
         answers(check)
         toolkits(check)
+        deep(check)
     print(f'{part}: {len(failures)} failed')
     raise SystemExit(bool(failures))
 
@@ -211,6 +214,24 @@ def toolkits(check):
         asked = [name for name, kind in calls if kind == 'toolkit']
         check(f'#176 {label}, mask', seen['boxes'] == ([] if expected == 'other' else whole)
               and asked == ['Mail'], [seen, asked])
+
+
+def deep(check):
+    """#178: a search that stops at level 64 with something left below it says so, and goes no further."""
+    def nested(node, level):
+        for _ in range(2, level):       # (the content of a window is at level 2)
+            node = {'role': 'panel', 'name': 'p', 'children': [node]}
+        return node
+    # `not_checked` alone could also be a timeout, so the reads have to show how far the search came.
+    edge = [app(nested({'role': 'panel', 'name': 'Edge', 'children': [PASSWORD]}, 64))]
+    for what, count in (('mask', True), ('deep-tree', False)):
+        seen, calls = run(edge, what)
+        reads = [read for name, read in calls if name == 'Edge']
+        check(f'#178 level 65, {what}', 'role' in reads and ('count' in reads) == count and 'child' not in reads
+              and not any(name == 'Account' for name, _ in calls)
+              and (seen.get('status') == 'not_checked' if count else 'unreadable' not in seen), [seen, reads])
+    seen, calls = run([app(nested(PASSWORD, 64), toolkit=('GTK', '4.24.1'))], 'mask')
+    check('#178 level 64, mask', seen['boxes'] == [[0, 0, 100, 100]] and ['Account', 'role'] in calls, seen)
 
 
 def answers(check):
