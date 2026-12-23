@@ -129,6 +129,8 @@ Revert the merge commit and bump the input again. No state or configuration chan
 ## Deviations
 
 - Step 2: all its tests are in `tests/test_unreadable.py`, which already has nested nodes, failing reads and process ids.
+- Step 5a: one GTK3 capture of the branch, the first after the grant, gave `not_checked`. It did not happen again in 40 further captures,
+  and its cause is not known. The deployed version was not the first to capture in that run, so it is not shown to be free of it. The field was black.
 
 ## Evidence
 
@@ -141,6 +143,10 @@ Revert the merge commit and bump the input again. No state or configuration chan
 - O4: `python3 -m unittest test_unreadable` → `tree` and `find` return the same, with 0 child reads at the limit
 - 3: `bash tests/check_atspi_failures.sh` → exit 0, three new `#178` checks ok
 - 4: `python3 -m unittest` over all `tests/test_*.py`, in four parts → 1315 passed
+- 5: `python3 live178.py` (p620, owner's grant) → 11 of 12 checks ok. Qt, Chromium, Firefox and zenity (GTK4): same status and black pixels in 3+3 captures. Moved field: deployed `hidden`, branch `not_checked`, both places black, 3 of 3 each. Median 416 ms deployed, 410 ms branch (-1.3 %)
+- 5 red: `python3 live178.py` → GTK3: the first branch capture of the run gave `not_checked`, the other two and all three deployed ones `hidden`; the black area was the same in all six
+- 5: `python3 why178.py` (second grant, logs how each look ended) → GTK3: 20 of 20 deployed and 20 of 20 branch captures `hidden`, first look 73 to 81 ms of its 150 ms
+- O3: `python3 live178.py` and `python3 why178.py` → same status in all five toolkits, except the one capture above
 
 ## Review triage
 
