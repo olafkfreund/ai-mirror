@@ -159,7 +159,8 @@ None yet.
 
 ## Evidence
 
-None yet.
+- 1: `python3 -m unittest discover -s tests -p test_a11y_probe.py` → OK, 8 tests
+- 1 red: `python3 -m unittest discover -s tests -p test_a11y_probe.py` → FAILED (errors=2): a stuck child raised "Cannot send input after starting communication" on the second wait
 
 ## Review triage
 
