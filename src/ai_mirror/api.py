@@ -715,8 +715,11 @@ def _point(args: dict, *, cancel=None, can_observe=None) -> dict:
     box, found, source = None, '', 'a11y'
     windows, visible = host.windows(), host.visible_workspaces()
     # enable=False: pointing only observes, so it must not switch the accessibility bus on.
-    nodes = a11y.find(name, args.get('role'), args.get('app'), 1, cancel=cancel, enable=False)['nodes']
-    node = nodes[0] if nodes else {}
+    look = a11y.find(name, args.get('role'), args.get('app'), 1, cancel=cancel, enable=False)
+    if not look['nodes'] and look.get('unreadable'):
+        # The control may be in a window that was withheld, and OCR could read it if the application has recovered.
+        return {'found': False}
+    node = look['nodes'][0] if look['nodes'] else {}
     if node.get('withheld'):
         return {'found': False}     # a password field keeps its name and bounds; neither may leave
     on_screen = {w['address'] for w in windows if w.get('workspace') in visible}

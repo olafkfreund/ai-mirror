@@ -96,7 +96,7 @@ def _run(record: dict, spec: dict, cancel: threading.Event, can_observe) -> None
             probe = lambda budget: _window_title(value, budget)
         elif name == 'element':
             # Never libatspi on this thread: its timeout and state are shared with the main thread (#164).
-            probe = lambda budget: a11y_probe.ask(value, budget, gone)
+            probe = lambda budget: a11y_probe.ask(value, budget, gone, absent=spec['absent'])
 
         def checked(budget):
             # With the event set, poll stops whatever this returns, so `absent` cannot match on it.

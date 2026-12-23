@@ -133,6 +133,27 @@ class Child(Base):
         ready, line = self.out.getvalue().splitlines()
         self.assertEqual(json.loads(line), dict(kind='text', epoch=8, pid=7))
 
+    def test_a_name_that_cannot_be_read_now_drops_the_event(self):
+        # #172: get_name still answers here, as libatspi's cache does after the application has stalled.
+        bad = []
+
+        def direct(acc, prop):
+            if acc in bad:
+                raise RuntimeError('Timeout was reached')
+            return acc.get_name()
+
+        def script():
+            self.command('watch 7 8')
+            for bad[:] in ([self.app], [self.frame]):
+                self.emit('window:create')
+            bad.clear()
+            self.assertEqual(self.out.getvalue(), 'ready 8\n')
+            self.frame.get_name.return_value = ''
+            self.emit('window:create')
+        with patch.object(child.a11y, '_direct', direct, create=True):
+            self.run_loop(script)
+        self.assertEqual(len(self.out.getvalue().splitlines()), 2, 'a window without a title still reports')
+
     def test_cap_before_access(self):
         def script():
             self.command('watch 9 1')

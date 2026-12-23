@@ -44,7 +44,7 @@ class Probe(Base):
         # The child answers found only for the request it should have been sent.
         self.assertTrue(self.ask(
             'import json, sys; r = json.load(sys.stdin); d = r.pop("deadline"); '
-            f'ok = r == {{"name": "Ready"}} and {before} + 20 <= d <= {before} + 25; '
+            f'ok = r == {{"query": {{"name": "Ready"}}, "absent": False}} and {before} + 20 <= d <= {before} + 25; '
             'print(json.dumps({"found": ok, "complete": True}))'))
 
     def test_a_failed_child_is_unavailable_and_never_a_miss(self):
@@ -82,12 +82,14 @@ class Probe(Base):
                 ({'nodes': [{'name': 'Secret'}]}, {'found': True, 'complete': True}),
                 ({'nodes': [], 'content': True, 'note': 'Secret has none'}, {'found': False, 'complete': True}),
                 ({'nodes': [], 'content': False, 'note': 'Secret'}, {'found': False, 'complete': False}),
+                ({'nodes': [], 'content': True, 'unreadable': 2}, {'found': False, 'complete': False}),
                 ({'nodes': [], 'truncated': True}, {'found': False, 'complete': False})):
-            with self.subTest(result=result), patch.object(a11y, 'find', return_value=result) as find, \
-                    patch.object(sys, 'stdin', io.StringIO('{"role": "button", "deadline": 12.5}')), \
+            with self.subTest(result=result), patch.object(a11y, 'look', return_value=result) as look, \
+                    patch.object(sys, 'stdin', io.StringIO(
+                        '{"query": {"role": "button"}, "absent": true, "deadline": 12.5}')), \
                     redirect_stdout(io.StringIO()) as out:
                 a11y_probe.main()
-                find.assert_called_once_with(role='button', limit=1, enable=False, deadline=12.5)
+                look.assert_called_once_with({'role': 'button'}, absent=True, enable=False, deadline=12.5)
                 self.assertEqual(json.loads(out.getvalue()), reply)
 
     def test_the_real_spawn_is_guarded(self):

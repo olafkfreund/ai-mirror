@@ -651,7 +651,7 @@ class ValueRows(unittest.TestCase):
         acc = self._acc(self._value(4.0))
         acc.get_role_name.return_value = 'filler'
         acc.get_name.return_value = ''
-        with patch.object(a11y, '_walk', return_value=iter([('1.0.0', acc, 2, None, None, None)])):
+        with patch.object(a11y, '_walk', return_value=iter([('1.0.0', acc, 2, None, None, None, 'filler')])):
             nodes = a11y.tree()['nodes']
         self.assertEqual([n['id'] for n in nodes], ['1.0.0'])
 

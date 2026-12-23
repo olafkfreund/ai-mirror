@@ -252,7 +252,7 @@ def _events_eligible(recorder, left: float) -> bool:
 READ_INTERVALS = {'element': 0.25, 'text': 0.5, 'settled': INTERVAL}
 
 
-def _read_probe(name, value, cancel, can_observe, capture_watch):
+def _read_probe(name, value, cancel, can_observe, capture_watch, absent=False):
     from . import a11y, api, image
     from .control import MirrorError
 
@@ -290,8 +290,9 @@ def _read_probe(name, value, cancel, can_observe, capture_watch):
         if can_observe is not None and not can_observe():
             raise MirrorError('observation_denied', 'desktop observation is restricted')
         if name == 'element':
-            found = a11y.find(**value, limit=1, cancel=cancel, deadline=deadline)
-            if not found['nodes'] and (found.get('truncated') or found.get('content') is False):
+            found = a11y.look(value, absent=absent, cancel=cancel, deadline=deadline)
+            if not found['nodes'] and (found.get('truncated') or found.get('unreadable')
+                                       or found.get('content') is False):
                 if (cancel and cancel.is_set()) or time.monotonic() >= deadline:
                     return False
                 raise MirrorError('unavailable', found.get('note') or 'accessibility search was incomplete')
@@ -342,7 +343,7 @@ def until(args: dict | None = None, *, cancel=None, recorder=None, can_observe=N
         from .control import MirrorError
         if absent and name == 'settled':
             raise MirrorError('invalid', 'absent does not apply to settled')
-        probe = _read_probe(name, value, cancel, can_observe, args.get('_capture_watch'))
+        probe = _read_probe(name, value, cancel, can_observe, args.get('_capture_watch'), absent)
     else:
         probe = lambda budget: PREDICATES[name](value, budget)
     if wrap is not None:

@@ -151,6 +151,9 @@ def backs_out(name):
                for pattern in (BACKS_OUT, _BACKS_OUT_NB_PL))
 
 
+UNREAD = 'This control could not be read, so its risk is unknown.'
+
+
 def press_reason(names, dialog_text):
     """names contains the control's name first, followed by its descriptions."""
     if any(risky(name) for name in names):
@@ -176,6 +179,8 @@ def _key_reason(name, mods, focus, close):
     role = focus.get('role') if focus else None
     if name in ('M', 'J') and 'CTRL' in mods:
         name = 'ENTER'
+    if focus and focus.get('unread') and (name in ('ENTER', 'SPACE', 'DELETE') or (name == 'D' and 'CTRL' in mods)):
+        return UNREAD
     if role == 'terminal' and name == 'D' and mods == {'CTRL'}:
         return 'This shortcut can end the shell and close the window.'
     if name == 'DELETE' and ('SHIFT' in mods or (not mods and role not in _TEXT_ROLES)):
@@ -216,6 +221,8 @@ def input_reasons(actions, focus, held, close_binds):
         kind = actions[owner]['type']
         if kind == 'type' and focus and focus['role'] == 'password text':
             add('Typing into a password field.')
+        elif kind == 'type' and focus and focus.get('unread'):
+            add(UNREAD)
         if line.startswith('T '):
             if any(_MODS.get(n) in ('CTRL', 'ALT', 'META') for n in down):
                 add('Typing while a modifier key is held can trigger a shortcut.')

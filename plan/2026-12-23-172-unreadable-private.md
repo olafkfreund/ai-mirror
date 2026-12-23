@@ -243,7 +243,21 @@ Revert the squash commit. No state, option or file format changes.
 
 ## Deviations
 
-None yet.
+- Step 1, a child that is `None`: the plan counts every one as a failed read. On the owner's desktop a
+  Qt WebEngine application (a Teams client) counts one child and then answers with the null reference
+  `/org/a11y/atspi/null`, on 4 elements. Every capture over it would have been `not_checked` and every
+  `absent` wait `unavailable`. So a `None` child is now checked with one direct read, as an empty title
+  is (`_no_child`). An answered null means no child, as before this change; no answer, an error or
+  anything else is still a failed read. The spec's "no `None` child" was true when it was measured.
+- Step 4: `password_boxes` loads the accessibility library before its 150 ms start. Loading takes about
+  80 ms once per process and used to count. With the new reads, 34 of 40 first captures came back
+  `not_checked`, against 6 of 40 on `master`. Now 4 of 40, against 5 of 40.
+- Step 1: `_role` gives `''` and not `None` for an unreadable role, because the rows and the question to
+  the owner need text. A role that was read is never `''`. The function that records a failure is `_miss`.
+- Step 3: the tests of the `input` rules are in `tests/test_unreadable.py` (class `Input`), with the
+  other failure tests, and not in `tests/test_risk_input.py`.
+- Step 8: accessibility was switched off on the desktop, so `password_boxes` alone would have compared
+  nothing. The measuring process skipped only that on/off check, for both versions.
 
 ## Evidence
 

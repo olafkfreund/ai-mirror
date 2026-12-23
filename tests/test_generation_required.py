@@ -131,7 +131,9 @@ class FinalWriteGate(Base):
                 return result
             return lookup
 
-        node = SimpleNamespace(get_name=lambda: 'name', get_role_name=lambda: 'role',
+        node = SimpleNamespace(get_name=lambda: 'name', get_role_name=lambda: 'role', get_description=lambda: '',
+                               get_parent=lambda: SimpleNamespace(get_role_name=lambda: 'application'),
+                               get_state_set=lambda: SimpleNamespace(contains=lambda _: False),
                                get_component_iface=stopped(SimpleNamespace(grab_focus=lambda: True)),
                                get_editable_text_iface=stopped(SimpleNamespace(set_text_contents=lambda text: True)),
                                get_action_iface=stopped(SimpleNamespace(

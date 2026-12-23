@@ -117,6 +117,15 @@ class Base(unittest.TestCase):
         stub = patch.object(a11y, '_busctl', self.fake_busctl)
         stub.start()
         self.addCleanup(stub.stop)
+        # The direct D-Bus read agrees with the fake: '' is a control without a name. A test of a
+        # failed read replaces this. (create: the same tests also run on code from before #172.)
+        direct = patch.object(a11y, '_direct', lambda acc, prop: (acc.get_name() if prop == 'Name' else '') or '',
+                              create=True)
+        direct.start()
+        self.addCleanup(direct.stop)
+        no_child = patch.object(a11y, '_no_child', lambda acc, i: False, create=True)
+        no_child.start()
+        self.addCleanup(no_child.stop)
         a11y._enabled = False
         a11y._restore.clear()
         self.addCleanup(a11y._restore.clear)
@@ -862,9 +871,9 @@ class A11yCoverage(Base):
             if enable:
                 a11y.ensure_enabled()  # the real seam, not a re-implementation
             for index_, level in enumerate(levels):
-                yield str(index_), self.accessible(), level, None, None, None
+                yield str(index_), self.accessible(), level, None, None, None, 'frame'
         return patch.multiple(a11y, _walk=_walk,
-                              _node=lambda acc, node_id, Atspi, origin=None: {'id': node_id, **(row or {'role': 'frame', 'name': ''})})
+                              _node=lambda acc, node_id, Atspi, **_: {'id': node_id, **(row or {'role': 'frame', 'name': ''})})
 
     def test_frames_only_tree_says_the_tree_is_unavailable(self):
         with self.walk(0, 1, 0, 1):
@@ -894,9 +903,9 @@ class A11yCoverage(Base):
             for i, (level, name) in enumerate(((0, 'Google Chrome'), (1, ''),
                                                (0, 'qemu'), (1, ''), (2, 'a menu'))):
                 yield ('0' if i < 2 else '2') + ('' if level == 0 else f'.{level}'), \
-                      self.accessible(name=name), level, None, None, None
+                      self.accessible(name=name), level, None, None, None, 'frame'
         with patch.multiple(a11y, _walk=_walk,
-                            _node=lambda acc, node_id, Atspi, origin=None: {'id': node_id}):
+                            _node=lambda acc, node_id, Atspi, **_: {'id': node_id}):
             result = a11y.find(role='push button')
         self.assertEqual(result['nodes'], [])
         self.assertIn('Google Chrome', result['note'])
@@ -1003,14 +1012,14 @@ class A11yPrivacy(Base):
         """A fake desktop: one application, several frames, guarded as _walk does."""
         def _walk(app, depth, enable=True, **kwargs):
             app_withheld = privacy.kind(app_name, '')
-            yield '6', self.acc(app_name, 'application'), 0, None, app_withheld, None
+            yield '6', self.acc(app_name, 'application'), 0, None, app_withheld, None, 'application'
             if app_withheld:
                 return  # _walk does not descend into a refused application
             for i, title in enumerate(frames):
-                yield f'6.{i}', self.acc(title), 1, None, privacy.kind(app_name, title), None
+                yield f'6.{i}', self.acc(title), 1, None, privacy.kind(app_name, title), None, 'frame'
         return patch.multiple(
             a11y, _walk=_walk,
-            _node=lambda acc, node_id, At, origin=None: {'id': node_id, 'role': acc.get_role_name(),
+            _node=lambda acc, node_id, At, **_: {'id': node_id, 'role': acc.get_role_name(),
                                             'name': acc.get_name()})
 
     def test_a_refused_frame_does_not_cost_its_siblings(self):

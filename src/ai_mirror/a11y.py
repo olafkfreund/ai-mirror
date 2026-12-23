@@ -7,7 +7,9 @@ re-resolves the path and refuses if role or name changed since it was read.
 from __future__ import annotations
 
 import math
+import os
 import subprocess
+import threading
 import time
 from contextvars import ContextVar
 
@@ -153,6 +155,143 @@ def _call(fn, default=None):
     return result
 
 
+# What a failed read looks like (#172). libatspi raises for a role only: a name that could not be read
+# is '', a child count -1, a child None and a state set just DEFUNCT. None of them may mean "harmless".
+UNREADABLE = 'unreadable'
+
+
+class Missed:
+    """The failed reads of one walk, each by its application's index (None: the desktop itself)."""
+
+    def __init__(self):
+        self.apps, self.app = [], None
+
+
+_missed = ContextVar('a11y_missed', default=None)
+
+
+def _miss():
+    missed = _missed.get()
+    if missed is not None:
+        missed.apps.append(missed.app)
+
+
+def _read(fn, ok, default=None):
+    """fn(), or `default` and a recorded failure when it raises or its answer is not `ok`."""
+    _check_budget()
+    try:
+        value = fn()
+        good = ok(value)
+    except Exception:  # as in _call
+        good = False
+    if not good:
+        value = default
+        _miss()     # before the budget check: a read that timed out may also have used up the walk
+    _check_budget()
+    return value
+
+
+_bus = None     # our own connection to the accessibility bus
+
+
+def _connect(left):
+    from gi.repository import Gio, GLib
+    stop = Gio.Cancellable()
+    timer = threading.Timer(left() / 1000, stop.cancel)
+    timer.daemon = True
+    timer.start()
+    try:
+        address = os.environ.get('AT_SPI_BUS_ADDRESS')
+        if not address:
+            session = Gio.bus_get_sync(Gio.BusType.SESSION, stop)
+            session.set_exit_on_close(False)
+            address = session.call_sync('org.a11y.Bus', '/org/a11y/bus', 'org.a11y.Bus', 'GetAddress', None,
+                                        GLib.VariantType('(s)'), Gio.DBusCallFlags.NO_AUTO_START,
+                                        left(), stop).unpack()[0]
+        bus = Gio.DBusConnection.new_for_address_sync(
+            address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, stop)
+    finally:
+        timer.cancel()
+    bus.set_exit_on_close(False)
+    return bus
+
+
+def _request(acc, interface: str, method: str, args: tuple, reply: str):
+    """One call to `acc` straight over D-Bus. Raises when it gets no answer, which libatspi does not."""
+    global _bus
+    from gi.repository import Gio, GLib
+    walk = _walk_budget.get()
+    end = min(time.monotonic() + 0.8, walk[0] if walk else math.inf)
+
+    def left():
+        return max(1, int(1000 * (end - time.monotonic())))
+
+    if _bus is None or _bus.is_closed():
+        _bus = _connect(left)
+    return _bus.call_sync(acc.app.bus_name, acc.path, interface, method, GLib.Variant(*args),
+                          GLib.VariantType(reply), Gio.DBusCallFlags.NO_AUTO_START, left(), None).unpack()[0]
+
+
+def _direct(acc, prop: str) -> str:
+    """A text property of `acc`. Raises when it cannot be read."""
+    value = _request(acc, 'org.freedesktop.DBus.Properties', 'Get',
+                     ('(ss)', ('org.a11y.atspi.Accessible', prop)), '(v)')
+    if not isinstance(value, str):
+        raise TypeError(f'{prop} is not text')
+    return value
+
+
+def _no_child(acc, i: int) -> bool:
+    """Whether the application answers that it has no child there, as Qt WebEngine can despite its count."""
+    return _request(acc, 'org.a11y.atspi.Accessible', 'GetChildAtIndex', ('(i)', (i,)),
+                    '((so))')[1] == '/org/a11y/atspi/null'
+
+
+def _child(acc, i: int):
+    """The child, or None. A None that the application did not confirm is recorded as a failed read."""
+    child = _call(lambda: acc.get_child_at_index(i))
+    if child is None:
+        _read(lambda: _no_child(acc, i), bool)
+    return child
+
+
+def _text(acc, prop: str) -> str | None:
+    """`Name` or `Description`; '' only when the application says so, None when it cannot be read."""
+    getter = 'get_name' if prop == 'Name' else 'get_description'
+    return _call(lambda: getattr(acc, getter)()) or _read(lambda: _direct(acc, prop), lambda v: isinstance(v, str))
+
+
+def _title(acc) -> str | None:
+    return _text(acc, 'Name')
+
+
+def _role(acc) -> str:
+    """The role name, or '' when it cannot be read. A role that was read is never ''."""
+    return _read(lambda: acc.get_role_name(), lambda r: isinstance(r, str) and r not in ('', 'invalid'), '')
+
+
+def _state_set(acc, Atspi):
+    defunct = getattr(getattr(Atspi, 'StateType', None), 'DEFUNCT', None)
+    return _read(lambda: acc.get_state_set(),
+                 lambda s: s is None or defunct is None or not s.contains(defunct))
+
+
+def _pid(acc) -> int | None:
+    pid = _call(lambda: acc.get_process_id())
+    return pid if type(pid) is int and 0 < pid < 2 ** 31 else None     # (libatspi's failure is an unsigned -1)
+
+
+def _children(acc, Atspi, stop=None):
+    """(index, child) for each showing child."""
+    for i in range(_read(lambda: acc.get_child_count(), lambda n: isinstance(n, int) and n >= 0, 0)):
+        if stop and stop():
+            return
+        child = _child(acc, i)
+        if child is not None and _showing(child, Atspi):
+            yield i, child
+
+
 # #65: measured default-click names; Chrome/Firefox check boxes offer `check`, not a click name.
 DEFAULT_CLICKS = ('doDefault', 'check', 'uncheck')
 
@@ -191,7 +330,7 @@ def _labelled_by(acc, Atspi) -> list[str]:
             for _ in range(65):
                 if ancestor is None or ancestor in admitted:
                     break
-                if _is_password(_call(lambda: ancestor.get_role_name(), '')):
+                if _closed(_role(ancestor)):
                     ancestor = None
                     break
                 ancestor = _call(lambda: ancestor.get_parent())
@@ -209,12 +348,26 @@ def _is_password(role: str | None) -> bool:
     return (role or '').lower() == PASSWORD_ROLE
 
 
-def _node(acc, node_id: str, Atspi, value: bool = True, origin=None) -> dict:
-    row = {'id': node_id, 'role': _call(acc.get_role_name, ''), 'name': (_call(acc.get_name, '') or '')[:120]}
-    state_set = _call(acc.get_state_set)
-    if state_set is not None:
-        row['states'] = [s for s in STATES
-                         if _call(lambda s=s: state_set.contains(getattr(Atspi.StateType, s.upper().replace('-', '_'))), False)]
+def _closed(role: str) -> bool:
+    """Whether neither the text of a control with this role nor anything below it may be read."""
+    return not role or _is_password(role)
+
+
+def _state_names(acc, Atspi) -> list | None:
+    state_set = _state_set(acc, Atspi)
+    if state_set is None:
+        return None
+    return [s for s in STATES
+            if _call(lambda s=s: state_set.contains(getattr(Atspi.StateType, s.upper().replace('-', '_'))), False)]
+
+
+def _node(acc, node_id: str, Atspi, value: bool = True, origin=None, role=None) -> dict:
+    """`role` is the walk's answer, which also decided whether it went below this node; None reads it here."""
+    role = _role(acc) if role is None else role
+    row = {'id': node_id, 'role': role, 'name': (_call(acc.get_name, '') or '')[:120]}
+    states = _state_names(acc, Atspi)
+    if states is not None:
+        row['states'] = states
     comp = _call(acc.get_component_iface)
     if comp is not None:
         rect = _call(lambda: comp.get_extents(Atspi.CoordType.WINDOW if origin else Atspi.CoordType.SCREEN))
@@ -228,8 +381,8 @@ def _node(acc, node_id: str, Atspi, value: bool = True, origin=None) -> dict:
     action = _call(acc.get_action_iface)
     if action is not None:
         row['actions'] = [_call(lambda i=i: action.get_action_name(i), '') for i in range(_call(action.get_n_actions, 0))]
-    if _is_password(row['role']):
-        row['withheld'] = 'password'
+    if _closed(role):
+        row['withheld'] = 'password' if role else UNREADABLE
         return row
     text = _call(acc.get_text_iface)
     if text is not None:
@@ -251,8 +404,10 @@ def _node(acc, node_id: str, Atspi, value: bool = True, origin=None) -> dict:
 
 
 def _showing(acc, Atspi) -> bool:
-    state_set = _call(acc.get_state_set)
-    return state_set is None or _call(lambda: state_set.contains(Atspi.StateType.SHOWING), True)
+    state_set = _state_set(acc, Atspi)
+    if state_set is None:
+        return False
+    return _call(lambda: state_set.contains(Atspi.StateType.SHOWING), True)
 
 
 def _resolve_role(Atspi, role: str):
@@ -336,13 +491,13 @@ def _path_from(acc, stop, max_steps: int, Atspi):
     while cur is not None and cur != stop:
         if len(parts) >= max_steps:
             return None
-        idx = _call(cur.get_index_in_parent, -1)
-        if not isinstance(idx, int) or idx < 0:
+        idx = _read(lambda: cur.get_index_in_parent(), lambda n: isinstance(n, int) and n >= 0, -1)
+        if idx < 0:
             return None
         parts.append(idx)
         chain.append(cur)
-        cur = _call(cur.get_parent)
-    if any(_is_password(_call(lambda: parent.get_role_name(), '')) for parent in chain[1:]):
+        cur = _read(lambda: cur.get_parent(), lambda p: p is not None)
+    if any(_closed(_role(parent)) for parent in chain[1:]):
         return None
     if cur != stop:
         return None
@@ -364,41 +519,32 @@ def _app_matches(raw, remaining, root, depth, Atspi, vetted):
 
 
 def _first_showing_child(acc, Atspi):
-    for i in range(_call(acc.get_child_count, 0)):
-        child = _call(lambda i=i: acc.get_child_at_index(i))
-        if child is not None and _showing(child, Atspi):
-            return i, child
-    return None
+    return next(_children(acc, Atspi), None)
 
 
 def _walk_subtree(node_id: str, acc, level: int, origin, depth: int, Atspi, budget: list[int]):
     if level >= depth:
         return
-    children = []
-    for i in range(_call(acc.get_child_count, 0)):
-        child = _call(lambda i=i: acc.get_child_at_index(i))
-        if child is not None and _showing(child, Atspi):
-            children.append((f'{node_id}.{i}', child, level + 1, origin))
-    stack = list(reversed(children))
+    stack = [(f'{node_id}.{i}', child, level + 1, origin) for i, child in _children(acc, Atspi)][::-1]
     while stack:
         _check_budget()
         cid, cur, cur_level, cur_origin = stack.pop()
         budget[0] += 1
         if budget[0] > VISIT_CAP:
             return
-        yield cid, cur, cur_level, Atspi, None, cur_origin
-        if cur_level < depth and not _is_password(_call(cur.get_role_name, '')):
-            sub = []
-            for i in range(_call(cur.get_child_count, 0)):
-                child = _call(lambda i=i: cur.get_child_at_index(i))
-                if child is not None and _showing(child, Atspi):
-                    sub.append((f'{cid}.{i}', child, cur_level + 1, cur_origin))
-            stack.extend(reversed(sub))
+        role = _role(cur)
+        yield cid, cur, cur_level, Atspi, None, cur_origin, role
+        if cur_level < depth and not _closed(role):
+            stack.extend([(f'{cid}.{i}', child, cur_level + 1, cur_origin)
+                          for i, child in _children(cur, Atspi)][::-1])
 
 
 def _walk(app: str | None, depth: int, enable: bool = True, deadline=None, cancel=None, *,
-          role: str | None = None, use_collection: bool = False, skip_children=None, stop=None):
-    """Yield showing nodes depth-first with their privacy verdict and matched window."""
+          role: str | None = None, use_collection: bool = False, skip_children=None, stop=None, missed=None):
+    """Yield showing nodes depth-first with their privacy verdict, matched window and role ('': unreadable).
+
+    `missed` collects the failed reads.
+    """
     deadline = time.monotonic() + 5 if deadline is None else deadline
     Atspi = _atspi()
     # enable_bus writes org.a11y.Status over busctl. A caller that promises
@@ -411,6 +557,8 @@ def _walk(app: str | None, depth: int, enable: bool = True, deadline=None, cance
     admitted = set()
     frame_token = _admitted_frames.set(admitted)
     token = _walk_budget.set((deadline, cancel))
+    missed = Missed() if missed is None else missed
+    missed_token = _missed.set(missed)
     try:
         _check_budget()
         Atspi.set_timeout(max(1, min(1000, int(1000 * (deadline - time.monotonic())))), -1)
@@ -418,8 +566,9 @@ def _walk(app: str | None, depth: int, enable: bool = True, deadline=None, cance
         desktop = Atspi.get_desktop(0)
         yield from _walk_desktop(desktop, Atspi, windows, app, depth,
                                  role=role, use_collection=use_collection, admitted=admitted,
-                                 skip_children=skip_children, stop=stop)
+                                 skip_children=skip_children, stop=stop, missed=missed)
     finally:
+        _missed.reset(missed_token)
         _admitted_frames.reset(frame_token)
         _walk_budget.reset(token)
         # libatspi exposes only a setter. These are its documented defaults.
@@ -427,15 +576,20 @@ def _walk(app: str | None, depth: int, enable: bool = True, deadline=None, cance
 
 
 def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
-                  role: str | None = None, use_collection: bool = False, skip_children=None, stop=None):
+                  role: str | None = None, use_collection: bool = False, skip_children=None, stop=None, missed):
     budget = [0]
     rule = _build_match_rule(Atspi, role) if use_collection else None
-    for index in range(_call(desktop.get_child_count, 0)):
+    for index in range(_read(lambda: desktop.get_child_count(), lambda n: isinstance(n, int) and n >= 0, 0)):
         admitted.clear()
-        root = _call(lambda: desktop.get_child_at_index(index))
+        missed.app = str(index)
+        root = _child(desktop, index)
         if root is None:
             continue
-        root_name = _call(root.get_name, '') or ''
+        root_name = _title(root)
+        if root_name is None:
+            # It may be a password manager, or the application asked for: say so, and look no further.
+            yield str(index), root, 0, Atspi, UNREADABLE, None, ''
+            continue
         if app and app.lower() not in root_name.lower():
             continue
         # #20: an application node's name plays the part of a window class, so
@@ -456,45 +610,39 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
                     return
                 withheld = app_withheld if level == 0 else None
                 if withheld is None and level == 1:
-                    title = _call(acc.get_name, '') or ''
-                    withheld = privacy.kind(root_name, title)
+                    title = _title(acc)
+                    withheld = UNREADABLE if title is None else privacy.kind(root_name, title)
                     if not withheld:
                         admitted.add(acc)
                         pid = _call(root.get_process_id)
                         matches = [w for w in windows if pid and w.get('pid') == pid and
                                    not w.get('private') and w.get('title') == title]
                         origin = matches[0] if len(matches) == 1 else None
-                yield node_id, acc, level, Atspi, withheld, origin
-                if withheld or (skip_children and node_id in skip_children) or _is_password(_call(acc.get_role_name, '')):
+                role_name = '' if withheld == UNREADABLE else _role(acc)
+                yield node_id, acc, level, Atspi, withheld, origin, role_name
+                if withheld or (skip_children and node_id in skip_children) or _closed(role_name):
                     continue  # yielded as a fact, never descended into
                 if level < depth:
-                    children = []
-                    for i in range(_call(acc.get_child_count, 0)):
-                        if stop and stop():
-                            return
-                        child = _call(lambda i=i: acc.get_child_at_index(i))
-                        if child is not None and _showing(child, Atspi):
-                            children.append((f'{node_id}.{i}', child, level + 1, origin))
-                    stack.extend(reversed(children))
+                    # (`stop` ends the children early; the check at the top of this loop then ends the walk)
+                    stack.extend([(f'{node_id}.{i}', child, level + 1, origin)
+                                  for i, child in _children(acc, Atspi, stop)][::-1])
             continue
 
         _check_budget()
         budget[0] += 1
         if budget[0] > VISIT_CAP:
             return
-        yield str(index), root, 0, Atspi, app_withheld, None
-        if app_withheld or depth < 1:
+        role_name = _role(root)
+        yield str(index), root, 0, Atspi, app_withheld, None, role_name
+        if app_withheld or depth < 1 or _closed(role_name):
             continue
 
         frames = []
         pid = None
         pid_fetched = False
-        for i in range(_call(root.get_child_count, 0)):
-            frame = _call(lambda i=i: root.get_child_at_index(i))
-            if frame is None or not _showing(frame, Atspi):
-                continue
-            title = _call(frame.get_name, '') or ''
-            withheld = privacy.kind(root_name, title)
+        for i, frame in _children(root, Atspi):
+            title = _title(frame)
+            withheld = UNREADABLE if title is None else privacy.kind(root_name, title)
             origin = None
             if not withheld:
                 admitted.add(frame)
@@ -521,8 +669,9 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
             if budget[0] > VISIT_CAP:
                 return
             frame_id = f'{index}.{fi}'
-            yield frame_id, frame, 1, Atspi, withheld, origin
-            if withheld or depth < 2:
+            role_name = '' if withheld == UNREADABLE else _role(frame)
+            yield frame_id, frame, 1, Atspi, withheld, origin, role_name
+            if withheld or depth < 2 or _closed(role_name):
                 continue
             if app_matches is not None:
                 yielded = False
@@ -540,14 +689,14 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
                         return
                     yielded = True
                     nid = f'{index}.' + '.'.join(str(p) for p in parts)
-                    yield nid, m, len(parts), Atspi, None, origin
+                    yield nid, m, len(parts), Atspi, None, origin, _role(m)
                 if not yielded:
                     first = _first_showing_child(frame, Atspi)
                     if first is not None:
                         budget[0] += 1
                         if budget[0] > VISIT_CAP:
                             return
-                        yield f'{frame_id}.{first[0]}', first[1], 2, Atspi, None, origin
+                        yield f'{frame_id}.{first[0]}', first[1], 2, Atspi, None, origin, _role(first[1])
             else:
                 remaining = VISIT_CAP - budget[0]
                 raw = _query_collection(frame, rule, Atspi, remaining) if remaining > 0 else None
@@ -566,14 +715,14 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
                             return
                         yielded = True
                         nid = f'{frame_id}.' + '.'.join(str(p) for p in parts)
-                        yield nid, m, 1 + len(parts), Atspi, None, origin
+                        yield nid, m, 1 + len(parts), Atspi, None, origin, _role(m)
                     if not yielded:
                         first = _first_showing_child(frame, Atspi)
                         if first is not None:
                             budget[0] += 1
                             if budget[0] > VISIT_CAP:
                                 return
-                            yield f'{frame_id}.{first[0]}', first[1], 2, Atspi, None, origin
+                            yield f'{frame_id}.{first[0]}', first[1], 2, Atspi, None, origin, _role(first[1])
                 else:
                     yield from _walk_subtree(frame_id, frame, 1, origin, depth, Atspi, budget)
                     if budget[0] > VISIT_CAP:
@@ -625,17 +774,18 @@ def _coverage(visited: int, deep: bool, truncated: bool, actionable: bool | None
 def tree(app: str | None = None, depth: int = 12, max_nodes: int = 400,
          enable: bool = True, *, deadline=None, cancel=None) -> dict:
     nodes, truncated, visited, deep, actionable = [], False, 0, False, False
+    missed = Missed()
     try:
-        for node_id, acc, level, Atspi, withheld, origin in _walk(app, depth, enable, deadline=deadline, cancel=cancel):
+        for node_id, acc, level, Atspi, withheld, origin, role in _walk(app, depth, enable, deadline=deadline,
+                                                                        cancel=cancel, missed=missed):
             visited += 1
             deep = deep or level >= CONTENT_DEPTH
             if withheld:
                 # The fact, never the name: a frame's name is the sensitive part.
                 # _node() is not called at all, so no text or bounds are read.
-                nodes.append({'id': node_id, 'role': _call(acc.get_role_name, '') or '',
-                              'withheld': withheld, 'depth': level})
+                nodes.append({'id': node_id, 'role': role, 'withheld': withheld, 'depth': level})
                 continue
-            row = _node(acc, node_id, Atspi, origin=origin)
+            row = _node(acc, node_id, Atspi, origin=origin, role=role)
             actionable = actionable or _actionable(row, level)
             if level and not row['name'] and row['role'] in QUIET_ROLES and 'text' not in row and 'value' not in row:
                 continue
@@ -647,7 +797,8 @@ def tree(app: str | None = None, depth: int = 12, max_nodes: int = 400,
     except _WalkStopped:
         truncated = True
     return {'nodes': nodes, 'truncated': truncated,
-            **_coverage(visited, deep, truncated, actionable)}
+            **_coverage(visited, deep, truncated, actionable),
+            **({UNREADABLE: len(missed.apps)} if missed.apps else {})}
 
 
 INTERACTIVE_ROLES = {'push button', 'button', 'toggle button', 'check box', 'radio button', 'link',
@@ -659,13 +810,12 @@ def interactive_in(rect, deadline, *, window=None):
     visible = host.visible_workspaces()
     marks = []
     try:
-        for _, acc, _, Atspi, withheld, win in _walk(None, 64, enable=False, deadline=deadline):
+        for _, acc, _, Atspi, withheld, win, role in _walk(None, 64, enable=False, deadline=deadline):
             if withheld or not win or privacy.of(win) or str(win.get('workspace')) not in visible:
                 continue
             if window is not None and win['address'] != window:
                 continue
-            role = _call(acc.get_role_name, '')
-            if _is_password(role) or role not in INTERACTIVE_ROLES:
+            if _closed(role) or role not in INTERACTIVE_ROLES:
                 continue
             bounds = _call(lambda: acc.get_component_iface().get_extents(Atspi.CoordType.WINDOW))
             if not bounds or bounds.width <= 0 or bounds.height <= 0:
@@ -682,7 +832,8 @@ def interactive_in(rect, deadline, *, window=None):
 
 
 def find(name: str | None = None, role: str | None = None, app: str | None = None, limit: int = 20,
-         *, deadline=None, cancel=None, enable: bool = True) -> dict:
+         *, deadline=None, cancel=None, enable: bool = True, check_names: bool = False) -> dict:
+    """`check_names`: a control whose name cannot be read counts as a failed read, not as a control without one."""
     if not name and not role:
         raise ValueError('give name and/or role')
     matches, visited, deep = [], 0, False
@@ -692,24 +843,27 @@ def find(name: str | None = None, role: str | None = None, app: str | None = Non
     # root index; one get_name per application, not per node.
     apps: dict[str, list] = {}
     truncated = False
+    missed = Missed()
     try:
-        for node_id, acc, level, Atspi, withheld, origin in _walk(
-                app, 64, enable=enable, deadline=deadline, cancel=cancel, role=role, use_collection=True):
+        for node_id, acc, level, Atspi, withheld, origin, node_role in _walk(
+                app, 64, enable=enable, deadline=deadline, cancel=cancel, role=role, use_collection=True,
+                missed=missed):
             visited += 1
             deep = deep or level >= CONTENT_DEPTH
             if withheld:
-                kept_out.append(withheld)
+                if withheld != UNREADABLE:      # that one is in `missed`
+                    kept_out.append(withheld)
                 continue
             root = node_id.split('.')[0]
             if level == 0:
                 apps[root] = [(_call(acc.get_name, '') or '?')[:40], False]
             elif level >= CONTENT_DEPTH and root in apps:
                 apps[root][1] = True
-            if name and name.lower() not in (_call(acc.get_name, '') or '').lower():
+            if name and name.lower() not in ((_title(acc) if check_names else _call(acc.get_name)) or '').lower():
                 continue
-            if role and role.lower() != (_call(acc.get_role_name, '') or '').lower():
+            if role and role.lower() != node_role.lower():
                 continue
-            matches.append(_node(acc, node_id, Atspi, origin=origin))
+            matches.append(_node(acc, node_id, Atspi, origin=origin, role=node_role))
             if len(matches) >= limit:
                 break
     except _WalkStopped:
@@ -719,12 +873,17 @@ def find(name: str | None = None, role: str | None = None, app: str | None = Non
         coverage['truncated'] = True
     if kept_out:
         coverage['withheld'] = len(kept_out)
+    if missed.apps:
+        coverage[UNREADABLE] = len(missed.apps)
     if matches:
         # A match proves the tree is usable, so the no-content note must not
         # fire. It could: this loop breaks at `limit`, so `deep` only reflects
         # what was walked before the break -- `--role frame --limit 2` stops at
         # depth 1 and looked like a desktop exposing nothing.
         coverage.pop('note', None)
+    elif missed.apps:
+        coverage['note'] = ('no match, but an application did not answer some of the questions, so parts of the '
+                            'desktop were not looked at. This does not show that the element is absent: try again.')
     elif kept_out:
         # Different from "this desktop exposes nothing" (#18): here something
         # WAS there and was deliberately not looked at, which changes what an
@@ -737,6 +896,17 @@ def find(name: str | None = None, role: str | None = None, app: str | None = Non
     elif not truncated:
         coverage.setdefault('note', _why_empty(apps))
     return {'nodes': matches, **coverage}
+
+
+def look(query: dict, *, absent: bool = False, **kwargs) -> dict:
+    """`find` for a yes or no. After a failed read it looks once more: a control that vanished during the walk
+    is one too, and is what a wait for its absence is about. A caller must not take `unreadable` as a no."""
+    if absent:
+        kwargs['check_names'] = True
+    found = find(**query, limit=1, **kwargs)
+    if not found['nodes'] and found.get(UNREADABLE) and not found.get('truncated'):
+        found = find(**query, limit=1, **kwargs)
+    return found
 
 
 def _why_empty(apps: dict[str, list]) -> str:
@@ -773,13 +943,19 @@ def resolve(node_id: str):
         acc = _call(lambda: acc.get_child_at_index(int(part)))
         if acc is None:
             raise MirrorError('stale_node', 'the element is gone; read the tree again')
+        name = _title(acc) if depth < 2 else ''
+        inside = depth < len(parts) - 1
+        role = _role(acc) if inside else None
+        if name is None or role == '':
+            raise MirrorError('unavailable', 'the application did not say what the element is inside, so it was '
+                                             'not read and nothing was done; try again')
+        refused = None
         if depth == 0:
-            app_name = _call(acc.get_name, '') or ''
-            refused = privacy.kind(app_name, '')
-        elif depth == 1:
-            refused = privacy.kind(app_name, _call(acc.get_name, '') or '')
-        else:
-            refused = None
+            app_name = name
+        if depth < 2:
+            refused = privacy.kind(app_name, name)
+        if inside and _is_password(role):
+            refused = refused or 'a password field'
         if refused:
             raise MirrorError('sensitive',
                               f'that element is inside {refused}, so it was not read '
@@ -788,7 +964,7 @@ def resolve(node_id: str):
 
 
 def _has(acc, Atspi, state: str) -> bool:
-    state_set = _call(lambda: acc.get_state_set())
+    state_set = _state_set(acc, Atspi)
     flag = getattr(getattr(Atspi, 'StateType', None), state, None)
     return bool(state_set is not None and flag is not None and _call(lambda: state_set.contains(flag), False))
 
@@ -802,56 +978,77 @@ def risk_facts(acc, Atspi) -> dict:
     """What the risk rules (#144) read about one control: role, names, its dialog's text.
 
     For the rules and for the owner's question only. Read even while observation
-    is paused, and never returned to the agent.
+    is paused, and never returned to the agent. `unread`: one of the reads failed,
+    so the facts say less than the screen does and the rules must ask.
     """
-    # (lambdas: an object that lacks a method reads as empty, like one whose application has died)
-    name, description = _call(lambda: acc.get_name(), '') or '', _call(lambda: acc.get_description(), '') or ''
-    text, parent = '', acc
-    for _ in range(DIALOG_PARENTS):
-        parent = _call(lambda: parent.get_parent())
-        if parent is None:
-            break
-        if (_call(lambda: parent.get_role_name(), '') or '') in ('dialog', 'alert'):
-            # Toolkits nest a dialog's labels under fillers, so its labels are read at any depth.
-            parts, stack, seen = [_call(parent.get_name, '') or ''], [parent], 0
-            while stack and seen < DIALOG_NODES:
-                node = stack.pop()
-                seen += 1
-                if node is not parent and (_call(node.get_role_name, '') or '') == 'label':
-                    parts.append(_call(node.get_name, '') or '')
-                stack.extend(reversed([c for c in (_call(lambda i=i: node.get_child_at_index(i))
-                                                   for i in range(min(_call(node.get_child_count, 0), 50)))
-                                       if c is not None]))
-            text = ' '.join(p for p in parts if p)[:DIALOG_TEXT]
-            break
-    role = _call(lambda: acc.get_role_name(), '') or ''
+    missed = Missed()
+    token = _missed.set(missed)
+    try:
+        role, name, description = _role(acc), _title(acc) or '', _text(acc, 'Description') or ''
+        text, parent = '', acc
+        for _ in range(DIALOG_PARENTS):
+            parent = _read(lambda: parent.get_parent(), lambda p: p is not None)
+            parent_role = _role(parent) if parent is not None else 'application'
+            if parent_role in ('application', 'desktop frame'):
+                break
+            if parent_role in ('dialog', 'alert'):
+                # Toolkits nest a dialog's labels under fillers, so its labels are read at any depth.
+                parts, stack, seen = [_title(parent) or ''], [parent], 0
+                while stack and seen < DIALOG_NODES:
+                    node = stack.pop()
+                    seen += 1
+                    if node is not parent and _role(node) == 'label':
+                        parts.append(_title(node) or '')
+                    count = _read(lambda: node.get_child_count(), lambda n: isinstance(n, int) and n >= 0, 0)
+                    stack.extend(reversed([c for c in (_child(node, i) for i in range(min(count, 50)))
+                                           if c is not None]))
+                text = ' '.join(p for p in parts if p)[:DIALOG_TEXT]
+                break
+        multi_line = _has(acc, Atspi, 'MULTI_LINE')
+    finally:
+        _missed.reset(token)
     return {'role': role, 'names': [name] + ([description] if description else []),
-            'dialog_text': text, 'multi_line': _has(acc, Atspi, 'MULTI_LINE')}
+            'dialog_text': text, 'multi_line': multi_line, 'unread': bool(missed.apps)}
 
 
 def focused(window: str) -> dict | None:
     """The focused element of the application that owns `window`, for the risk rules; None when unknown.
 
-    Unknown is an answer, and the careful one: the rules ask more with it. So
-    every doubt ends in None -- no such window, accessibility off, a sensitive
-    application, no focused element, or more than one.
+    None: no such window, accessibility off, a sensitive application, no focused
+    element, or more than one. Many applications never report focus, so typing
+    does not ask then (#144). A failed read in that application is not the same
+    as "no focus": it gives a row with `unread` and no identity (#172).
     """
     from . import host
+    missed, others = Missed(), set()
+    unread = {'role': '', 'names': [''], 'dialog_text': '', 'multi_line': False, 'unread': True, 'identity': None}
+
+    def failed():
+        return any(app not in others for app in missed.apps)
+
     try:
         pid = next((w.get('pid') for w in host.windows() if w.get('address') == window), None)
         if type(pid) is not int:
             return None
         skip, frames, found = set(), {}, []
-        for node_id, acc, level, Atspi, withheld, _origin in _walk(None, 64, enable=False, skip_children=skip):
+        for node_id, acc, level, Atspi, withheld, _origin, _role_name in _walk(
+                None, 64, enable=False, skip_children=skip, missed=missed):
             if level == 0:
-                if withheld or _call(acc.get_process_id) != pid:
+                owner = _pid(acc)
+                if owner is not None and owner != pid:
+                    others.add(node_id)
+                if withheld or owner != pid:
                     skip.add(node_id)
+                if owner is None:
+                    _miss()     # it may be the one that has the focus
             elif withheld:
                 continue
             elif level == 1:
                 frames[node_id] = _has(acc, Atspi, 'ACTIVE')
             elif _has(acc, Atspi, 'FOCUSED'):
                 found.append((node_id, acc, Atspi))
+        if failed():
+            return unread
         # A toolkit that marks its active frame narrows the choice; one that does not must have one focus.
         if any(frames.values()):
             found = [f for f in found if frames.get('.'.join(f[0].split('.')[:2]))]
@@ -862,7 +1059,9 @@ def focused(window: str) -> dict | None:
         # plus role and name, so an element swapped in at the same place is not taken for the old one.
         facts = risk_facts(acc, Atspi)
         return {**facts, 'identity': (pid, node_id, facts['role'], facts['names'][0])}
-    except (_WalkStopped, MirrorError, RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+    except _WalkStopped:
+        return unread if failed() else None
+    except (MirrorError, RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None
 
 
@@ -875,7 +1074,7 @@ def _full_text(acc):
 
 
 def _states(acc, node_id: str, Atspi) -> list:
-    return _call(lambda: _node(acc, node_id, Atspi, value=False).get('states', []), [])
+    return _state_names(acc, Atspi) or []
 
 
 def act(node_id: str, action: str, text: str | None = None, expect: dict | None = None,
@@ -906,12 +1105,14 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
         else:
             reason = risk.press_reason(facts['names'], facts['dialog_text'])
             rule = 'name' if any(risk.risky(n) for n in facts['names']) else 'dialog'
+        if not reason and facts['unread']:
+            rule, reason = 'unread', risk.UNREAD
         if reason:
             confirm({'rule': rule, 'role': facts['role'], 'name': facts['names'][0], 'reason': reason})
             # The answer took time: act on what is there now, and only if it is still the same control.
             acc, Atspi = resolve(node_id)
             again = risk_facts(acc, Atspi)
-            if (again['role'], again['names'][0]) != (facts['role'], facts['names'][0]):
+            if any(again[k] != facts[k] for k in ('role', 'unread')) or again['names'][0] != facts['names'][0]:
                 raise MirrorError('stale_node', 'the element changed while the question was open; '
                                                 'read the tree again')
 
@@ -921,7 +1122,7 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
     if on_target_pid is not None:
         on_target_pid(_call(lambda: acc.get_process_id()))
     tracing = observe()
-    role = _call(acc.get_role_name, '') if tracing else ''
+    role = _role(acc) if tracing else ''
     states_before = _states(acc, node_id, Atspi) if tracing else []
     cursor = subscribed_pid = None
     try:
@@ -996,7 +1197,7 @@ def _states_now(node_id, role, Atspi):
         node, _ = resolve(node_id)
     except MirrorError:
         return None
-    if _call(node.get_role_name, '') != role:
+    if _role(node) != role:
         return None
     return _states(node, node_id, Atspi)
 
@@ -1049,7 +1250,7 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
                 'states_before': states_before, 'states_after': states_after,
                 'waited_ms': int((time.monotonic() - started) * 1000)}
     after = got = states_after = None
-    password = _is_password(role)
+    password = _closed(role)    # (an unreadable role may be one)
     compare_text = action == 'set_text' and not password
 
     def probe(budget):
@@ -1062,7 +1263,7 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
             if exc.code != 'stale_node':
                 raise
             node = None
-        after = node if node is not None and _call(node.get_role_name, '') == role else None
+        after = node if node is not None and _role(node) == role else None
         got = _full_text(after) if compare_text and after is not None else None
         # The states reported are the ones that decided the result, not a later read.
         states_after = None if after is None else _states(after, node_id, Atspi)
@@ -1137,7 +1338,7 @@ def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, 
                 raise
             node = None
         seen = states_after = None
-        if node is not None and _call(node.get_role_name, '') == role:
+        if node is not None and _role(node) == role:
             v = _call(node.get_value_iface)
             seen = None if v is None else _call(v.get_current_value)
             states_after = _states(node, node_id, Atspi)
@@ -1169,7 +1370,7 @@ def _select(node_id, Atspi, timeout, write, observe) -> dict:
         raise MirrorError('unsupported', 'no enclosing list, tab bar or menu exposes AT-SPI Selection')
     index, target_id = int(parts[-k]), '.'.join(parts[:len(parts) - k + 1])
     target, _ = resolve(target_id)
-    role = _call(target.get_role_name, '')
+    role = _role(target)
     chosen = {'role': role, 'name': (_call(target.get_name, '') or '')[:120]} if observe() else {}
     states_before = _states(target, target_id, Atspi)
     out = {'ok': True, 'node': node_id, 'action': 'select', 'verified': True,
@@ -1194,7 +1395,7 @@ def _select(node_id, Atspi, timeout, write, observe) -> dict:
             if exc.code != 'stale_node':
                 raise
             return False
-        if _call(node.get_role_name, '') != role:
+        if _role(node) != role:
             return False
         states_after = _states(node, target_id, Atspi)
         live = _call(box.get_selection_iface)
