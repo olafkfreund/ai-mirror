@@ -386,8 +386,14 @@ class Toolkits:
         """Whether the position reported for this node may be wrong. An unknown toolkit counts."""
         root = node_id.split('.')[0]
         if root not in self._doubtful:
-            self._doubtful[root] = toolkit(self.roots[root]) != 'other'
+            self._doubtful[root] = toolkit(self.roots.get(root)) != 'other'
         return self._doubtful[root]
+
+    def flag(self, row: dict, node_id: str) -> None:
+        """Say on a returned position that it may be wrong. Set first: asking can use up the time of the walk."""
+        row['bounds_approximate'] = True
+        if not self.doubtful(node_id):
+            del row['bounds_approximate']
 
 
 def _node(acc, node_id: str, Atspi, value: bool = True, origin=None, role=None) -> dict:
@@ -805,7 +811,7 @@ def _coverage(visited: int, deep: bool, truncated: bool, actionable: bool | None
 def tree(app: str | None = None, depth: int = 12, max_nodes: int = 400,
          enable: bool = True, *, deadline=None, cancel=None) -> dict:
     nodes, truncated, visited, deep, actionable = [], False, 0, False, False
-    missed = Missed()
+    missed, toolkits = Missed(), Toolkits()
     try:
         for node_id, acc, level, Atspi, withheld, origin, role in _walk(app, depth, enable, deadline=deadline,
                                                                         cancel=cancel, missed=missed):
@@ -816,6 +822,8 @@ def tree(app: str | None = None, depth: int = 12, max_nodes: int = 400,
                 # _node() is not called at all, so no text or bounds are read.
                 nodes.append({'id': node_id, 'role': role, 'withheld': withheld, 'depth': level})
                 continue
+            if level == 0:
+                toolkits.roots[node_id] = acc
             row = _node(acc, node_id, Atspi, origin=origin, role=role)
             actionable = actionable or _actionable(row, level)
             if level and not row['name'] and row['role'] in QUIET_ROLES and 'text' not in row and 'value' not in row:
@@ -825,6 +833,8 @@ def tree(app: str | None = None, depth: int = 12, max_nodes: int = 400,
                 break
             row['depth'] = level
             nodes.append(row)
+            if 'bounds' in row:
+                toolkits.flag(row, node_id)
     except _WalkStopped:
         truncated = True
     return {'nodes': nodes, 'truncated': truncated,
@@ -839,9 +849,11 @@ INTERACTIVE_ROLES = {'push button', 'button', 'toggle button', 'check box', 'rad
 def interactive_in(rect, deadline, *, window=None):
     x, y, w, h = rect
     visible = host.visible_workspaces()
-    marks = []
+    marks, toolkits = [], Toolkits()
     try:
-        for _, acc, _, Atspi, withheld, win, role in _walk(None, 64, enable=False, deadline=deadline):
+        for node_id, acc, level, Atspi, withheld, win, role in _walk(None, 64, enable=False, deadline=deadline):
+            if level == 0:
+                toolkits.roots[node_id] = acc
             if withheld or not win or privacy.of(win) or str(win.get('workspace')) not in visible:
                 continue
             if window is not None and win['address'] != window:
@@ -857,6 +869,7 @@ def interactive_in(rect, deadline, *, window=None):
             if 2 * inside >= bw * bh:
                 marks.append(dict(box=[left, top, bw, bh], address=win['address'], role=role,
                                   name=(_call(acc.get_name, '') or '')[:80]))
+                toolkits.flag(marks[-1], node_id)
     except _WalkStopped:
         pass
     return sorted(marks, key=lambda m: (m['box'][1], m['box'][0]))[:200]
@@ -874,7 +887,7 @@ def find(name: str | None = None, role: str | None = None, app: str | None = Non
     # root index; one get_name per application, not per node.
     apps: dict[str, list] = {}
     truncated = False
-    missed = Missed()
+    missed, toolkits = Missed(), Toolkits()
     try:
         for node_id, acc, level, Atspi, withheld, origin, node_role in _walk(
                 app, 64, enable=enable, deadline=deadline, cancel=cancel, role=role, use_collection=True,
@@ -888,6 +901,7 @@ def find(name: str | None = None, role: str | None = None, app: str | None = Non
             root = node_id.split('.')[0]
             if level == 0:
                 apps[root] = [(_call(acc.get_name, '') or '?')[:40], False]
+                toolkits.roots[root] = acc
             elif level >= CONTENT_DEPTH and root in apps:
                 apps[root][1] = True
             if name and name.lower() not in ((_title(acc) if check_names else _call(acc.get_name)) or '').lower():
@@ -895,6 +909,8 @@ def find(name: str | None = None, role: str | None = None, app: str | None = Non
             if role and role.lower() != node_role.lower():
                 continue
             matches.append(_node(acc, node_id, Atspi, origin=origin, role=node_role))
+            if 'bounds' in matches[-1]:
+                toolkits.flag(matches[-1], node_id)
             if len(matches) >= limit:
                 break
     except _WalkStopped:
