@@ -165,6 +165,7 @@ Revert the PR. No state, schema or configuration changes.
 - 1 red: `python3 -m unittest discover -s tests -p test_a11y_probe.py` → FAILED (errors=2): a stuck child raised "Cannot send input after starting communication" on the second wait
 - 2: `python3 -m unittest` over every tests/test_*.py, in four parallel groups → OK, 1236 tests
 - 2 red: `python3 -m unittest tests.test_watch.Watch.test_the_element_watch_leaves_libatspi_to_the_main_thread` → FAILED: unavailable instead of confirmed, because the walk ran in the server
+- 2: `nix flake check -L` on 2a3a163 → exit 0 (Ran 1236 tests, and the VM checks)
 - 3: docs/usage.md
 - 3: AGENTS.md
 - 4: `live.py` on p620, a scratch script → 8 of 8 overlapping a11y_find complete, no probe child left after cancel, server exit 0
