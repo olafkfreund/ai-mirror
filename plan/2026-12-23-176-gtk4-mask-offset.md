@@ -151,7 +151,10 @@ Revert the merge commit and bump the input again. No state or configuration chan
 
 ## Deviations
 
-None yet.
+- Step 6: the test windows were shown one at a time instead of together. With several moved to a hidden
+  workspace at once, a capture by the deployed version did not return within 30 s in a trial run. One window
+  alone did not show it. Not investigated further.
+- Step 6: the zenity password field stayed empty; the check is that the whole window is black. The other fields held a dummy value.
 
 ## Evidence
 
@@ -166,6 +169,14 @@ None yet.
 - 4: `bash tests/check_atspi_failures.sh` → 0 failed in all four parts, 12 new cases, 35 s
 - O2: `bash tests/check_atspi_failures.sh` → no answer and an error hide the whole window; only the application's root is asked
 - 5: `python3 -m unittest discover -s tests` → 1305 tests, OK (run in four parts)
+- 6 red: `live.py`, deployed version, zenity by window → `hidden`, but 5948 of 113354 pixels black
+- 6: `live.py`, branch, zenity → `hidden` and every pixel black by window, by area and in two comparison captures; `ocr` finds no lines
+- 6: `live.py`, both versions, GTK3, Qt, Chromium → `hidden`, the same black rectangle, no `bounds_approximate`
+- 6: `ff.py`, both versions, Firefox, 4 captures each → the same black rectangle in 7; the first one was refused (`a password field appeared during capture`), as the deployed version did in the run before
+- 6: `live.py`, area capture with zenity on screen, 20 each → median 396 ms deployed, 400 ms branch (+1.1 %)
+- O1: `live.py` → zenity is black in every kind of capture
+- O3: `live.py` and `ff.py` → GTK3, Qt, Chromium and Firefox are covered exactly as by the deployed version
+- O4: `live.py` → `a11y_find` returns `bounds_approximate: true` for zenity and leaves it out for the other four
 - O1: `python3 -m unittest discover -s tests -p test_capture_password.py` → the zenity geometry hides the whole window
 - O2: `python3 -m unittest discover -s tests -p test_capture_password.py` → a field past its window is `not_checked`, and the window stays hidden
 - O3: `python3 -m unittest discover -s tests -p test_capture_password.py` → GTK3, Qt, Chromium and Gecko keep the exact box
