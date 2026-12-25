@@ -599,13 +599,58 @@ def _generation(args) -> int:
 
 
 FOCUS_WAIT = 1.0     # after a yes: how long the target window gets to hold the keyboard again
-CLOSES = re.compile(r'\b(close|kill|killactive|closewindow|forcekillactive|exit|quit|log ?out|logout|'
-                    r'shut ?down|shutdown|reboot|power ?off|poweroff)\b', re.I)
+# Matched with every run of spaces, - and _ read as one space.
+CLOSES = re.compile(r'\b((close|kill|exit|quit)s?|(close|kill) ?window|(force ?)?kill ?active|terminate|halt|log ?(out|off)|'
+                    r'sign ?out|end (the )?(current )?session|shut ?down|reboot|power ?off|'
+                    r'(restart|turn off) (the )?(computer|pc|machine))\b|'
+                    r'\bHL\.Dispatcher\(signal\)|\bwindow\.signal\b', re.I)    # neither says that it ends the program
+# Labels only. The system menu, the power menu and the power panel ask; the main Omarchy menu does not (#182).
+MENUS = re.compile(r'\bsystem ?menu\b|\bpower ?(menu|panel)\b|^\W*(power|restart( (the )?system)?)\W*$', re.I)
+BINDS_FRESH = 10.0   # seconds before Hyprland's list is read again: about 25 ms, next to 164 ms for a key batch
+BINDS_KEEP = 600.0   # how long the last good list of the same instance stands in for one that cannot be read
+_MODMASK = {1: 'SHIFT', 4: 'CTRL', 8: 'ALT', 64: 'META'}
 _CLOSE_BINDS: tuple[tuple, list[str]] | None = None
+_LIVE_BINDS: tuple[str, float, list[tuple]] | None = None    # instance, when it was read, closing binds
 
 
-def _close_binds() -> list[str]:
-    """The key combos of every Hyprland bind that closes a window or ends the session (#144).
+def _asks(label, command) -> bool:
+    label, command = (re.sub(r'[-_\s]+', ' ', text) for text in (label, command))
+    return bool(CLOSES.search(f'{label} {command}') or MENUS.search(label))
+
+
+def _live_close_binds(rows) -> list[tuple]:
+    """(modifiers, key, ignore_mods) of each row that closes something and that a press here can fire."""
+    return [(frozenset(name for bit, name in _MODMASK.items() if row['modmask'] & bit), row['key'],
+             'ignore_mods' in row['flags'])
+            for row in rows
+            if (not row['submap'] or 'submap_universal' in row['flags'])
+            and not row['catchall'] and not row['modmask'] & ~sum(_MODMASK)
+            and _asks(row['description'], row['dispatcher'])]
+
+
+def _close_binds() -> list:
+    """Every bind that closes a window, ends the session or opens the system or power menu (#144, #182).
+
+    Hyprland's own list, which has the defaults and what changed at run time, and the owner's files,
+    which alone show the command behind a harmless label. A list that cannot be read is replaced by
+    the last good one for a while, and then by `risk.UNREAD_BINDS`; never by "there are none".
+    """
+    global _LIVE_BINDS
+    from . import risk
+    # The instance the grant names: this process's environment may name one that is gone.
+    instance, now = control.read_state().get('instance'), control.monotonic()
+    known = _LIVE_BINDS if _LIVE_BINDS and _LIVE_BINDS[0] == instance else None
+    if known is None or now - known[1] >= BINDS_FRESH:
+        try:
+            known = _LIVE_BINDS = (instance, now, _live_close_binds(host.binds(instance)))
+        except (OSError, ValueError):
+            if known is None or now - known[1] > BINDS_KEEP:
+                return [risk.UNREAD_BINDS, *_lua_close_binds()]
+    return [*known[2], *_lua_close_binds()]
+
+
+def _lua_close_binds() -> list[str]:
+    """The closing binds in the owner's own Hyprland files, as key combos (#144).
 
     From the bind index, by its label or its command: a bind whose command is a
     Lua function has only its label to go by. Read again only when a config file
@@ -617,11 +662,11 @@ def _close_binds() -> list[str]:
         stamp = tuple(sorted((p.name, p.stat().st_mtime_ns) for p in index.HYPR_DIR.glob('*.lua')))
         if _CLOSE_BINDS is None or _CLOSE_BINDS[0] != (str(index.HYPR_DIR), stamp):
             binds = [b['keys'] for b in index.keys()['binds']
-                     if not b.get('computed') and CLOSES.search(f"{b.get('label') or ''} {b.get('command') or ''}")]
+                     if not b.get('computed') and _asks(b.get('label') or '', b.get('command') or '')]
             _CLOSE_BINDS = ((str(index.HYPR_DIR), stamp), binds)
         return list(_CLOSE_BINDS[1])
     except (OSError, ValueError, KeyError, TypeError):
-        return []   # no readable config: the built-in close combos still ask
+        return []   # no readable config: Hyprland's own list and the built-in combos still ask
 
 
 _NOT_PROBED = object()
@@ -652,7 +697,8 @@ def _input_gate(actions, lines, owners, window, generation, cancel, unattended, 
             raise
     typing = bool(window) and needs_window(actions)
     focus = a11y.focused(window) if typing else None
-    close = _close_binds() if any(line.startswith(('P ', 'K ')) for line in lines) else []
+    # A bind can sit on a bare mouse button or scroll step, so those need the list too.
+    close = _close_binds() if any(line.startswith(('P ', 'K ', 'B ', 'S ')) for line in lines) else []
     reasons, down = risk.input_reasons(actions, focus, held, close)
     if not reasons:
         return lines, owners, down, held, _NOT_PROBED

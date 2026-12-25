@@ -44,6 +44,114 @@ class RiskInput(unittest.TestCase):
             with self.subTest(keys=keys):
                 self.assertTrue(risk.input_reasons([key(*keys)], field(), set(), ['SUPER + X'])[0])
 
+    def fires(self, bind, *keys, held=()):
+        return risk.input_reasons([key(*keys)], field(), set(held), [bind])[0]
+
+    def test_a_row_from_hyprland_asks_on_its_exact_modifiers_only(self):
+        # Hyprland fires SUPER + W on exactly Super; with Shift too it is another shortcut.
+        for keys, asks in [(('SUPER', 'W'), True), (('WIN', 'W'), True), (('SUPER', 'SHIFT', 'W'), False),
+                           (('SUPER', 'ALT', 'W'), False), (('W',), False), (('SUPER', 'E'), False)]:
+            with self.subTest(keys=keys):
+                self.assertEqual(self.fires((frozenset({'META'}), 'W', False), *keys),
+                                 [risk.CLOSE_BIND] if asks else [])
+        self.assertTrue(self.fires((frozenset({'META'}), 'W', False), 'W', held={'RIGHTMETA'}))
+        self.assertTrue(self.fires((frozenset({'META'}), 'Super_L', False), 'SUPER'), 'a bind on a modifier alone')
+
+    def test_a_row_that_ignores_modifiers_asks_with_any(self):
+        for mods in (frozenset(), frozenset({'META'})):
+            for keys in [('F9',), ('SHIFT', 'F9'), ('SUPER', 'CTRL', 'F9')]:
+                with self.subTest(mods=mods, keys=keys):
+                    self.assertTrue(self.fires((mods, 'F9', True), *keys))
+            self.assertEqual(self.fires((mods, 'F8', True), 'F9'), [])
+
+    def test_a_bind_is_found_under_every_name_hyprland_takes_for_its_key(self):
+        for name, pressed in [('Page_Up', 'PAGEUP'), ('Prior', 'PAGEUP'), ('NEXT', 'PAGEDOWN'), ('bracketleft', '['),
+                              ('KP_Delete', 'KPDOT'), ('KP_Enter', 'KPENTER'), ('Caps_Lock', 'CAPSLOCK'),
+                              ('quoteright', 'APOSTROPHE'), ('less', '102ND'), ('code:24', 'Q'), ('ESCAPE', 'ESC'),
+                              ('Return', 'ENTER'), ('w', 'W'), ('XF86AudioRaiseVolume', 'VOLUMEUP'),
+                              ('XF86AudioLowerVolume', 'VOLUMEDOWN'), ('F24', 'F24'), ('F24', 'ZENKAKUHANKAKU'),
+                              ('XF86AudioMicMute', 'MICMUTE'), ('XF86AudioMicMute', 'F20'), ('XF86Sleep', 'SLEEP')]:
+            with self.subTest(name=name, pressed=pressed):
+                self.assertTrue(self.fires((frozenset(), name, False), pressed))
+                self.assertTrue(self.fires(f'SUPER + {name}', 'SUPER', pressed))
+                self.assertEqual(self.fires((frozenset(), name, False), 'B'), [])
+
+    def test_every_name_in_the_keysym_table_is_a_key(self):
+        from ai_mirror.input import KEYS, KEYSYMS
+        for name, keys in KEYSYMS.items():
+            self.assertEqual((name, set(keys.split('/')) - KEYS.keys()), (name.lower(), set()))
+
+    def test_a_key_that_cannot_be_placed_asks_on_every_key_with_its_modifiers(self):
+        for bind in ((frozenset({'META'}), 'XF86Eject', False), (frozenset({'META'}), 'XF86Eject', True),
+                     'SUPER + XF86Eject'):
+            with self.subTest(bind=bind):
+                self.assertTrue(self.fires(bind, 'SUPER', 'E'))
+                for keys in [('E',), ('CTRL', 'E'), ('SUPER',)]:
+                    self.assertEqual(self.fires(bind, *keys), [], keys)
+        for bind in ((frozenset(), 'XF86Eject', False), (frozenset({'SHIFT'}), 'XF86Eject', False), 'XF86Eject'):
+            for keys in [('E',), ('SHIFT', 'E'), ('SUPER', 'E')]:
+                with self.subTest(bind=bind, keys=keys):
+                    self.assertEqual(self.fires(bind, *keys), [])
+        click = dict(type='click', x=0, y=0, modifiers=['SUPER'])
+        self.assertEqual(risk.input_reasons([click], None, set(), ['SUPER + XF86Eject'])[0], [], 'a button is no key')
+
+    def test_a_bind_in_the_files_takes_every_modifier_name_hyprland_takes(self):
+        for name, mod in [('LOGO', 'SUPER'), ('MOD4', 'SUPER'), ('WIN', 'SUPER'), ('META', 'SUPER'), ('super_l', 'SUPER'),
+                          ('SUPER_R', 'SUPER'), ('MOD1', 'ALT'), ('ALT_L', 'ALT'), ('ALT_R', 'ALT'), ('CTRL_L', 'CTRL'),
+                          ('CONTROL', 'CTRL'), ('CONTROL_L', 'CTRL'), ('Control_R', 'CTRL'), ('SHIFT_L', 'SHIFT')]:
+            with self.subTest(name=name):
+                self.assertTrue(self.fires(f'{name} + X', mod, 'X'))
+                self.assertEqual(self.fires(f'{name} + X', 'X'), [], 'never the bare key')
+
+    def test_a_modifier_nobody_knows_asks_on_its_key_with_any_chord(self):
+        for bind in ('$mod + X', 'MOD5 + X', 'SHIFT + HYPER + X'):
+            for keys, asks in [(('SUPER', 'SHIFT', 'X'), True), (('CTRL', 'SHIFT', 'X'), True),
+                               (('ALT', 'SHIFT', 'X'), True), (('X',), False), (('SHIFT', 'X'), False),
+                               (('SUPER', 'SHIFT', 'E'), False)]:
+                with self.subTest(bind=bind, keys=keys):
+                    self.assertEqual(bool(self.fires(bind, *keys)), asks)
+
+    def test_a_bind_on_a_mouse_button_or_a_scroll_step_asks(self):
+        click = dict(type='click', x=0, y=0)
+        for action, name in [
+            (dict(click, button='back'), 'mouse:275'), (dict(type='mouse_down', button='middle'), 'mouse:274'),
+            (dict(type='drag', x=0, y=0, to_x=9, to_y=9), 'mouse:272'), (dict(type='scroll', dy=1), 'mouse_down'),
+            (dict(type='scroll', dy=-3), 'mouse_up'), (dict(type='scroll', dx=-1), 'mouse_left'),
+            (dict(type='scroll', dx=2), 'mouse_right'), (dict(type='scroll', dx=2, dy=1), 'mouse_right'),
+            (dict(type='scroll', dx=2, dy=1), 'mouse_down'),
+        ]:
+            for mods, pressed, asks in [((), [], True), (('META',), ['SUPER'], True), (('META',), [], False),
+                                        ((), ['SUPER'], False)]:
+                with self.subTest(action=action, name=name, mods=mods, pressed=pressed):
+                    reasons = risk.input_reasons([dict(action, modifiers=pressed)], None, set(),
+                                                 [(frozenset(mods), name, False)])[0]
+                    self.assertEqual(reasons, [risk.CLOSE_BIND] if asks else [])
+        self.assertTrue(risk.input_reasons([click], None, {'LEFTMETA'}, [(frozenset({'META'}), 'mouse:272', False)])[0])
+        for action in (dict(type='scroll', dy=-1), dict(type='mouse_up', button='left'), dict(type='move', x=0, y=0)):
+            self.assertEqual(risk.input_reasons([action], None, set(), [(frozenset(), 'mouse_down', False),
+                                                                        (frozenset(), 'mouse:272', False)])[0], [])
+
+    def test_unknown_shortcuts_ask_on_every_chord_and_function_key(self):
+        unknown = [risk.UNREAD_BINDS, 'SUPER + J']
+        scroll = dict(type='scroll', dy=1)
+        for action, reason in [
+            (key('SUPER', 'T'), risk.UNKNOWN_BINDS), (key('ALT', 'TAB'), risk.UNKNOWN_BINDS),
+            (key('CTRL', 'A'), risk.UNKNOWN_BINDS), (key('F12'), risk.UNKNOWN_BINDS),
+            (key('SHIFT', 'F4'), risk.UNKNOWN_BINDS), (key('F13'), risk.UNKNOWN_BINDS),
+            (dict(scroll, modifiers=['CTRL']), risk.UNKNOWN_BINDS),
+            (dict(type='click', x=0, y=0, modifiers=['ALT']), risk.UNKNOWN_BINDS),
+            (key('SUPER', 'J'), risk.CLOSE_BIND), (key('CTRL', 'W'), risk.CLOSE_BIND),
+            (key('A'), None), (key('SHIFT', 'A'), None), (key('TAB'), None), (key('SUPER'), None), (scroll, None),
+            (dict(type='click', x=0, y=0, modifiers=['SHIFT']), None),
+        ]:
+            with self.subTest(action=action):
+                self.assertEqual(risk.input_reasons([action], field(), set(), unknown)[0], [reason] if reason else [])
+
+    def test_the_power_key_always_asks(self):
+        for keys in [('POWER',), ('SHIFT', 'POWER'), ('SUPER', 'POWER')]:
+            with self.subTest(keys=keys):
+                self.assertTrue(risk.input_reasons([key(*keys)], field(), set(), [])[0])
+
     def test_focus_rules(self):
         for action, focus, asks in [
             (typed('a\nb'), field(), True), (typed('secret'), field('password text'), True),
@@ -326,7 +434,8 @@ import tempfile                                             # noqa: E402
 from unittest.mock import patch                             # noqa: E402
 
 from ai_mirror import a11y, api, ask, control, host, index  # noqa: E402
-from test_invariants import Base, FakeHelper, grant         # noqa: E402
+from ai_mirror.input import encode                          # noqa: E402
+from test_invariants import REAL_BINDS, Base, FakeHelper, grant  # noqa: E402
 from test_risk_ask import Acc, OTHER, WINDOW, desk          # noqa: E402
 
 CTRL_DOWN, ENTER, CTRL_W, A_DOWN, A_UP = 'K 29 1', 'P 28', 'P 29 17', 'K 30 1', 'K 30 0'
@@ -516,6 +625,21 @@ class InputGate(Base):
         self.send([key('SUPER', 'W')], 'deny')
         self.assertEqual((len(self.asked), self.code(), self.sent()), (1, 'declined', []))
 
+    def test_unknown_shortcuts_ask_before_a_chord_and_an_unattended_server_refuses_it(self):
+        self.binds = [getattr(risk, 'UNREAD_BINDS', '?')]
+        self.send([key('SUPER', 'T')], 'deny')
+        self.assertEqual((len(self.asked), self.code(), self.sent()), (1, 'declined', []))
+        self.send([key('SUPER', 'T')], 'confirm')
+        self.assertEqual((self.code(), self.sent()), (None, ['P 125 20']))
+        self.helper.sent.clear()
+        self.asked.clear()
+        for keys in [('SUPER', 'T'), ('F12',), ('SHIFT', 'F4')]:
+            self.send([key(*keys)], unattended=(Path('/policy'), 'signature'))
+            self.assertEqual((self.code(), self.sent()), ('declined', []))
+        self.assertFalse(ask._path().exists())
+        self.send([key('TAB')])
+        self.assertEqual((self.code(), self.sent()), (None, ['P 15']))
+
     def test_an_unattended_server_refuses_a_risky_batch_without_a_dialog(self):
         self.send([{'type': 'type', 'text': 'a\nb'}], unattended=(Path('/policy'), 'signature'))
         self.assertEqual((self.code(), self.sent(), self.batches), ('declined', [], []))
@@ -673,14 +797,153 @@ class CloseBinds(Base):
     LUA = '''
 o.bind("SUPER + W", "Close window", function() close_it() end)
 o.bind("SUPER + SHIFT + E", "Leave", "hyprctl dispatch exit")
+o.bind("SUPER + F6", "Stop it", hl.dsp.window.signal({ signal = 15 }))
 o.bind("SUPER + ALT + N", "nixarchy packages", "omarchy-shell shell toggle nixarchy.pkg '{}'")
 o.bind("SUPER + " .. key, "Close group " .. group, function() end)
 '''
 
+    RECORDED = (Path(__file__).parent / 'fixtures/hyprland_binds.txt').read_text()     # Hyprland 0.57, a small part
+    ROW = ('bind\n\tflags: {}\n\tmodmask: {}\n\tsubmap: {}\n\tkey: {}\n\tkeycode: 0\n\tcatchall: {}\n'
+           '\tdescription: {}\n\tdispatcher: {}\n\targ: 7\n\n')
+
+    def setUp(self):
+        super().setUp()
+        self.clock, self.reads, self.instance, self.reply = 100.0, [], 'granted_sig', self.RECORDED
+        for target, name, replacement in (
+                (api, '_CLOSE_BINDS', None), (host, 'binds', REAL_BINDS), (host, '_ipc', self.ipc),
+                (control, 'monotonic', lambda: self.clock), (control, 'held_keys', lambda generation: set()),
+                (control, 'read_state', lambda: {'instance': self.instance}),
+                (index, 'HYPR_DIR', Path(self.enterContext(tempfile.TemporaryDirectory())))):
+            self.enterContext(patch.object(target, name, replacement, create=True))
+
+    def ipc(self, signature, request, *_):
+        self.reads.append((signature, request))
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return self.reply
+
+    def row(self, modmask, key, description='Close window', dispatcher='HL.Dispatcher(close)', flags='', submap='',
+            catchall='false'):
+        return self.ROW.format(flags, modmask, submap, key, catchall, description, dispatcher)
+
+    def asks(self, *keys, action=None):
+        """What the real gate asks about this chord, from the reply that Hyprland gives."""
+        actions, asked = [action or key(*keys)], []
+        with patch.object(ask, 'action', lambda request, *a, **k: asked.append(request['reason'])):
+            api._input_gate(actions, *encode(actions, with_owners=True), None, 1, None, None)
+        return asked
+
+    def test_what_hyprland_reports_as_closing_asks_and_the_rest_does_not(self):
+        for keys in [('SUPER', 'W'), ('SUPER', 'Q'), ('CTRL', 'ALT', 'DELETE'), ('SUPER', 'ESC'), ('SUPER', 'CTRL', 'P'),
+                     ('POWER',)]:
+            with self.subTest(keys=keys):
+                self.assertEqual(self.asks(*keys), [risk.CLOSE_BIND])
+        for keys in [('SUPER', 'SPACE'), ('SUPER', 'SHIFT', 'F23'), ('SUPER', 'SHIFT', 'W'), ('SUPER', 'CTRL', 'L'),
+                     ('SUPER', '1'), ('SUPER', 'F'), ('SUPER', 'CTRL', 'T'), ('SUPER', 'CTRL', 'I'), ('SUPER', 'C'),
+                     ('SUPER', 'T'), ('CTRL', 'DELETE'), ('MUTE',), ('A',), ('F5',)]:
+            with self.subTest(keys=keys):
+                self.assertEqual(self.asks(*keys), [])
+        self.assertEqual(self.asks(action=dict(type='scroll', dy=1, modifiers=['SUPER'])), [])
+        self.assertEqual(self.reads, [('granted_sig', 'binds')], 'read once, from the instance of the grant')
+
+    def test_every_kind_of_closing_row_asks(self):
+        for rows, keys in [
+            (self.row(0, 'F5', '', 'HL.Dispatcher(exit)'), ('F5',)),
+            (self.row(64, 'F6', 'Stop it', 'HL.Dispatcher(signal)'), ('SUPER', 'F6')),
+            (self.row(64, 'F7', 'Stop it', 'HL.Dispatcher(kill)'), ('SUPER', 'F7')),
+            (self.row(1, 'F8', 'Sign out', 'function: 0x55d0c0ffee00'), ('SHIFT', 'F8')),
+            (self.row(64, 'F9', flags='locked, ignore_mods'), ('SUPER', 'SHIFT', 'F9')),
+            (self.row(64, 'X', submap='resize', flags='submap_universal'), ('SUPER', 'X')),
+            (self.row(64, 'XF86Eject'), ('SUPER', 'E')),
+        ]:
+            with self.subTest(keys=keys):
+                self.reply, self.clock = self.RECORDED + rows, self.clock + 10
+                self.assertEqual(self.asks(*keys), [risk.CLOSE_BIND])
+
+    def test_a_row_that_no_press_can_fire_does_not_ask(self):
+        for rows in (self.row(64, 'X', submap='resize'), self.row(64, '', flags='catch_all', catchall='true'),
+                     self.row(64 | 128, 'X'), self.row(64 | 2, 'X'), self.row(0, 'XF86Eject'),
+                     self.row(64, 'X', 'Leave', 'function: 0x55d0c0ffee00')):
+            with self.subTest(rows=rows):
+                self.reply, self.clock = self.RECORDED + rows, self.clock + 10
+                self.assertEqual(self.asks('SUPER', 'X') + self.asks('X'), [])
+
+    def test_a_bare_mouse_button_and_a_scroll_step_are_judged_by_the_gate(self):
+        self.reply = self.RECORDED + self.row(0, 'mouse:275') + self.row(64, 'mouse_left')
+        click, scroll = dict(type='click', x=1, y=1), dict(type='scroll', dx=-1)
+        self.assertEqual(self.asks(action=dict(click, button='back')), [risk.CLOSE_BIND])
+        self.assertEqual(self.asks(action=dict(scroll, modifiers=['SUPER'])), [risk.CLOSE_BIND])
+        for action in (click, scroll, dict(scroll, dx=1, modifiers=['SUPER']), dict(type='move', x=1, y=1)):
+            self.assertEqual(self.asks(action=action), [])
+        self.reply, self.clock = self.RECORDED + self.row(0, 'mouse_up'), self.clock + 10
+        self.assertEqual(self.asks(action=dict(type='scroll', dy=-1)), [risk.CLOSE_BIND])
+        self.assertEqual(self.asks(action=dict(type='scroll', dy=1)), [])
+
+    def test_the_spelling_of_a_label_does_not_matter(self):
+        for label, asks in [
+            ('System menu', True), ('system-menu', True), ('SystemMenu', True), ('Open the system_menu', True),
+            ('Power menu…', True), ('Power-menu', True), ('Powermenu', True), ('power_menu', True), ('Power', True),
+            ('Power panel', True), ('power-panel', True), (' power ', True), ('Sign out', True), ('Log-off', True),
+            ('Signout', True), ('End session', True), ('Logout', True), ('close_window', True), ('Kill-active', True),
+            ('Terminate window', True), ('Restart computer', True), ('Turn off the computer', True), ('Shut-down', True),
+            ('Power  menu', True), ('Power - menu', True), ('Log  out', True), ('Power…', True), ('Closes window', True),
+            ('End the current session', True), ('Halt', True), ('Restart', True), ('Restart system', True),
+            ('Restart system audio', False), ('Restart the bar', False), ('Closed captions', False),
+            ('Omarchy menu', False), ('Theme menu', False), ('Cycle power profile', False), ('Power profile menu', False),
+            ('Lock system', False), ('Toggle system audio', False), ('Design a logo', False), ('Signal', False),
+            ('Restart Waybar', False), ('Turn off touchpad', False), ('Suspend', False), ('Sessions menu', False),
+        ]:
+            with self.subTest(label=label):
+                self.reply, self.clock = self.row(64, 'X', label, 'HL.Dispatcher(global)'), self.clock + 10
+                self.assertEqual(bool(self.asks('SUPER', 'X')), asks)
+
+    def test_a_list_is_fresh_then_the_last_good_one_then_unknown(self):
+        close_w, close_x, unknown = self.row(64, 'W'), self.row(64, 'X'), [risk.UNKNOWN_BINDS]
+        self.reply = close_w
+        self.assertEqual(self.asks('SUPER', 'W'), [risk.CLOSE_BIND])
+        self.reply, self.clock = close_x, self.clock + 9.9
+        self.assertEqual((self.asks('SUPER', 'X'), len(self.reads)), ([], 1), 'fresh: not read again')
+        self.clock += 0.1
+        self.assertEqual((self.asks('SUPER', 'X'), len(self.reads)), ([risk.CLOSE_BIND], 2))
+        self.reply, good = FileNotFoundError('no socket'), self.clock
+        self.clock = good + 600
+        self.assertEqual((self.asks('SUPER', 'X'), self.asks('SUPER', 'T')), ([risk.CLOSE_BIND], []))
+        self.instance = 'restarted_sig'
+        self.assertEqual(self.asks('SUPER', 'T'), unknown, 'never the list of another instance')
+        self.instance, self.clock = 'granted_sig', good + 600.1
+        self.assertEqual(self.asks('SUPER', 'T'), unknown, 'the last good list has an age limit')
+        self.reply = close_x
+        self.assertEqual(self.asks('SUPER', 'T'), [], 'a good read ends it')
+
+    def test_a_list_that_cannot_be_read_is_never_empty_and_the_files_still_count(self):
+        (index.HYPR_DIR / 'bindings.lua').write_text('o.bind("SHIFT + PAUSE", "Close window", hl.dsp.window.close())\n')
+        recorded = self.RECORDED
+        for reply in (FileNotFoundError('no socket'), ConnectionRefusedError(), TimeoutError('slow'),
+                      ConnectionResetError('no reply'), ValueError('too large'),
+                      UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'x'), 'unknown request', '[]', '\n\n',
+                      recorded[:-1], recorded[:-3], recorded[:len(recorded) // 2], recorded + 'bind\n',
+                      recorded.replace('\tflags: \n', '', 1), recorded.replace('modmask: 64', 'modmask: x', 1),
+                      recorded.replace('description: Terminal', 'description: Term\ninal', 1)):
+            with self.subTest(reply=str(reply)[-40:]):
+                self.reply = reply
+                self.assertEqual(self.asks('SUPER', 'T'), [risk.UNKNOWN_BINDS])
+                self.assertEqual(self.asks('F5'), [risk.UNKNOWN_BINDS])
+                self.assertEqual(self.asks('SHIFT', 'PAUSE'), [risk.CLOSE_BIND])
+                self.assertEqual(self.asks('CTRL', 'W'), [risk.CLOSE_BIND])
+                self.assertEqual(self.asks('A'), [])
+
+    def test_the_index_of_keys_holds_only_what_the_files_say(self):
+        (index.HYPR_DIR / 'bindings.lua').write_text(self.LUA)
+        with patch.object(index, 'sh', lambda *a, **k: '[{}, {}]'):
+            api._close_binds()
+            keys = index.keys()
+        self.assertEqual([b['source'] for b in keys['binds']], ['bindings.lua'] * 5)
+
     def test_binds_that_close_a_window_or_end_the_session_are_found_by_label_or_command(self):
+        self.reply = self.row(64, 'E', 'Files', 'HL.Dispatcher(global)')
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / 'bindings.lua').write_text(self.LUA)
             with patch.object(index, 'HYPR_DIR', Path(tmp)):
-                self.assertEqual(sorted(api._close_binds()), ['SUPER + SHIFT + E', 'SUPER + W'])
+                self.assertEqual(sorted(api._close_binds()), ['SUPER + F6', 'SUPER + SHIFT + E', 'SUPER + W'])
             with patch.object(index, 'HYPR_DIR', Path(tmp) / 'missing'):
                 self.assertEqual(api._close_binds(), [])

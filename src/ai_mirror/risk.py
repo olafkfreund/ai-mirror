@@ -3,7 +3,7 @@
 import re
 from unicodedata import category, normalize
 
-from .input import KEYS, MODIFIERS, encode, key_code
+from .input import KEYS, KEYSYMS, MODIFIERS, encode, key_code
 
 # RISKY, BACKS_OUT, _RISKY_WORDS, RISKY_I18N and RISKY_I18N_PLAIN are
 # from Freefall's src/freefall/decide/local.py (MIT, see NOTICE).
@@ -193,10 +193,74 @@ def _takes_space(focus):
                             or (focus['role'] in _SPACE_ROLES and not focus.get('editable')))
 
 
+UNREAD_BINDS = '?'   # among close_binds: Hyprland's own list could not be read
+CLOSE_BIND = 'This shortcut can close a window or end the session.'
+UNKNOWN_BINDS = "Hyprland's shortcuts could not be read, so this one may close a window or end the session."
+_CHORD = {'CTRL', 'ALT', 'META'}
+
+
+def _bind_keys(part):
+    """The keys a bind means by this name: a key code, a mouse event, an encoder name or an xkb keysym."""
+    part = part.strip().lower()
+    if re.fullmatch(r'mouse:\d+|mouse_(?:down|up|left|right)', part):
+        return {part}
+    if part.startswith('code:') and part[5:].isdecimal():
+        code = int(part[5:]) - 8     # an xkb key code is the evdev code plus 8
+        return {_KEY_NAMES[code]} if code in _KEY_NAMES else set()
+    keys = set(KEYSYMS.get(part, '').split('/')) - {''}
+    try:
+        keys.add(_KEY_NAMES[key_code(part)])
+    except ValueError:
+        pass
+    return keys
+
+
+def _close_rules(close_binds):
+    """(modifiers, keys, match) for each closing bind. Without keys, the bind's key could not be placed."""
+    # What applications and the power key do themselves: an extra modifier still asks.
+    rules = [(frozenset(mods), {key}, 'within')
+             for mods, key in ((['CTRL'], 'W'), (['CTRL'], 'Q'), (['CTRL'], 'F4'), (['ALT'], 'F4'), ([], 'POWER'))]
+    for bind in close_binds:
+        if bind == UNREAD_BINDS:
+            continue
+        if isinstance(bind, str):
+            *before, key = bind.split('+')
+            named = [_bind_keys(part) for part in before]
+            mods = frozenset(_MODS[name] for names in named for name in names if name in _MODS)
+            match = 'within' if all(named) else 'chord'     # a modifier nobody knows may be any of them
+            keys = _bind_keys(key)
+        else:
+            mods, key, ignore_mods = bind
+            match = 'within' if ignore_mods else 'exact'
+            keys = _bind_keys(key)
+            if ignore_mods and keys:
+                mods = frozenset()
+        # A key that cannot be placed may be any key, but without a chord modifier that would be all typing.
+        if keys or match == 'chord' or mods & _CHORD:
+            rules.append((mods, {_MODS.get(name, name) for name in keys}, match))
+    return rules, UNREAD_BINDS in close_binds
+
+
+def _bind_reason(name, mods, close):
+    """Why pressing this key or button, or this scroll step, can close something through a shortcut."""
+    rules, unread = close
+    modifier = name in _MODS
+    if modifier:
+        name = _MODS[name]
+        mods = mods | {name}
+    for bound, keys, match in rules:
+        if name not in keys and (keys or modifier or name.startswith('mouse')):
+            continue
+        if mods == bound if match == 'exact' else bound <= mods and (match == 'within' or mods & _CHORD):
+            return CLOSE_BIND
+    if unread and not modifier and (mods & _CHORD or re.fullmatch(r'F\d+', name)):
+        return UNKNOWN_BINDS
+    return None
+
+
 def _key_reason(name, mods, focus, close):
-    combo = mods | {name}
-    if any(bind <= combo for bind in close):
-        return 'This shortcut can close a window or end the session.'
+    if reason := _bind_reason(name, mods, close):
+        return reason
     name = _SAME_KEY.get(name, name)
     if (name == 'ENTER' and mods == {'CTRL'}) or (name == 'S' and mods == {'ALT'}):
         return 'This shortcut can send a message.'
@@ -221,15 +285,13 @@ def _key_reason(name, mods, focus, close):
 
 
 def input_reasons(actions, focus, held, close_binds):
-    """Return reasons and physically held key names. close_binds contains index keys strings."""
-    close = [{'CTRL', 'W'}, {'CTRL', 'Q'}, {'CTRL', 'F4'}, {'ALT', 'F4'}]
-    for bind in close_binds:
-        try:
-            names = [_KEY_NAMES[key_code(part.strip())] for part in bind.split('+')]
-        except ValueError:
-            continue  # This bind contains a key the input encoder cannot name.
-        close.append({_MODS.get(n, n) for n in names})
+    """Return reasons and physically held key names.
 
+    close_binds holds index keys strings from the owner's files, which ask with extra modifiers too;
+    (modifiers, key, ignore_mods) rows from Hyprland, matched as Hyprland does (#182); and
+    UNREAD_BINDS when that list is not known.
+    """
+    close = _close_rules(close_binds)
     down = {_KEY_NAMES[key_code(n)] for n in held}
     reasons = []
     moved = typed = False
@@ -272,8 +334,20 @@ def input_reasons(actions, focus, held, close_binds):
                 if ' ' in (text if typed else text[1:]):
                     add(MOVED)
             typed = True
-        elif line.startswith('B '):
-            focus, moved = None, True
+        elif line.startswith(('B ', 'S ')):
+            op, first, second = line.split()
+            events = []
+            if op == 'S':
+                dx, dy = int(first), int(second)
+                events = ['mouse_down' if dy > 0 else 'mouse_up'] * bool(dy)
+                events += ['mouse_right' if dx > 0 else 'mouse_left'] * bool(dx)
+            else:
+                focus, moved = None, True
+                if second == '1':
+                    events = [f'mouse:{first}']
+            mods = frozenset(_MODS[n] for n in down if n in _MODS)
+            for event in events:
+                add(_bind_reason(event, mods, close))
         elif line.startswith(('P ', 'K ')):
             parts = line.split()
             tap = parts[0] == 'P'

@@ -26,6 +26,26 @@ ALIASES = {'CTRL': 'LEFTCTRL', 'CONTROL': 'LEFTCTRL', 'SHIFT': 'LEFTSHIFT', 'ALT
 KEYS['PRINT'] = KEYS['SYSRQ']
 # The only keys `modifiers` may hold (#182). Compared by code, so every alias of one is accepted.
 MODIFIERS = frozenset(KEYS[side + mod] for side in ('LEFT', 'RIGHT') for mod in ('CTRL', 'SHIFT', 'ALT', 'META'))
+# Hyprland names the key of a shortcut by xkb keysym, in any case, or by a modifier name of its own.
+# These are the ones key_code does not know or takes for one key of two (#182).
+# shortcut: a US layout is assumed, as for every name above; Hyprland places a keysym by the owner's
+# input.kb_layout, so a layout that moves a key needs the helper (xkbcommon) to resolve it.
+KEYSYMS = dict(pair.split('=') for pair in '''logo=LEFTMETA mod4=LEFTMETA super_l=LEFTMETA super_r=RIGHTMETA
+mod1=LEFTALT alt_l=LEFTALT alt_r=RIGHTALT ctrl_l=LEFTCTRL ctrl_r=RIGHTCTRL control_l=LEFTCTRL
+control_r=RIGHTCTRL shift_l=LEFTSHIFT shift_r=RIGHTSHIFT bracketleft=LEFTBRACE bracketright=RIGHTBRACE
+quoteright=APOSTROPHE quoteleft=GRAVE less=102ND caps_lock=CAPSLOCK num_lock=NUMLOCK scroll_lock=SCROLLLOCK
+page_up=PAGEUP prior=PAGEUP page_down=PAGEDOWN next=PAGEDOWN cancel=STOP redo=AGAIN f24=F24/ZENKAKUHANKAKU
+kp_home=KP7 kp_up=KP8 kp_page_up=KP9 kp_prior=KP9 kp_left=KP4 kp_begin=KP5 kp_right=KP6 kp_end=KP1 kp_down=KP2
+kp_page_down=KP3 kp_next=KP3 kp_insert=KP0 kp_delete=KPDOT kp_enter=KPENTER kp_multiply=KPASTERISK
+kp_subtract=KPMINUS kp_add=KPPLUS kp_divide=KPSLASH kp_equal=KPEQUAL kp_decimal=KPCOMMA plusminus=KPPLUSMINUS
+henkan_mode=HENKAN hiragana_katakana=KATAKANAHIRAGANA hangul=HANGEUL hangul_hanja=HANJA
+xf86audiomute=MUTE xf86audiolowervolume=VOLUMEDOWN xf86audioraisevolume=VOLUMEUP
+xf86audiomicmute=F20/MICMUTE xf86audionext=NEXTSONG xf86audioplay=PLAYPAUSE xf86audioprev=PREVIOUSSONG
+xf86audiostop=STOPCD xf86poweroff=POWER xf86sleep=SLEEP xf86launcha=SCALE xf86tools=F13 xf86launch5=F14
+xf86launch6=F15 xf86launch7=F16 xf86launch8=F17 xf86launch9=F18 xf86touchpadtoggle=F21 xf86touchpadon=F22
+xf86touchpadoff=F23 xf86copy=COPY xf86open=OPEN xf86paste=PASTE xf86cut=CUT xf86calculator=CALC xf86www=WWW
+xf86mail=MAIL xf86back=BACK xf86forward=FORWARD xf86reload=REFRESH xf86monbrightnessdown=BRIGHTNESSDOWN
+xf86monbrightnessup=BRIGHTNESSUP'''.split())
 BUTTONS = {'left': 272, 'right': 273, 'middle': 274, 'back': 275, 'forward': 276}
 MAX_LINES = 64
 

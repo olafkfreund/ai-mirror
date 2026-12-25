@@ -18,6 +18,9 @@ LOST = ("Couldn't connect", 'HYPRLAND_INSTANCE_SIGNATURE not set')
 on_switch = None  # (old, new) callback; control sets it, host cannot import control
 PROBE_TIMEOUT = 2
 IPC_LIMIT = 256 * 1024
+BINDS_LIMIT = 16 * 1024 * 1024   # 5000 shortcuts are 768 kB on p620, three times IPC_LIMIT (#182)
+_BIND = re.compile(r'bind\n\tflags: (.*)\n\tmodmask: (\d+)\n\tsubmap: (.*)\n\tkey: (.*)\n\tkeycode: (\d+)\n'
+                   r'\tcatchall: (true|false)\n\tdescription: (.*)\n\tdispatcher: (.*)\n\targ: .*')
 # The socket gave no answer: ask hyprctl, which can report a lost instance for resolve().
 IPC_UNAVAILABLE = (FileNotFoundError, ConnectionError, BlockingIOError)
 
@@ -87,7 +90,7 @@ def resolve(timeout=5, *, strict=False) -> tuple[str | None, str] | None:
     return old, new
 
 
-def _ipc(signature, request, timeout) -> str:
+def _ipc(signature, request, timeout, limit=IPC_LIMIT) -> str:
     """One request on Hyprland's socket. Each query returns a fresh reply."""
     if not re.fullmatch(r'[A-Za-z0-9_-]+', signature or ''):
         raise FileNotFoundError('no valid Hyprland instance signature')
@@ -103,15 +106,32 @@ def _ipc(signature, request, timeout) -> str:
         wait()
         connection.connect(f'{runtime}/hypr/{signature}/.socket.sock')
         connection.sendall(request.encode())
-        while len(data) <= IPC_LIMIT:
+        while len(data) <= limit:
             wait()
-            chunk = connection.recv(min(8192, IPC_LIMIT + 1 - len(data)))
+            chunk = connection.recv(min(8192, limit + 1 - len(data)))
             if not chunk:
                 if not data:
                     raise ConnectionResetError('Hyprland closed the connection without a reply')
                 return data.decode()
             data.extend(chunk)
     raise ValueError('Hyprland reply is too large')
+
+
+def binds(signature, timeout=PROBE_TIMEOUT) -> list[dict]:
+    """Every shortcut of the named Hyprland instance, or an exception; never a part of the list (#182).
+
+    The plain-text reply, because the JSON one leaves out `ignore_mods`. No hyprctl and no retry
+    on another instance: the caller's answer is for the instance its grant names.
+    """
+    *blocks, rest = _ipc(signature, 'binds', timeout, BINDS_LIMIT).split('\n\n')
+    found = [_BIND.fullmatch(block) for block in blocks]
+    if rest or not all(found):
+        raise ValueError('Hyprland sent a list of shortcuts that cannot be read')
+    return [{'flags': flags.split(', '), 'modmask': int(modmask), 'submap': submap,
+             'key': f'code:{code}' if code != '0' else key, 'catchall': catchall == 'true',
+             'description': description, 'dispatcher': dispatcher}
+            for flags, modmask, submap, key, code, catchall, description, dispatcher
+            in (match.groups() for match in found)]
 
 
 def ctl(*args, timeout=10, env=None, before_retry=None):
