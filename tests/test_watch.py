@@ -505,6 +505,28 @@ class Watch(Base):
         self.assertGreater(self.asked.call_count, 0)
         self.assertNotIn('hidden-words', self.everything_written(reply))
 
+    def test_gone_is_not_confirmed_while_a_private_window_is_open(self):
+        # #182 O9: the window watched for may be the one whose title is withheld.
+        self.clients = [{'class': 'firefox', 'title': 'Inbox hidden-words - Private Browsing'}]
+        for guess in ('hidden-words', 'something else'):
+            with self.subTest(guess=guess):
+                self.start(window_title=guess, absent=True, timeout=0.05)
+                ended = self.ended()
+                self.assertEqual((ended['result'], ended.get('withheld')), ('not_confirmed', True))
+        self.clients = []
+        self.start(window_title='hidden-words', absent=True, timeout=5)
+        ended = self.ended()
+        self.assertEqual(ended['result'], 'confirmed')
+        self.assertNotIn('withheld', ended)
+
+    def test_a_withheld_element_is_neither_there_nor_gone(self):
+        self.found.side_effect = lambda *a, **k: wait.WITHHELD
+        for absent in (False, True):
+            with self.subTest(absent=absent):
+                self.start(element={'name': 'Send'}, absent=absent, timeout=0.05)
+                ended = self.ended()
+                self.assertEqual((ended['result'], ended.get('withheld')), ('not_confirmed', True))
+
     def test_what_matched_is_never_written(self):
         self.true = True
         for kind in ('window_title', 'element'):

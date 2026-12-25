@@ -964,7 +964,8 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
             confirm = None
             if args.get('confirm') is not None:
                 from . import wait
-                confirm = wait.confirmation(args['confirm'], cancel=cancel)  # raises before anything is sent
+                confirm = wait.confirmation(args['confirm'], cancel=cancel,
+                                            can_observe=can_observe)  # raises before anything is sent
             if needs_window(actions) and not window:
                 # A model told only "no" retries; this one says what to do.
                 raise MirrorError('invalid', 'typing must name the window it types into: '

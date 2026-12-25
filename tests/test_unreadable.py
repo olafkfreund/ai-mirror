@@ -500,6 +500,9 @@ class Acts(Desk):
         self.assertEqual(text.reads, 0)
 
 
+PRIVATE = {'address': '0xb', 'pid': 100, 'title': '<withheld: a banking or payment page>', 'workspace': '9',
+           'class': 'chrome-paypal.com__-Default', 'at': [5000, 0], 'size': [400, 300],
+           'private': 'a banking or payment page'}
 KEYS = {'type': [{'type': 'type', 'text': 'x'}],
         **{key: [{'type': 'key', 'keys': key.split('+')}] for key in ('SPACE', 'ENTER', 'DELETE', 'CTRL+D')}}
 
@@ -530,6 +533,15 @@ class Input(Desk):
                     self.desk(app())
                     self.assertEqual(len(self.asks(key)), 1)
         self.assertEqual(self.asks('type', unattended=('/policy', 'x'))[0][1], True)
+
+    def test_a_process_that_hyprland_keeps_out_of_the_walk_is_still_asked_about(self):
+        # #182: an agent's own read is kept out of it; the gate is not, inside and beside the private window.
+        self.rows = self.rows[:1] + [PRIVATE]
+        self.desk(self.app(Node('push button', 'Delete account', states=('focused',)), title='Summary'))
+        self.assertEqual(len(self.asks('SPACE')), 1)
+        self.assertEqual(a11y.find(role='push button')['nodes'], [])
+        self.desk(self.app(Node('password text', 'Password', states=('focused',)), title='Mail (2)'))
+        self.assertEqual(len(self.asks('type')), 1)
 
     def test_a_complete_search_works_as_before(self):
         self.desk(self.app(Node('entry', 'Subject', states=('focused',))))
@@ -568,6 +580,15 @@ class Mask(Desk):
     def status(self, rect=RECT):
         with patch.object(mask, '_a11y_enabled', return_value=True), patch.object(mask, 'MAX_SECONDS', 5):
             return mask.password_boxes(rect)[1]
+
+    def test_a_password_field_beside_a_window_private_to_hyprland_is_still_found(self):
+        # #182: the capture's check reads a process that an agent's own read is kept out of.
+        self.rows = [self.rows[0], PRIVATE]
+        for title, want in (('Mail', ([(0, 0, 400, 300)], 'hidden')), ('Mail (2)', ([], 'not_checked'))):
+            with self.subTest(title=title):
+                self.desk(self.app(Node('password text', 'Account', bounds=(5, 5, 50, 20)), title=title))
+                with patch.object(mask, '_a11y_enabled', return_value=True), patch.object(mask, 'MAX_SECONDS', 5):
+                    self.assertEqual(mask.password_boxes(self.RECT), want)
 
     def test_password_search_at_the_depth_limit(self):
         for role, depth, status in (('password text', 65, 'not_checked'), ('label', 65, 'not_checked'),

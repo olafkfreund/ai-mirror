@@ -34,7 +34,7 @@ class Targeting(Base):
 
     def test_global_bounds_require_a_unique_frame(self):
         row, = a11y.find(name='Save')['nodes']
-        self.windows.assert_called_once()
+        self.assertEqual(self.windows.call_count, 2)     # before the walk and after it (#182)
         self.assertEqual((row['window'], row['bounds']), ('0xa', [-97, 45, 10, 12]))
         extents = self.button.get_component_iface.return_value.get_extents
         extents.assert_called_with(1)

@@ -309,6 +309,67 @@ def _finite(x):
     return type(x) in (int, float) and math.isfinite(x)
 
 
+LATE = ('a private window appeared during the look, so nothing was returned. This does not show that the element is '
+        'absent: try again.')
+NO_LIST = ('the list of windows could not be read, so it is unknown which of them are private and nothing was '
+           'returned. This does not show that anything is absent: try again.')
+LATE_GRACE = 0.5    # seconds the second window list may take after the look's own time is over
+
+
+class HostVerdict:
+    """What Hyprland's window list keeps out of one look (#182).
+
+    Hyprland can know by its class that a window is private; the accessibility tree has no class. Which frame it
+    is could only be told by comparing titles, and that would answer a guess at the private one. So the whole
+    application is withheld, unless every private window of its process is private by its title alone and as
+    many of its frames show that themselves. A process id that cannot be read counts as every process.
+    """
+
+    def __init__(self):
+        self.windows, self.private, self.apps, self.deadline = None, [], {}, float('inf')
+
+    def read(self, timeout) -> None:
+        rows = host.windows(timeout=timeout, unmapped=True)
+        self.private += [w for w in rows if w.get('private')]
+        self.windows = rows
+
+    def of(self, index: str, root) -> str | None:
+        """Why this application is withheld, or None. One that is not is judged again by `late`."""
+        pid = _pid(root)
+        frames = 0
+        if self._rows(pid):
+            # Every frame: one on another workspace is not showing, and Hyprland lists its window all the same.
+            for i in range(_read(lambda: root.get_child_count(), lambda n: isinstance(n, int) and n >= 0, 0)):
+                child = _child(root, i)
+                frames += child is not None and bool(privacy.kind('', _title(child) or ''))
+        why = self._why(pid, frames)
+        if why is None:
+            self.apps[index] = (pid, frames)
+        return why
+
+    def late(self) -> dict | None:
+        """{application: why} for those let through that a second list withholds; None without both lists."""
+        if self.windows is None:
+            return None
+        try:
+            self.read(min(host.PROBE_TIMEOUT, max(LATE_GRACE, self.deadline - time.monotonic())))
+        except Exception:
+            return None
+        return {index: why for index, seen in self.apps.items() if (why := self._why(*seen))}
+
+    def _rows(self, pid) -> list[dict]:
+        return [w for w in self.private
+                if pid is None or type(w.get('pid')) is not int or w['pid'] <= 0 or w['pid'] == pid]
+
+    def _why(self, pid, frames: int) -> str | None:
+        by_title = {}       # one window can be in both lists
+        for w in self._rows(pid):
+            if not w.get('by_title'):
+                return w['private']
+            by_title[w.get('address') or id(w)] = w['private']
+        return next(iter(by_title.values())) if len(by_title) > frames else None
+
+
 _admitted_frames = ContextVar('a11y_admitted_frames', default=None)
 
 
@@ -562,6 +623,16 @@ def _first_showing_child(acc, Atspi):
     return next(_children(acc, Atspi), None)
 
 
+def _shows_a_window(acc, Atspi) -> bool:
+    """Whether a withheld application has a window to keep back. Yes when that cannot be read."""
+    own = Missed()
+    token = _missed.set(own)
+    try:
+        return _first_showing_child(acc, Atspi) is not None or bool(own.apps)
+    finally:
+        _missed.reset(token)
+
+
 def _walk_subtree(node_id: str, acc, level: int, origin, depth: int, Atspi, budget: list[int]):
     if level >= depth:
         return
@@ -580,10 +651,13 @@ def _walk_subtree(node_id: str, acc, level: int, origin, depth: int, Atspi, budg
 
 
 def _walk(app: str | None, depth: int, enable: bool = True, deadline=None, cancel=None, *,
-          role: str | None = None, use_collection: bool = False, skip_children=None, stop=None, missed=None):
+          role: str | None = None, use_collection: bool = False, skip_children=None, stop=None, missed=None,
+          verdict: HostVerdict | None = None):
     """Yield showing nodes depth-first with their privacy verdict, matched window and role ('': unreadable).
 
-    `missed` collects the failed reads.
+    `missed` collects the failed reads. Whoever returns what it reads passes `verdict`, and asks it for `late`
+    when its loop has ended. The input gate and the capture's password check protect and return nothing: they
+    must see into a window that only Hyprland knows is private.
     """
     deadline = time.monotonic() + 5 if deadline is None else deadline
     Atspi = _atspi()
@@ -602,11 +676,18 @@ def _walk(app: str | None, depth: int, enable: bool = True, deadline=None, cance
     try:
         _check_budget()
         Atspi.set_timeout(max(1, min(1000, int(1000 * (deadline - time.monotonic())))), -1)
-        windows = _call(lambda: host.windows(timeout=deadline - time.monotonic()), [])
+        if verdict is None:
+            windows = _call(lambda: host.windows(timeout=deadline - time.monotonic()), [])
+        else:
+            verdict.deadline = deadline
+            _call(lambda: verdict.read(deadline - time.monotonic()))
+            if verdict.windows is None:
+                return
+            windows = [w for w in verdict.windows if w.get('mapped', True)]
         desktop = Atspi.get_desktop(0)
         yield from _walk_desktop(desktop, Atspi, windows, app, depth,
                                  role=role, use_collection=use_collection, admitted=admitted,
-                                 skip_children=skip_children, stop=stop, missed=missed)
+                                 skip_children=skip_children, stop=stop, missed=missed, verdict=verdict)
     finally:
         _missed.reset(missed_token)
         _admitted_frames.reset(frame_token)
@@ -616,7 +697,8 @@ def _walk(app: str | None, depth: int, enable: bool = True, deadline=None, cance
 
 
 def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
-                  role: str | None = None, use_collection: bool = False, skip_children=None, stop=None, missed):
+                  role: str | None = None, use_collection: bool = False, skip_children=None, stop=None, missed,
+                  verdict=None):
     budget = [0]
     rule = _build_match_rule(Atspi, role) if use_collection else None
     for index in range(_read(lambda: desktop.get_child_count(), lambda n: isinstance(n, int) and n >= 0, 0)):
@@ -637,7 +719,7 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
         # part of a title, and is checked per frame below -- one Google Chrome
         # node carries a frame per window, so refusing the application because
         # one window is a bank would remove every Chrome window from the tree.
-        app_withheld = privacy.kind(root_name, '')
+        app_withheld = privacy.kind(root_name, '') or (verdict.of(str(index), root) if verdict else None)
         if rule is None:
             stack = [(str(index), root, 0, None)]
             while stack:
@@ -818,10 +900,10 @@ def _coverage(visited: int, deep: bool, truncated: bool, actionable: bool | None
 def tree(app: str | None = None, depth: int = 12, max_nodes: int = 400,
          enable: bool = True, *, deadline=None, cancel=None) -> dict:
     nodes, truncated, visited, deep, actionable = [], False, 0, False, False
-    missed, toolkits = Missed(), Toolkits()
+    missed, toolkits, verdict = Missed(), Toolkits(), HostVerdict()
     try:
-        for node_id, acc, level, Atspi, withheld, origin, role in _walk(app, depth, enable, deadline=deadline,
-                                                                        cancel=cancel, missed=missed):
+        for node_id, acc, level, Atspi, withheld, origin, role in _walk(
+                app, depth, enable, deadline=deadline, cancel=cancel, missed=missed, verdict=verdict):
             visited += 1
             deep = deep or level >= CONTENT_DEPTH
             if withheld:
@@ -844,6 +926,12 @@ def tree(app: str | None = None, depth: int = 12, max_nodes: int = 400,
                 toolkits.flag(row, node_id)
     except _WalkStopped:
         truncated = True
+    late = verdict.late()
+    if late is None:
+        return {'nodes': [], 'truncated': truncated, 'visited': 0, 'content': False, UNREADABLE: 1, 'note': NO_LIST}
+    if late:
+        nodes = ([n for n in nodes if n['id'].split('.')[0] not in late]
+                 + [{'id': index, 'role': 'application', 'withheld': why, 'depth': 0} for index, why in late.items()])
     return {'nodes': nodes, 'truncated': truncated,
             **_coverage(visited, deep, truncated, actionable),
             **({UNREADABLE: len(missed.apps)} if missed.apps else {})}
@@ -856,9 +944,10 @@ INTERACTIVE_ROLES = {'push button', 'button', 'toggle button', 'check box', 'rad
 def interactive_in(rect, deadline, *, window=None):
     x, y, w, h = rect
     visible = host.visible_workspaces()
-    marks, toolkits = [], Toolkits()
+    marks, owners, toolkits, verdict = [], [], Toolkits(), HostVerdict()
     try:
-        for node_id, acc, level, Atspi, withheld, win, role in _walk(None, 64, enable=False, deadline=deadline):
+        for node_id, acc, level, Atspi, withheld, win, role in _walk(None, 64, enable=False, deadline=deadline,
+                                                                     verdict=verdict):
             if level == 0:
                 toolkits.roots[node_id] = acc
             if withheld or not win or privacy.of(win) or str(win.get('workspace')) not in visible:
@@ -876,9 +965,12 @@ def interactive_in(rect, deadline, *, window=None):
             if 2 * inside >= bw * bh:
                 marks.append(dict(box=[left, top, bw, bh], address=win['address'], role=role,
                                   name=(_call(acc.get_name, '') or '')[:80]))
+                owners.append(node_id.split('.')[0])
                 toolkits.flag(marks[-1], node_id)
     except _WalkStopped:
         pass
+    late = verdict.late()
+    marks = [] if late is None else [mark for mark, app in zip(marks, owners) if app not in late]
     return sorted(marks, key=lambda m: (m['box'][1], m['box'][0]))[:200]
 
 
@@ -894,15 +986,16 @@ def find(name: str | None = None, role: str | None = None, app: str | None = Non
     # root index; one get_name per application, not per node.
     apps: dict[str, list] = {}
     truncated = False
-    missed, toolkits = Missed(), Toolkits()
+    missed, toolkits, verdict = Missed(), Toolkits(), HostVerdict()
     try:
         for node_id, acc, level, Atspi, withheld, origin, node_role in _walk(
                 app, 64, enable=enable, deadline=deadline, cancel=cancel, role=role, use_collection=True,
-                missed=missed):
+                missed=missed, verdict=verdict):
             visited += 1
             deep = deep or level >= CONTENT_DEPTH
             if withheld:
-                if withheld != UNREADABLE:      # that one is in `missed`
+                # (UNREADABLE is in `missed`.) A polkit agent in the background keeps nothing back.
+                if withheld != UNREADABLE and (level or _shows_a_window(acc, Atspi)):
                     kept_out.append(withheld)
                 continue
             root = node_id.split('.')[0]
@@ -922,6 +1015,13 @@ def find(name: str | None = None, role: str | None = None, app: str | None = Non
                 break
     except _WalkStopped:
         truncated = True
+    late = verdict.late()
+    # Neither reply says how far the look came: a match ends it early, so that would tell a right guess from a wrong one.
+    if late is None:
+        return {'nodes': [], 'content': False, UNREADABLE: 1, 'note': NO_LIST}
+    if late:
+        # Not the public matches either: a match in the withheld application used up `limit` before it was dropped.
+        return {'nodes': [], 'content': True, 'withheld': 1, 'note': LATE}
     coverage = _coverage(visited, deep, truncated)
     if truncated:
         coverage['truncated'] = True
@@ -988,6 +1088,11 @@ def resolve(node_id: str):
     parts = node_id.split('.') if isinstance(node_id, str) else []
     if not parts or not all(p.isdigit() for p in parts):
         raise ValueError('node must be an id from a11y_tree or a11y_find')
+    verdict = HostVerdict()
+    try:
+        verdict.read(host.PROBE_TIMEOUT)
+    except Exception:
+        raise MirrorError('unavailable', NO_LIST) from None
     acc = Atspi.get_desktop(0)
     # #20: re-checked here, not only during the walk. Without this an id taken
     # a moment before a window became sensitive still resolves, and act() would
@@ -1008,13 +1113,22 @@ def resolve(node_id: str):
             app_name = name
         if depth < 2:
             refused = privacy.kind(app_name, name)
+        if depth == 0:
+            refused = refused or verdict.of(part, acc)
         if inside and _is_password(role):
             refused = refused or 'a password field'
         if refused:
-            raise MirrorError('sensitive',
-                              f'that element is inside {refused}, so it was not read '
-                              'and cannot be acted on.')
+            raise _inside_private(refused)
+    late = verdict.late()
+    if late is None:
+        raise MirrorError('unavailable', NO_LIST)
+    if late:
+        raise _inside_private(next(iter(late.values())))
     return acc, Atspi
+
+
+def _inside_private(what: str) -> MirrorError:
+    return MirrorError('sensitive', f'that element is inside {what}, so it was not read and cannot be acted on.')
 
 
 def _has(acc, Atspi, state: str) -> bool:

@@ -59,21 +59,61 @@ def _layers(value: str, budget: float) -> bool:
     return found
 
 
+# A look that says neither yes nor no, because something private was not looked into. It confirms nothing,
+# with or without `absent`, and is the same whatever was asked for (#182).
+WITHHELD = object()
+
+
+def _held(probe, absent: bool):
+    """`probe` as poll's check -> (check, whether any look was WITHHELD).
+
+    Any, not the last: that one gets only the time left, and can be cut off before it reaches what is private."""
+    seen = [False]
+
+    def check(budget):
+        got = probe(budget)
+        seen[0] = seen[0] or got is WITHHELD
+        return got is not WITHHELD and bool(got) is not absent
+
+    return check, lambda: seen[0]
+
+
+def _observed(check, can_observe):
+    """End a running wait when observation is paused, on a hit and on a miss alike."""
+    if can_observe is None:
+        return check
+
+    def allowed():
+        from .control import MirrorError
+        if not can_observe():
+            raise MirrorError('observation_denied', 'desktop observation is restricted')
+
+    def checked(budget):
+        allowed()
+        got = check(budget)
+        allowed()
+        return got
+
+    return checked
+
+
 def _clients(budget: float) -> list[dict]:
-    data = _ask('clients', budget)
-    if not isinstance(data, list):
-        raise ValueError('clients: unexpected shape')
-    return data
+    from . import host
+    return host.rows(_ask('clients', budget), unmapped=True)
 
 
 def _window_class(value: str, budget: float) -> bool:
     return any(c['class'] == value for c in _clients(budget))
 
 
-def _window_title(value: str, budget: float) -> bool:
+def _window_title(value: str, budget: float):
     """Substring, because titles carry unread counts and document names. It
-    matches any window anywhere, including one on another workspace."""
-    return any(value in c['title'] for c in _clients(budget))
+    matches any window anywhere, including one on another workspace. A private
+    title is never compared: without a match elsewhere the answer is WITHHELD."""
+    rows = _clients(budget)
+    if any(value in c['title'] for c in rows if not c['private']):
+        return True
+    return WITHHELD if any(c['private'] for c in rows) else False
 
 
 def _workspace(value, budget: float) -> bool:
@@ -129,12 +169,16 @@ def _focus(budget: float):
 
 
 def _title_of(address: str, budget: float):
-    """That window's title, None if there is no such window."""
-    return next((c['title'] for c in _clients(budget)
-                 if c['address'] == address), None)
+    """That window's title, None if there is no such window.
+
+    Raw, also for a private window: it is only compared with itself and never returned."""
+    data = _ask('clients', budget)
+    if not isinstance(data, list):
+        raise ValueError('clients: unexpected shape')
+    return next((c['title'] for c in data if c['address'] == address), None)
 
 
-def confirmation(spec, *, cancel=None) -> tuple:
+def confirmation(spec, *, cancel=None, can_observe=None) -> tuple:
     """Validate an `input` confirm spec -> (name, timeout, before, finish).
 
     `before(budget)` reads the state ahead of the send; it may raise.
@@ -169,15 +213,12 @@ def confirmation(spec, *, cancel=None) -> tuple:
     timeout = _timeout(spec.get('timeout'))
 
     if name in PREDICATES:
-        absent = bool(spec.get('absent'))
-        probe = PREDICATES[name]
-
-        def before(budget):
-            return probe(value, budget) is not absent
+        before, withheld = _held(lambda budget: PREDICATES[name](value, budget), bool(spec.get('absent')))
 
         def changed(b0):
-            return b0, lambda budget: probe(value, budget) is not absent
+            return b0, before
     else:
+        withheld = lambda: False
         if spec.get('absent') is not None:
             raise ValueError(f'absent does not apply to {name}')
         if name == 'focus_changed':
@@ -212,9 +253,21 @@ def confirmation(spec, *, cancel=None) -> tuple:
         if held_before:
             return {'result': 'not_confirmed', 'polls': 0, 'predicate': name,
                     'waited_ms': 0, 'held_before': True}
-        result = poll(check, max(0.0, timeout - spent), cancel=cancel, wake=wake)
+        from .control import MirrorError
+        started = time.monotonic()
+        try:
+            result = poll(_observed(check, None if name == 'owner' else can_observe),
+                          max(0.0, timeout - spent), cancel=cancel, wake=wake)
+        except MirrorError as exc:
+            if exc.code != 'observation_denied':
+                raise
+            # The keys were already sent, so their acknowledgement must not be lost.
+            result = {'result': 'unavailable', 'polls': 0, 'reason': f'MirrorError: {exc}',
+                      'waited_ms': round((time.monotonic() - started) * 1000)}
         if 'waited_ms' in result:
             result['waited_ms'] += int(spent * 1000)
+        if result['result'] == 'not_confirmed' and withheld():
+            result['withheld'] = True
         return {'result': result.pop('result'), 'polls': result.pop('polls'),
                 'predicate': name, **result}
 
@@ -252,7 +305,7 @@ def _events_eligible(recorder, left: float) -> bool:
 READ_INTERVALS = {'element': 0.25, 'text': 0.5, 'settled': INTERVAL}
 
 
-def _read_probe(name, value, cancel, can_observe, capture_watch, absent=False):
+def _read_probe(name, value, cancel, capture_watch, absent=False):
     from . import a11y, api, image
     from .control import MirrorError
 
@@ -287,16 +340,15 @@ def _read_probe(name, value, cancel, can_observe, capture_watch, absent=False):
     def probe(budget):
         nonlocal previous, unchanged_since
         deadline = time.monotonic() + budget
-        if can_observe is not None and not can_observe():
-            raise MirrorError('observation_denied', 'desktop observation is restricted')
         if name == 'element':
             found = a11y.look(value, absent=absent, cancel=cancel, deadline=deadline)
-            if not found['nodes'] and (found.get('truncated') or found.get('unreadable')
-                                       or found.get('content') is False):
-                if (cancel and cancel.is_set()) or time.monotonic() >= deadline:
-                    return False
+            if found['nodes']:
+                return True
+            withheld = found.get('withheld')
+            if (found.get('truncated') or found.get('unreadable') or found.get('content') is False and not withheld) \
+                    and not (cancel and cancel.is_set()) and time.monotonic() < deadline:
                 raise MirrorError('unavailable', found.get('note') or 'accessibility search was incomplete')
-            return bool(found['nodes'])
+            return WITHHELD if withheld else False
 
         capture = {key: value[key] for key in ('region', 'window') if key in value}
         capture['_deadline'] = deadline
@@ -343,23 +395,28 @@ def until(args: dict | None = None, *, cancel=None, recorder=None, can_observe=N
         from .control import MirrorError
         if absent and name == 'settled':
             raise MirrorError('invalid', 'absent does not apply to settled')
-        probe = _read_probe(name, value, cancel, can_observe, args.get('_capture_watch'), absent)
+        probe = _read_probe(name, value, cancel, args.get('_capture_watch'), absent)
     else:
         probe = lambda budget: PREDICATES[name](value, budget)
+    if name != 'owner':
+        probe = _observed(probe, can_observe)
     if wrap is not None:
         probe = wrap(name, value, probe)
+    check, withheld = _held(probe, absent)
     # An element wait names no window (role, name, app), so only text can wake on its window's events.
     window = value.get('window') if name == 'text' and isinstance(value, dict) else None
     started = time.monotonic()
     with _atspi_wake(window, cancel=cancel, budget=timeout) as wake:
         setup = time.monotonic() - started
-        result = poll(lambda budget: probe(budget) is not absent, max(0.0, timeout - setup), cancel=cancel,
+        result = poll(check, max(0.0, timeout - setup), cancel=cancel,
                       recorder=rec if name in EVENT_PREDICATES else None,
                       interval=max(min_interval or 0, READ_INTERVALS.get(name, INTERVAL)),
                       strict=name in READ_INTERVALS if strict is None else strict,
                       wake=wake)
     if 'waited_ms' in result:
         result['waited_ms'] += int(setup * 1000)
+    if result['result'] == 'not_confirmed' and withheld():
+        result['withheld'] = True
     # `predicate` sits after `polls`, where it always has.
     return {'result': result.pop('result'), 'polls': result.pop('polls'),
             'predicate': name, **result}
@@ -436,7 +493,7 @@ def poll(check, timeout: float, *, cancel=None, recorder=None, interval=INTERVAL
                     probes.append((time.perf_counter() - probe_started) * 1000)
         except Exception as exc:
             if isinstance(exc, MirrorError) and exc.code in {
-                    'sensitive', 'not_owner', 'stale_generation', 'cancelled'}:
+                    'sensitive', 'not_owner', 'stale_generation', 'cancelled', 'observation_denied'}:
                 raise
             if cancel and cancel.is_set():
                 break

@@ -862,6 +862,12 @@ class A11yEnablement(Base):
 class A11yCoverage(Base):
     """#12: an empty result must not read as an empty screen."""
 
+    def setUp(self):
+        super().setUp()
+        # _walk is a fake here and reads no window list, so there is none to compare with (#182).
+        self.enterContext(patch.object(a11y.HostVerdict, 'late', return_value={}))
+        self.enterContext(patch.object(a11y.host, 'windows', return_value=[]))
+
     @staticmethod
     def accessible(role='frame', name=''):
         return SimpleNamespace(get_role_name=lambda: role, get_name=lambda: name)
@@ -1003,6 +1009,12 @@ class SensitiveWindows(Base):
 
 class A11yPrivacy(Base):
     """#20: the tree does not read inside a window it should not read."""
+
+    def setUp(self):
+        super().setUp()
+        # _walk is a fake here and reads no window list, so there is none to compare with (#182).
+        self.enterContext(patch.object(a11y.HostVerdict, 'late', return_value={}))
+        self.enterContext(patch.object(a11y.host, 'windows', return_value=[]))
 
     @staticmethod
     def acc(name, role='frame'):

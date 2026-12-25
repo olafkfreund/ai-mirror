@@ -99,6 +99,7 @@ class A11yConfirm(Base):
 
     def setUp(self):
         super().setUp()
+        self.enterContext(patch.object(a11y.host, 'windows', return_value=[]))
         self.on_do = None
         self.button = _PidAccessible(
             'check box', 'Enable',

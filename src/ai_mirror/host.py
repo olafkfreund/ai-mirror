@@ -303,20 +303,32 @@ def cursor_position() -> tuple[int, int]:
     return x, y
 
 
-def windows(timeout=10, *, env=None) -> list[dict]:
+def windows(timeout=10, *, env=None, unmapped=False) -> list[dict]:
+    return rows(json.loads(ctl('clients', '-j', timeout=timeout, env=env)), unmapped)
+
+
+def rows(clients, unmapped=False) -> list[dict]:
+    """The window rows of one `clients -j` reply, with the privacy verdict taken. Pure.
+
+    `unmapped` is for the code that decides what may be compared (#182), never for a reply: it keeps the windows
+    not on screen yet, the full strings, and `by_title`, whether the title alone makes the window private.
+    """
     keys = ('address', 'class', 'title', 'at', 'size', 'monitor', 'floating', 'pinned', 'fullscreen', 'focusHistoryID', 'pid', 'stableId', 'xwayland')
+    cut = None if unmapped else 240
     rows = []
-    clients = json.loads(ctl('clients', '-j', timeout=timeout, env=env))
     if not isinstance(clients, list) or any(not isinstance(row, dict) for row in clients):
         raise ValueError('Hyprland clients response is not a list of windows')
     for w in clients:
-        if not w.get('mapped', True):
+        if not unmapped and not w.get('mapped', True):
             continue
-        row = {k: (w[k][:240] if isinstance(w[k], str) else w[k]) for k in keys if k in w}
+        row = {k: (w[k][:cut] if isinstance(w[k], str) else w[k]) for k in keys if k in w}
         row['workspace'] = (w.get('workspace') or {}).get('name')
         # On the full strings: a private-browsing marker sits at the end of a long title.
         known = isinstance(w.get('class'), str) and isinstance(w.get('title'), str)
         row['private'] = privacy.kind(w['class'], w['title']) if known else privacy.UNKNOWN
+        if unmapped:
+            row['mapped'] = bool(w.get('mapped', True))
+            row['by_title'] = known and bool(privacy.kind('', w['title']))
         if row['private']:
             row['title'] = f'<withheld: {row["private"]}>'
         rows.append(row)

@@ -27,7 +27,7 @@ def serve(runtime, legacy_only=False):
         with (Path(runtime) / 'effects.log').open('a') as out:
             print(marker, file=out)
 
-    def fake_tool(name, args, *, by='human', cancel=None):
+    def fake_tool(name, args, *, by='human', cancel=None, can_observe=None):
         if name == 'screenshot':
             Path(args['out']).write_bytes(PNG)
             return {'path': args['out'], 'width': 1, 'height': 1, 'region': [0, 0, 1, 1],
@@ -51,7 +51,7 @@ def serve(runtime, legacy_only=False):
                     os.close(reader)
                     os.close(writer)
             return {'layer': layer}
-        return run(name, args, by=by, cancel=cancel)
+        return run(name, args, by=by, cancel=cancel, can_observe=can_observe)
 
     def fake_dispatch(protocol, method, params, cancel):
         if legacy_only and method == 'server/discover':

@@ -217,6 +217,7 @@ class PasswordFieldA11y(Base):
         p = patch.object(a11y, '_atspi', return_value=self.atspi)
         p.start()
         self.addCleanup(p.stop)
+        self.enterContext(patch.object(a11y.host, 'windows', return_value=[]))
 
     def test_tree_withholds_password_text_and_value(self):
         nodes = a11y.tree()['nodes']

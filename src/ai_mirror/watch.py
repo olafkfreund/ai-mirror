@@ -11,7 +11,7 @@ import json
 import secrets
 import threading
 
-from . import a11y, a11y_probe, control, privacy, wait
+from . import a11y, a11y_probe, control, wait
 from .control import MirrorError
 
 TIMEOUT = 600.0
@@ -54,13 +54,15 @@ def _free(record: dict) -> bool:
                 and type(expires) in (int, float) and control.now() < expires + GRACE)
 
 
-def _finish(watch_id, result: str, by: str | None = None) -> None:
+def _finish(watch_id, result: str, by: str | None = None, withheld: bool = False) -> None:
     """The only terminal write. The first one for an id wins; later ones are dropped."""
     with control.locked('watch'):
         record = _load()
         if record.get('id') != watch_id or record.get('phase') != 'watching':
             return
         record.update(phase='ended', result=result, ended_at=control.now())
+        if withheld and result == 'not_confirmed':
+            record['withheld'] = True
         _write_locked(record)
     # Never the label: it can carry window text.
     control.audit('watch-end', kind=record['kind'], result=result,
@@ -68,13 +70,9 @@ def _finish(watch_id, result: str, by: str | None = None) -> None:
                   **({'by': by} if by else {}))
 
 
-def _window_title(value: str, budget: float) -> bool:
-    """wait's own title match, without the windows whose titles are private."""
-    return any(value in c['title'] for c in wait._clients(budget) if not privacy.of(c))
-
-
 def _run(record: dict, spec: dict, cancel: threading.Event, can_observe) -> None:
     stopped = None      # why the watch stopped itself, when that is not a cancel
+    withheld = False    # whether any look left something private out, as in wait._held
 
     def allowed() -> bool:
         nonlocal stopped
@@ -92,15 +90,13 @@ def _run(record: dict, spec: dict, cancel: threading.Event, can_observe) -> None
         return cancel.is_set()
 
     def wrap(name, value, probe):
-        if name == 'window_title':
-            probe = lambda budget: _window_title(value, budget)
-        elif name == 'element':
+        if name == 'element':
             # Never libatspi on this thread: its timeout and state are shared with the main thread (#164).
             probe = lambda budget: a11y_probe.ask(value, budget, gone, absent=spec['absent'])
 
         def checked(budget):
             # With the event set, poll stops whatever this returns, so `absent` cannot match on it.
-            nonlocal stopped
+            nonlocal stopped, withheld
             if gone():
                 return False
             if not allowed():
@@ -111,6 +107,7 @@ def _run(record: dict, spec: dict, cancel: threading.Event, can_observe) -> None
                 cancel.set()
                 return False
             held = probe(budget)
+            withheld = withheld or held is wait.WITHHELD
             # The read can outlast a policy change or a suspend; neither may publish what it saw.
             if not allowed():
                 stopped = 'observation_denied'
@@ -131,7 +128,7 @@ def _run(record: dict, spec: dict, cancel: threading.Event, can_observe) -> None
         result = 'unavailable'
     # If even this write fails there is nobody to tell: the record goes stale at its deadline.
     with contextlib.suppress(OSError):
-        _finish(record['id'], stopped or result)
+        _finish(record['id'], stopped or result, withheld=withheld)
 
 
 def _spec(args: dict) -> tuple[str, dict]:
@@ -142,7 +139,7 @@ def _spec(args: dict) -> tuple[str, dict]:
                           + (f'; got {sorted(named)}' if named else '; got none'))
     kind = named[0]
     if kind == 'element':
-        wait._read_probe(kind, args[kind], None, None, None)    # raises on a bad element; probes nothing
+        wait._read_probe(kind, args[kind], None, None)    # raises on a bad element; probes nothing
     try:
         timeout = wait._timeout(args.get('timeout'), TIMEOUT, MAX_TIMEOUT)
     except ValueError as exc:
