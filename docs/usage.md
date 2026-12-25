@@ -232,7 +232,7 @@ basis and report `password_fields`:
 - `not_checked`: the check could not run or could not place a box (accessibility is off, or a
   window, a field position or another read under the captured area failed), or its answer is not complete:
   a password field appeared, moved or went away while the picture was taken, or an application is nested deeper than 64
-  levels. What was found is still blacked out. Treat the image as if it may show a password.
+  levels or has too many elements to look at them all. What was found is still blacked out. Treat the image as if it may show a password.
 
 The check looks once before the picture and once after it. A page with a password field that scrolls or
 animates therefore gives `not_checked`; take another capture when it is still. A field that appears and is gone again
@@ -509,12 +509,19 @@ and tell the user what you wanted to do.
 - presses Enter in a multi-line field, a terminal, a password field, a field with a risky name, or
   when no focused element is found;
 - types text, or presses Enter, Space, Delete or Ctrl+D, when an application did not answer while
-  the focused element was looked up;
+  the focused element was looked up, or that search stopped at its time, size or depth limit;
 - presses Enter or Space on a button that `a11y_act` would ask about;
 - presses a send combo (Ctrl+Enter, Alt+S), a close combo (Ctrl+W, Ctrl+Q, Alt+F4, or a Hyprland
   bind that closes a window or ends the session), Shift+Delete, or Delete outside a text field;
 - types after a key or click in the same batch that may have moved the focus. Send that typing
-  as its own batch, so the new field can be read.
+  as its own batch, so the new field can be read;
+- presses Enter (or Ctrl+M, Ctrl+J) while an ordinary key is held from an earlier batch, after a
+  `key_up` in the same batch, or after typed text in the same batch when a button, menu item, check
+  box, radio button or switch had the focus;
+- presses Ctrl while M or J is held: the held key repeats as Ctrl+M or Ctrl+J.
+
+These rules need the application to report its focus. An open menu in GNOME Text Editor (GTK) reports
+its item as focused; Qt menus were not measured.
 
 A modifier held by `key_down` in an earlier batch counts: `key_down CTRL`, then `ENTER` in the next
 call, is Ctrl+Enter. The question releases every held key. After a yes the held modifiers are

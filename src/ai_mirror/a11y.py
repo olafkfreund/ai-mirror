@@ -729,6 +729,7 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, *, admitted,
                 node_id, acc, level, origin = stack.pop()
                 budget[0] += 1
                 if budget[0] > VISIT_CAP:
+                    missed.cut = True       # what is left was not looked at, as below the depth limit
                     return
                 withheld = app_withheld if level == 0 else None
                 if withheld is None and level == 1:
@@ -1189,10 +1190,12 @@ def focused(window: str) -> dict | None:
     None: no such window, accessibility off, a sensitive application, no focused
     element, or more than one. Many applications never report focus, so typing
     does not ask then (#144). A failed read in that application is not the same
-    as "no focus": it gives a row with `unread` and no identity (#172).
+    as "no focus": it gives a row with `unread` and no identity (#172). So does a
+    search that stopped at its time, size or depth limit: the focus may be in the
+    part nobody looked at. Time that runs out after this application's part does not count (#182).
     """
     from . import host
-    missed, others = Missed(), set()
+    missed, others = Missed(depth=True), set()
     unread = {'role': '', 'names': [''], 'dialog_text': '', 'multi_line': False, 'unread': True, 'identity': None}
 
     def failed():
@@ -1202,24 +1205,37 @@ def focused(window: str) -> dict | None:
         pid = next((w.get('pid') for w in host.windows() if w.get('address') == window), None)
         if type(pid) is not int:
             return None
-        skip, frames, found = set(), {}, []
-        for node_id, acc, level, Atspi, withheld, _origin, _role_name in _walk(
-                None, 64, enable=False, skip_children=skip, missed=missed):
-            if level == 0:
-                owner = _pid(acc)
-                if owner is not None and owner != pid:
-                    others.add(node_id)
-                if withheld or owner != pid:
-                    skip.add(node_id)
-                if owner is None:
-                    _miss()     # it may be the one that has the focus
-            elif withheld:
-                continue
-            elif level == 1:
-                frames[node_id] = _has(acc, Atspi, 'ACTIVE')
-            elif _has(acc, Atspi, 'FOCUSED'):
-                found.append((node_id, acc, Atspi))
-        if failed():
+        skip, frames, found, mine = set(), {}, [], None
+        try:
+            for node_id, acc, level, Atspi, withheld, _origin, _role_name in _walk(
+                    None, 64, enable=False, skip_children=skip, missed=missed):
+                if level == 0:
+                    owner = _pid(acc)
+                    if owner == pid:
+                        mine = node_id
+                    elif owner is not None:
+                        others.add(node_id)
+                    if withheld or owner != pid:
+                        skip.add(node_id)
+                    if owner is None:
+                        _miss()     # it may be the one that has the focus
+                elif withheld:
+                    continue
+                elif level == 1:
+                    frames[node_id] = _has(acc, Atspi, 'ACTIVE')
+                elif _has(acc, Atspi, 'FOCUSED'):
+                    found.append((node_id, acc, Atspi))
+        except _WalkStopped:
+            if mine is None or missed.app == mine:
+                raise       # before this application was searched to its end
+            # The process id comes from the bus, so an application that stalls still has one. The first that
+            # cannot be read ends this loop, which has no time limit of its own.
+            desktop, first = _atspi().get_desktop(0), int(missed.app)
+            for index in range(first, _read(lambda: desktop.get_child_count(), lambda n: n > first, first + 1)):
+                if _pid(_child(desktop, index)) in (None, pid):
+                    raise       # one process can register twice: this may be its second part
+                others.add(str(index))
+        if failed() or missed.cut:
             return unread
         # A toolkit that marks its active frame narrows the choice; one that does not must have one focus.
         if any(frames.values()):
@@ -1233,7 +1249,7 @@ def focused(window: str) -> dict | None:
         facts = risk_facts(acc, Atspi)
         return {**facts, 'identity': (pid, node_id, facts['role'], facts['names'][0], facts['unread'])}
     except _WalkStopped:
-        return unread if failed() else None
+        return unread
     except (MirrorError, RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None
 

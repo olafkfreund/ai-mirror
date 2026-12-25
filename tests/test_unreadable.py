@@ -550,6 +550,86 @@ class Input(Desk):
         self.desk(self.app(Node('entry', 'Subject')))
         self.assertEqual([key for key in KEYS if self.asks(key)], ['ENTER', 'DELETE'])
 
+    # -- #182: a search that stopped at a limit is not "no focus" --------------------------------------
+
+    def test_a_search_that_stopped_at_the_depth_or_size_limit_asks(self):
+        entry = lambda: Node('entry', 'Subject', states=('focused',))
+        rows = lambda: [Node('label', f'Row {i}') for i in range(40)]
+        for label, cap, content, unread in (
+                ('deep', 20000, lambda: [nested(Node('panel', children=[entry()]), 64)], True),
+                ('deep, and a focus above', 20000,
+                 lambda: [entry(), nested(Node('panel', children=[entry()]), 64)], True),
+                ('at the limit, nothing below', 20000, lambda: [nested(entry(), 64)], False),
+                ('many', 20, lambda: [*rows(), entry()], True),
+                ('many, and a focus before', 20, lambda: [entry(), *rows()], True),
+                ('many, and they fit', 43, lambda: [*rows(), entry()], False)):
+            with self.subTest(label=label), patch.object(a11y, 'VISIT_CAP', cap):
+                self.desk(self.app(*content()))
+                self.assertEqual(a11y.focused(WINDOW)['unread'], unread)
+                self.assertEqual(len(self.asks('type')), unread)
+
+    def test_the_size_of_another_application_does_not_count(self):
+        big = Node('application', 'Notes', pid=200, children=[
+            Node('frame', 'Notes', pid=200, children=[Node('label', 'Row', pid=200) for _ in range(40)])])
+        with patch.object(a11y, 'VISIT_CAP', 20):
+            self.desk(big, self.app(Node('entry', 'Subject', states=('focused',))))
+            self.assertEqual(self.asks('type'), [])
+
+    def test_time_that_runs_out_counts_until_this_application_was_searched_to_its_end(self):
+        real, checks, stop_at = a11y._check_budget, [], None
+
+        def check():
+            if a11y._walk_budget.get():
+                checks.append(None)
+                if len(checks) == stop_at:
+                    raise a11y._WalkStopped
+            real()
+
+        def search(stop, *apps):
+            nonlocal stop_at
+            stop_at = stop
+            checks.clear()
+            self.desk(*apps)
+            return a11y.focused(WINDOW)
+
+        mail = lambda: self.app(Node('entry', 'Subject', states=('focused',)), Node('label', 'Last'))
+        self.enterContext(patch.object(a11y, '_check_budget', check))
+        self.assertFalse(search(None, mail())['unread'])
+        alone = len(checks)
+        search(None, mail(), other(), other())
+        total = len(checks)
+        self.assertGreater(total, alone + 5)
+        for stop in range(1, total + 1):
+            with self.subTest(stop=stop):
+                self.assertEqual(search(stop, mail(), other(), other())['unread'], stop <= alone)
+        search(None, other(), mail())
+        for stop in range(1, len(checks) + 1):
+            with self.subTest(stop=stop, first='other'):
+                self.assertTrue(search(stop, other(), mail())['unread'])
+        # One process can register twice, and its second part may have the focus.
+        second = lambda: self.app(Node('push button', 'Delete', states=('focused',)))
+        search(None, mail(), other(), second())
+        for stop in range(1, len(checks) + 1):
+            with self.subTest(stop=stop, last='second part'):
+                self.assertTrue(search(stop, mail(), other(), second())['unread'])
+
+    def test_a_later_application_that_fails_and_uses_up_the_time_does_not_count(self):
+        real, late = a11y.time.monotonic, [0]
+
+        def get_name():
+            late[0] += 6
+            return ''
+
+        self.enterContext(patch.object(a11y.time, 'monotonic', lambda: real() + late[0]))
+        for label, pid, fail, unread in (
+                ('another process', 300, {}, False), ('this process', 100, {}, True),
+                ('no process id', 300, {'pid': ALWAYS}, True)):
+            with self.subTest(label=label):
+                stalled = Node('application', 'Slow', pid=pid, fail={'name': ALWAYS, **fail})
+                stalled.get_name = get_name
+                self.desk(self.app(Node('entry', 'Subject', states=('focused',))), other(), stalled)
+                self.assertEqual(a11y.focused(WINDOW)['unread'], unread)
+
     def test_a_stalled_application_elsewhere_does_not_matter(self):
         stalled = Node('application', 'Slow', pid=300, fail={'name': ALWAYS, 'role': ALWAYS, 'count': ALWAYS})
         self.desk(stalled, self.app(Node('entry', 'Subject', states=('focused',))))
@@ -613,6 +693,12 @@ class Mask(Desk):
                     app.pid = pid
                     self.desk(app)
                     self.assertEqual(self.status(), 'not_checked')
+
+    def test_a_password_check_that_stopped_at_the_size_limit_is_not_checked(self):
+        for cap, status in ((20, 'not_checked'), (20000, 'none')):
+            with self.subTest(cap=cap), patch.object(a11y, 'VISIT_CAP', cap):
+                self.desk(self.app(*(Node('label', f'Row {i}') for i in range(40))))
+                self.assertEqual(self.status(), status)
 
     def test_o5_each_failed_read_under_the_capture_is_not_checked(self):
         password = lambda **kwargs: Node('password text', 'Account', bounds=(5, 5, 50, 20), **kwargs)

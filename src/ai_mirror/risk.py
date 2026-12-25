@@ -295,7 +295,7 @@ def input_reasons(actions, focus, held, close_binds):
     down = {_KEY_NAMES[key_code(n)] for n in held}
     reasons = []
     moved = typed = False
-    # A held key repeats and a release can move the focus. Only Space is judged by this, pressed or typed (#182).
+    # A held key repeats and a release can move the focus. Only Space and Enter are judged by this (#182).
     unsure = any(n not in _MODS for n in down)
 
     def refuse(text):
@@ -361,6 +361,10 @@ def input_reasons(actions, focus, held, close_binds):
                     refuse(PRESS_HELD)
                 if name == 'SPACE' and (moved or typed or unsure):
                     refuse(SPACE_MOVED)
+                # Only Enter gets here as a pressing key: Space was refused. A typed letter moves a menu's selection.
+                # A modifier completes it when it is the Ctrl of an M or J that is already down and repeats.
+                if pressing(down | {name}) and (unsure or name in _MODS or (typed and _takes_space(focus))):
+                    add(MOVED)
                 mods = frozenset(_MODS[n] for n in down if n in _MODS)
                 add(_key_reason(name, mods, focus, close))
                 down.add(name)

@@ -403,6 +403,58 @@ class RiskInput(unittest.TestCase):
             with self.subTest(actions=actions):
                 self.assertEqual(risk.input_reasons(actions, field(), set(), [])[0], expected)
 
+    def test_enter_is_not_judged_by_a_focus_read_that_is_out_of_date(self):
+        enters = [key('ENTER'), key('KPENTER'), key('LINEFEED'), key('CTRL', 'M'), key('CTRL', 'J'),
+                  key('M', modifiers=['CTRL']), key('ENTER', kind='key_down'), typed('\n')]
+        menu, pause = field('menu item', 'Copy'), dict(type='pause', ms=5)
+        for before, focus, held in [
+            # A key held from an earlier batch, or a release.
+            ([], field(), {'A'}), ([], field(), {'DOWN'}), ([], menu, {'TAB'}), ([pause], field('terminal'), {'A'}),
+            ([typed('query')], field(), {'A'}), ([], None, {'DOWN'}), ([], field(), {'LEFTSHIFT', 'TAB'}),
+            ([key('ALT', kind='key_up')], field(), {'LEFTALT'}), ([key('DOWN', kind='key_up')], field(), {'DOWN'}),
+            ([key('SHIFT', kind='key_up'), typed('query')], field(), {'LEFTSHIFT'}),
+            # A letter moves the selection of a menu.
+            *(([typed('d')], field(role, 'Copy'), set()) for role in (
+                'button', 'push button', 'toggle button', 'push button menu', 'menu item', 'check menu item',
+                'radio menu item', 'check box', 'radio button', 'switch')),
+            ([typed(' ')], menu, set()), ([typed('d'), pause], menu, set()), ([typed('d')], menu, {'LEFTSHIFT'}),
+        ]:
+            for enter in enters:
+                with self.subTest(before=before, focus=focus, held=held, enter=enter):
+                    self.assertIn(MOVED, risk.input_reasons([*before, enter], focus, held, [])[0])
+        self.assertIn(MOVED, risk.input_reasons([typed('d\n')], menu, set(), [])[0])
+
+    def test_ctrl_pressed_while_m_or_j_is_held_is_enter(self):
+        for letter in 'MJ':
+            for ctrl in ('LEFTCTRL', 'RIGHTCTRL'):
+                press = key(ctrl, kind='key_down')
+                for actions, held in (([press], {letter}), ([key(letter, kind='key_down'), press], set()),
+                                      ([key(letter, ctrl, kind='key_down')], set())):
+                    with self.subTest(actions=actions, held=held):
+                        self.assertIn(MOVED, risk.input_reasons(actions, field('terminal'), held, [])[0])
+        for actions in ([key('M', kind='key_down'), key('SHIFT', kind='key_down')],
+                        [key('M'), key('CTRL', kind='key_down')],
+                        [key('A', kind='key_down'), key('CTRL', kind='key_down')]):
+            with self.subTest(actions=actions):
+                self.assertEqual(risk.input_reasons(actions, field('terminal'), set(), [])[0], [])
+
+    def test_enter_with_a_current_focus_read_gets_no_new_question(self):
+        submit = ['Enter may submit or execute input here.']
+        for before, focus, held, expected in [
+            ([typed('query')], field(), set(), []), ([typed('query')], field('combo box', 'Address'), set(), []),
+            ([typed('d')], dict(field('menu item', 'Copy'), editable=True), set(), []),
+            ([], field('menu item', 'Copy'), set(), []), ([], field('push button', 'OK'), set(), []),
+            ([], field(), {'LEFTSHIFT'}, []),               # a modifier alone does not type
+            # These two asked before #182, for another reason.
+            ([typed('ls')], field('terminal'), set(), submit), ([typed('ls')], None, set(), submit),
+        ]:
+            with self.subTest(before=before, focus=focus, held=held):
+                self.assertEqual(risk.input_reasons([*before, key('ENTER')], focus, held, [])[0], expected)
+        for actions, focus, held in [([typed('d')], field('menu item', 'Copy'), set()), ([typed('d')], field(), {'A'}),
+                                     ([key('ALT', kind='key_up'), typed('d')], field(), {'LEFTALT'})]:
+            with self.subTest(actions=actions, held=held):
+                self.assertEqual(risk.input_reasons(actions, focus, held, [])[0], [])
+
     def test_everyday_batches_still_do_not_ask(self):
         click = dict(type='click', x=0, y=0)
         everyday = [
@@ -708,6 +760,16 @@ class InputGate(Base):
         self.focus_on(None)
         desk(self, *self.fields, Acc('menu item', 'Copy', states=('focused',)))
         for down, batch in (('DOWN', [typed(' ')]), ('ALT', [key('ALT', kind='key_up'), typed(' ')])):
+            with self.subTest(down=down):
+                self.asked.clear()
+                self.send([key(down, kind='key_down')])
+                sent = self.sent()
+                self.send(batch, 'deny')
+                self.assertEqual((self.code(), self.sent()), ('declined', sent))
+                self.assertEqual(self.asked[0]['reason'], MOVED)
+
+    def test_enter_asks_while_a_key_is_held_and_after_a_release(self):
+        for down, batch in (('DOWN', [key('ENTER')]), ('ALT', [key('ALT', kind='key_up'), key('ENTER')])):
             with self.subTest(down=down):
                 self.asked.clear()
                 self.send([key(down, kind='key_down')])
