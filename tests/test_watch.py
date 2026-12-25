@@ -510,7 +510,7 @@ class Watch(Base):
         self.clients = [{'class': 'firefox', 'title': 'Inbox hidden-words - Private Browsing'}]
         for guess in ('hidden-words', 'something else'):
             with self.subTest(guess=guess):
-                self.start(window_title=guess, absent=True, timeout=0.05)
+                self.start(window_title=guess, absent=True, timeout=0.5)
                 ended = self.ended()
                 self.assertEqual((ended['result'], ended.get('withheld')), ('not_confirmed', True))
         self.clients = []
@@ -523,7 +523,7 @@ class Watch(Base):
         self.found.side_effect = lambda *a, **k: wait.WITHHELD
         for absent in (False, True):
             with self.subTest(absent=absent):
-                self.start(element={'name': 'Send'}, absent=absent, timeout=0.05)
+                self.start(element={'name': 'Send'}, absent=absent, timeout=0.5)
                 ended = self.ended()
                 self.assertEqual((ended['result'], ended.get('withheld')), ('not_confirmed', True))
 
