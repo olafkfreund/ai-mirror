@@ -229,8 +229,9 @@ The title of a private window is never compared with what you ask for:
   private window is open, the answer is `not_confirmed` with `withheld: true`, whatever you asked for.
   `absent` is not confirmed then either, because the private window could be the one you mean.
 - An `element` that is not found while a window was kept out of the search gives the same answer.
-- A `confirm` with `absent` that ends as `confirmed` has `withheld: true` when a private window was open before
-  the batch: the state before was unknown, so it may have been gone already.
+- A `confirm` of `window_title` with `absent` that ends as `confirmed` has `withheld: true` when, before the
+  batch, no other window matched and a private window was open: the state before was unknown, so it may have
+  been gone already.
 - The class of a window is not private, so `window_class` works for every window, also with `absent`.
 - `title_changed` works for every window. It says that a title changed, never what it is.
 
@@ -239,7 +240,8 @@ alone. When only Hyprland can tell that an application has a private window, for
 whole application is withheld until that window closes. ai-mirror reads the window list before and after
 each look. If a private window turns up in the second list, `a11y_find` returns no nodes, with
 `withheld`; try again. If the list cannot be read, `a11y_tree` and `a11y_find` return no nodes, with
-`unreadable`, and `a11y_act` and `screenshot` with `marks` fail with `unavailable`.
+`unreadable`, and `a11y_act` and `screenshot` with `marks` fail with `unavailable`; `marks: "ocr"` goes on
+with the text it reads.
 
 The search goes 64 levels deep and reads at most 20000 elements. If something lies beyond that, an `element`
 wait with `absent` answers `unavailable` instead of `confirmed`, and the `note` of `a11y_find` says so.
@@ -501,13 +503,14 @@ Some batches are refused with `invalid`, and nothing is sent:
 
 - **A key held from an earlier batch.** While a key other than Ctrl, Shift, Alt or Super is held, every
   batch must name its `window`, a batch with only mouse actions too, and that window must have the focus.
+  If another window has it, the batch fails with `wrong_target` instead and every held key is released.
 - **The key Space after something else.** Space presses whatever has the focus. Send it in its own batch
   when a click, another key, typed text, a `key_up` or an action with `modifiers` comes before it, or when
   an ordinary key is held. `key ["CTRL", "SPACE"]` as one action is fine.
 - **Space or Enter held down.** Until `key_up` releases it, only mouse actions and pauses without
-  `modifiers` are accepted, so dragging a canvas with Space held works. `a11y_act` is refused too. A held
-  Ctrl+M or Ctrl+J counts as a held Enter.
-- **Delete held down.** Only `a11y_act` is refused, until `key_up` releases it.
+  `modifiers` are accepted, so dragging a canvas with Space held works. `a11y_act`, `window` and `launch` are
+  refused too. A held Ctrl+M, Ctrl+J or Ctrl+O counts as a held Enter.
+- **Delete held down.** Only `a11y_act`, `window` and `launch` are refused, until `key_up` releases it.
 
 ### Confirming an input
 
@@ -557,7 +560,7 @@ and tell the user what you wanted to do.
 - types into a password field, or types text with a line break;
 - presses Enter in a multi-line field, a terminal, a password field, a field with a risky name, or
   when no focused element is found;
-- types text, or presses Enter, Space, Delete or Ctrl+D, when an application did not answer while
+- types text, or presses Enter, Space, Delete, Ctrl+D or Ctrl+O, when an application did not answer while
   the focused element was looked up, or that search stopped at its time, size or depth limit;
 - presses Enter or Space on a button that `a11y_act` would ask about;
 - presses or types Space on a menu item, check box, radio button or switch with a risky name. Links and
@@ -575,9 +578,9 @@ and tell the user what you wanted to do.
   box, radio button or switch had the focus;
 - holds down or releases Ctrl, Shift, Alt or Super while an ordinary key is held, and the two together are a
   combination that asks: the held key repeats with it, so W and then Ctrl counts as Ctrl+W;
-- presses another key or a mouse button while Delete is held, because Delete then repeats on whatever gets
+- presses another key or a mouse button, or types text, while Delete is held, because Delete then repeats on whatever gets
   the focus;
-- presses Ctrl+O in a terminal, which runs the line in a shell.
+- presses Ctrl+O in a terminal, which runs the line in a shell, or when no focused element is found.
 
 Keypad Enter and line feed count as Enter, and the keypad's Delete key counts as Delete.
 
@@ -616,7 +619,8 @@ The shortcuts in `~/.config/hypr/*.lua` are read as well, because only they show
 - A shortcut from Hyprland's list matches with exactly its modifiers, or with any when it has `ignore_mods`.
 - Hyprland 0.56 reports less. Its list does not say `ignore_mods`, so there a shortcut also asks with more
   modifiers than its own, but not with fewer. It does not show the action of a Lua shortcut either, so only the
-  label, and the command in `~/.config/hypr/*.lua`, can show that it closes something.
+  label, and the command in `~/.config/hypr/*.lua`, can show that it closes something. Nor does it say that a
+  shortcut of a submap works in every submap, so there such a shortcut from the list does not ask.
 - The list is used for 10 seconds before it is read again. If it cannot be read, the last good list of the
   same instance is used for up to 10 minutes. After that every key, mouse button or scroll with Ctrl, Alt
   or Super asks, and so does every function key, until the list can be read.

@@ -1068,6 +1068,11 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
                     res = finish(b0, wake=wake, spent=spent) if wake is not None else finish(b0, spent=spent)
                     return {**out, 'confirm': res}
             return {**out, 'confirm': finish(b0)}
+        if op in ('window', 'launch', 'a11y_act'):      # each can move the focus under a held key
+            from . import risk
+            held = control.held_keys(generation)
+            if risk.pressing(held) or risk.deleting(held):
+                raise MirrorError('invalid', risk.PRESS_HELD if risk.pressing(held) else risk.DELETE_HELD)
         if op == 'window':
             result = _window(args, cancel=cancel, can_observe=can_observe)
             control.note_preview(args['address'], generation)
@@ -1075,10 +1080,7 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         if op == 'launch':
             return _launch(args, by, generation, cancel=cancel, can_observe=can_observe)
         if op == 'a11y_act':
-            from . import a11y, ask, risk
-            held = control.held_keys(generation)
-            if risk.pressing(held) or risk.deleting(held):
-                raise MirrorError('invalid', risk.PRESS_HELD if risk.pressing(held) else risk.DELETE_HELD)
+            from . import a11y, ask
 
             def recheck():
                 # At the write itself: a request cancelled after the yes must not write (#144).

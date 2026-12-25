@@ -43,8 +43,22 @@ static void test_keys(void) {
 	assert(sent == 4);
 }
 
+/* A button pressed again takes no second place, so every button that is down is released (#182). */
+static void test_buttons(void) {
+	for (int i = 0; i < 20; i++) {
+		ctrl_after("B 272 1");
+	}
+	ctrl_after("B 273 1");
+	assert(n_btns_down == 2 && btns_down[0] == 272 && btns_down[1] == 273);
+	ctrl_after("B 272 0");
+	assert(n_btns_down == 1 && btns_down[0] == 273);
+	ctrl_after("C");
+	assert(n_btns_down == 0);
+}
+
 int main(void) {
 	test_keys();
+	test_buttons();
 	assert(parse_extent("100", &extent_w));
 	assert(parse_extent("200", &extent_h));
 	uint32_t ignored, x, y;

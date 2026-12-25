@@ -333,6 +333,8 @@ def nav() -> dict:
     return {
         'apps': strategy,
         'truncated': bool(tree.get('truncated')),
+        # Applications that could not be read are missing from `apps`, not without accessibility.
+        **({'unreadable': tree['unreadable']} if tree.get('unreadable') else {}),
         # Stated rather than derived: it is the rule that matters, and it holds
         # even when no panel happens to be open at this instant.
         'shell': 'keyboard',

@@ -175,7 +175,7 @@ MOVED = 'Focus may have changed. Send typing in a separate batch to check the fi
 SPACE_MOVED = ('Space presses whatever has the focus, and an earlier action, key or typed text in this batch, or '
                'a key still held down, may have moved it; nothing was sent. For Space: send it in its own batch, '
                'with no ordinary key held')
-PRESS_HELD = ('Space or Enter (or Ctrl+M, Ctrl+J) is held down and repeats on whatever gets the focus; '
+PRESS_HELD = ('Space or Enter (or Ctrl+M, Ctrl+J, Ctrl+O) is held down and repeats on whatever gets the focus; '
               'nothing was sent. Until key_up releases it, only mouse actions and pauses without modifiers are accepted')
 DELETES = 'This key can delete an item.'
 DELETE_HELD = ('Delete is held down and repeats on whatever gets the focus; nothing was sent. '
@@ -186,8 +186,8 @@ def pressing(down):
     """Whether a key that presses the focused control is among these held key names."""
     if any(_SAME_KEY.get(n, n) in ('SPACE', 'ENTER') for n in down):
         return True
-    # Ctrl+M and Ctrl+J are Enter to a terminal, as in _key_reason.
-    return not {'M', 'J'}.isdisjoint(down) and any(_MODS.get(n) == 'CTRL' for n in down)
+    # Ctrl+M, Ctrl+J and Ctrl+O are Enter to a terminal, as in _key_reason. The focus can have changed since.
+    return not {'M', 'J', 'O'}.isdisjoint(down) and any(_MODS.get(n) == 'CTRL' for n in down)
 
 
 def deleting(down):
@@ -273,8 +273,8 @@ def _key_reason(name, mods, focus, close):
     if (name == 'ENTER' and mods == {'CTRL'}) or (name == 'S' and mods == {'ALT'}):
         return 'This shortcut can send a message.'
     role = focus.get('role') if focus else None
-    # Ctrl+O accepts the line in a shell, as Enter does. Elsewhere it is Open.
-    if 'CTRL' in mods and (name in ('M', 'J') or (name == 'O' and role == 'terminal')):
+    # Ctrl+O accepts the line in a shell, as Enter does. It is Open only where the role shows something else.
+    if 'CTRL' in mods and (name in ('M', 'J') or (name == 'O' and (not role or role in ('terminal', 'unknown')))):
         name = 'ENTER'
     if focus and focus.get('unread') and (name in ('ENTER', 'SPACE', 'DELETE') or (name == 'D' and 'CTRL' in mods)):
         return UNREAD
@@ -317,8 +317,7 @@ def input_reasons(actions, focus, held, close_binds):
 
     def held_with(changed):
         # A key that is down repeats with the modifiers as they are now: W, then Ctrl, is Ctrl+W (#182).
-        # Not Space and Enter: nothing but a release is accepted while they are down.
-        if changed in _MODS and not pressing(down):
+        if changed in _MODS:
             mods = frozenset(_MODS[n] for n in down if n in _MODS)
             for name in sorted(down - _MODS.keys()):
                 add(_key_reason(name, mods, focus, close))
@@ -339,6 +338,8 @@ def input_reasons(actions, focus, held, close_binds):
         if line.startswith('T '):
             if pressing(down):
                 refuse(PRESS_HELD)
+            if deleting(down):
+                add(DELETES)
             if any(_MODS.get(n) in ('CTRL', 'ALT', 'META') for n in down):
                 add('Typing while a modifier key is held can trigger a shortcut.')
             if moved or (unsure and ' ' in line[2:]):

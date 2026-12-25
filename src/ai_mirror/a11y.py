@@ -1641,6 +1641,7 @@ def _select(node_id, Atspi, timeout, write, observe) -> dict:
                                          f"({result['reason']}); do not repeat it -- observe first",
                           {'delivered': True})
     if result['result'] == 'not_confirmed':
+        _still_open(target_id, 'select')
         raise MirrorError('not_confirmed', 'select was written but could not be read back',
                           {'states_after': states_after, 'delivered': True})
     return {**out, 'changed': True, 'states_after': states_after, 'waited_ms': result['waited_ms']}

@@ -34,8 +34,18 @@ class RiskInput(unittest.TestCase):
         for keys in [('CTRL', 'O'), ('RIGHTCTRL', 'O')]:
             self.assertEqual(risk.input_reasons([key(*keys)], field('terminal'), set(), [])[0],
                              ['Enter may submit or execute input here.'])
-            for focus in (field(), field('document web'), None):
+            for focus in (field(), field('document web')):
                 self.assertEqual(risk.input_reasons([key(*keys)], focus, set(), [])[0], [])
+            # Many terminals report no focus, and an earlier key makes it unknown: both may be a shell (#182).
+            enter = 'Enter may submit or execute input here.'
+            for actions, focus, reason in [
+                ([key(*keys)], None, enter), ([key(*keys)], field('unknown'), enter),
+                ([key(*keys)], dict(field(''), unread=True), risk.UNREAD),
+                ([key('END'), key(*keys)], field('terminal'), enter),
+                ([key('O', kind='key_down'), key(keys[0], kind='key_down')], field('terminal'), enter),
+            ]:
+                with self.subTest(actions=actions, focus=focus):
+                    self.assertIn(reason, risk.input_reasons(actions, focus, set(), [])[0])
         self.assertEqual(risk.input_reasons([key('O')], field('terminal'), set(), [])[0], [])
 
     def test_a_held_key_is_judged_again_when_a_modifier_changes(self):
@@ -61,11 +71,18 @@ class RiskInput(unittest.TestCase):
             with self.subTest(held=held, up=up):
                 self.assertEqual(bool(risk.input_reasons([key(up, kind='key_up')], focus, held, [])[0]), asks)
 
+    def test_a_held_enter_is_judged_again_when_a_modifier_is_released(self):
+        down, up = key('CTRL', 'SHIFT', 'ENTER', kind='key_down'), key('SHIFT', kind='key_up')
+        self.assertEqual(risk.input_reasons([down], field(), set(), [])[0], [])
+        self.assertEqual(risk.input_reasons([up], field(), {'LEFTCTRL', 'LEFTSHIFT', 'ENTER'}, [])[0],
+                         ['This shortcut can send a message.'])
+        self.assertTrue(risk.input_reasons([down, up, dict(type='pause', ms=2000)], field(), set(), [])[0])
+
     def test_delete_held_down_asks_when_the_focus_can_move(self):
         click, pause = dict(type='click', x=0, y=0), dict(type='pause', ms=500)
         for name in ('DELETE', 'KPDOT'):
             down, up = key(name, kind='key_down'), key(name, kind='key_up')
-            for moves in (key('TAB'), key('DOWN', kind='key_down'), click):
+            for moves in (key('TAB'), key('DOWN', kind='key_down'), click, typed('b')):
                 for actions, held in [([moves], {name}), ([down, moves, pause, up], set())]:
                     with self.subTest(actions=actions, held=held):
                         self.assertIn(risk.DELETES, risk.input_reasons(actions, field(), held, [])[0])
@@ -430,7 +447,7 @@ class RiskInput(unittest.TestCase):
                     self.assertEqual(risk.input_reasons(actions, field(), held, [])[0], [])
         self.refused([key('SPACE', 'CTRL')], set(), 'Until key_up releases it')
         self.refused([key('ENTER', 'CTRL')], set(), 'Until key_up releases it')     # Ctrl+Enter by repeat
-        for name in ('M', 'J'):                             # Ctrl+M and Ctrl+J are Enter to a terminal
+        for name in ('M', 'J', 'O'):                           # Ctrl+M, J and O are Enter to a terminal
             for ctrl in ('LEFTCTRL', 'RIGHTCTRL'):
                 with self.subTest(name=name, ctrl=ctrl):
                     self.refused([key('TAB')], {ctrl, name}, 'Until key_up releases it', field())
@@ -883,6 +900,28 @@ class InputGate(Base):
             self.send([key('A', kind='key_down')])          # only Space, Enter and Delete act on what gets the focus
             api.run('a11y_act', args, by='agent')
             act.assert_called_once()
+
+    def test_nothing_moves_the_focus_while_space_enter_or_delete_is_held(self):
+        window = {'address': OTHER, 'action': 'focus', 'generation': self.generation}
+        launch = {'argv': ['true'], 'generation': self.generation}
+        with patch.object(api, '_window', return_value={'ok': True}) as moved, \
+                patch.object(api, '_launch', return_value={'ok': True}) as launched:
+            for name in ('SPACE', 'KPENTER', 'DELETE'):
+                self.send([key(name, kind='key_down')], 'confirm' if name == 'KPENTER' else None)
+                for op, args in (('window', window), ('launch', launch)):
+                    with self.subTest(name=name, op=op):
+                        with self.assertRaisesRegex(MirrorError, 'held down') as refused:
+                            api.run(op, args, by='agent')
+                        self.assertEqual(refused.exception.code, 'invalid')
+                self.send([key(name, kind='key_up')])
+                self.asked.clear()
+            moved.assert_not_called()
+            launched.assert_not_called()
+            self.send([key('A', kind='key_down')])
+            api.run('window', window, by='agent')
+            api.run('launch', launch, by='agent')
+            moved.assert_called_once()
+            launched.assert_called_once()
 
     def test_space_on_a_risky_menu_item_asks_with_ctrl_too(self):
         item = Acc('menu item', 'Delete', states=('focused',))

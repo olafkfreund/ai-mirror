@@ -920,6 +920,26 @@ class Select(Base):
             self._run(nodes=nodes)
         self.assertEqual(c.exception.code, 'not_confirmed')
 
+    def test_a_window_that_turned_private_after_the_last_look_gives_no_states(self):
+        from unittest.mock import patch
+        from ai_mirror import a11y
+        sel, polled = self._sel(), []
+        sel.is_child_selected.side_effect = lambda i: False
+        poll = a11y._poll_readback
+
+        def nodes(i):
+            if polled:
+                raise MirrorError('sensitive', 'now a private window')
+            return self._acc(sel=sel)
+
+        def polling(*args):
+            result = poll(*args)
+            polled.append(result)
+            return result
+        with patch.object(a11y, '_poll_readback', polling), self.assertRaises(MirrorError) as c:
+            self._run(nodes=nodes, states=lambda i, wrote: ['focused'])
+        self.assertEqual((c.exception.code, c.exception.details), ('unavailable', {'delivered': True}))
+
     def test_a_refused_write_is_unavailable(self):
         sel = self._sel(select=False)
         with self.assertRaises(MirrorError) as c:

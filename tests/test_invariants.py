@@ -651,6 +651,12 @@ o.bind("SUPER + SHIFT + S", nil, "omarchy-capture-screenshot")
             index.nav()
         self.assertIs(tree.call_args.kwargs.get('enable'), False)
 
+    def test_a_window_list_that_cannot_be_read_is_not_no_accessibility(self):
+        from ai_mirror import a11y
+        for tree, unreadable in (({'nodes': [], 'unreadable': 1}, 1), ({'nodes': []}, None)):
+            with patch.object(a11y, 'tree', return_value=tree):
+                self.assertEqual(index.nav().get('unreadable'), unreadable)
+
 
 
 class Wait(Base):

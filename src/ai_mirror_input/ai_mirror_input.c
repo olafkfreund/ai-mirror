@@ -303,6 +303,14 @@ static void handle_line(char *line) {
 			printf("ERR bad button\n");
 			return;
 		}
+		/* Down once, as for keys, so the list cannot fill up and lose a button release_all must release. */
+		for (size_t i = 0; press && i < n_btns_down; i++) {
+			if (btns_down[i] == (uint32_t)code) {
+				printf("OK\n");
+				fflush(stdout);
+				return;
+			}
+		}
 		zwlr_virtual_pointer_v1_button(ptr, now_ms(), (uint32_t)code,
 				(uint32_t)press);
 		zwlr_virtual_pointer_v1_frame(ptr);
