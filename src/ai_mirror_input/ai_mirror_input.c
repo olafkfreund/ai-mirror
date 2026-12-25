@@ -208,6 +208,19 @@ static void send_modifiers(void) {
 		xkb_state_serialize_layout(key_state, XKB_STATE_LAYOUT_EFFECTIVE));
 }
 
+/* A key goes down once and up once, as the gate counts it: xkbcommon counts presses, so after a second press
+ * of Ctrl one release would leave it active and every later key a shortcut nobody was asked about (#182). */
+static void set_key(uint32_t t, int code, bool press) {
+	if (keys_down[code] == press) {
+		return;
+	}
+	zwp_virtual_keyboard_v1_key(kbd, t, (uint32_t)code, press);
+	keys_down[code] = press;
+	xkb_state_update_key(key_state, (xkb_keycode_t)code + KEY_BASE,
+		press ? XKB_KEY_DOWN : XKB_KEY_UP);
+	send_modifiers();
+}
+
 /* A compositor restart leaves this connection dead; say so instead of acking OK. */
 static void roundtrip_or_die(void) {
 	if (wl_display_roundtrip(display) < 0) {
@@ -339,12 +352,7 @@ static void handle_line(char *line) {
 			printf("ERR bad key\n");
 			return;
 		}
-		zwp_virtual_keyboard_v1_key(kbd, now_ms(), (uint32_t)code,
-				(uint32_t)press);
-		keys_down[code] = press == 1;
-		xkb_state_update_key(key_state, (xkb_keycode_t)code + KEY_BASE,
-			press ? XKB_KEY_DOWN : XKB_KEY_UP);
-		send_modifiers();
+		set_key(now_ms(), code, press == 1);
 		wl_display_flush(display);
 		roundtrip_or_die();
 		printf("OK\n");
@@ -374,14 +382,8 @@ static void handle_line(char *line) {
 		uint32_t t = now_ms();
 		/* Press in order, release in reverse, one flush and one round trip. */
 		for (int i = 0; i < 2 * n; i++) {
-			int press = i < n;
-			int code = (int)codes[press ? i : 2 * n - 1 - i];
-			zwp_virtual_keyboard_v1_key(kbd, t, (uint32_t)code,
-					(uint32_t)press);
-			keys_down[code] = press;
-			xkb_state_update_key(key_state, (xkb_keycode_t)code + KEY_BASE,
-				press ? XKB_KEY_DOWN : XKB_KEY_UP);
-			send_modifiers();
+			bool press = i < n;
+			set_key(t, (int)codes[press ? i : 2 * n - 1 - i], press);
 		}
 		wl_display_flush(display);
 		roundtrip_or_die();

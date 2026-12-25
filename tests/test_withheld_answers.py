@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from test_invariants import Base, grant
@@ -185,6 +186,18 @@ class Paused(Base):
         _, _, before, finish = wait.confirmation({'owner': owner, 'absent': True, 'timeout': 0.03},
                                                  can_observe=lambda: False)
         self.assertEqual(finish(before(1.0))['result'], 'not_confirmed')
+
+    def test_input_confirm_says_when_the_state_before_was_unknown(self):
+        for before_send, spec, flag in (([BANK, MAIL], {'window_title': 'Never', 'absent': True}, True),
+                                        ([MAIL, MAIL | {'title': 'Never'}], {'window_title': 'Never', 'absent': True}, None),
+                                        ([BANK], {'window_title': 'Inbox'}, None)):
+            with self.subTest(spec=spec, flag=flag):
+                _, _, before, finish = wait.confirmation({**spec, 'timeout': 0.05})
+                self.clients = before_send
+                was = before(1.0)
+                self.clients = [MAIL]       # the private window closed
+                result = finish(was)
+                self.assertEqual((result['result'], result.get('withheld')), ('confirmed', flag))
 
     def test_input_confirm_ends_too(self):
         _, _, before, finish = wait.confirmation({'window_title': 'nothing', 'timeout': 20}, can_observe=self.flips(2))
@@ -404,6 +417,23 @@ class Element(Base):
         self.lists = [listed([DOCS, TERM])]
         self.assertEqual(self.wait(True, name='Nope', timeout=2)['result'], 'confirmed')
 
+    def test_gone_is_not_confirmed_when_the_search_was_cut_short(self):
+        self.lists = [listed([DOCS, TERM])]
+        for role in (None, 'button'):
+            query = {'name': 'Deep', **({'role': role} if role else {})}
+            for fillers, cap, sees in ((3, a11y.VISIT_CAP, True), (70, a11y.VISIT_CAP, False), (3, 4, False)):
+                node = FakeNode('Deep', 'button')
+                for _ in range(fillers):
+                    node = FakeNode('', 'filler', node)
+                self.apps[0] = app('Chromium', 42, FakeNode('Docs', 'frame', node))
+                with self.subTest(role=role, fillers=fillers, cap=cap), patch.object(a11y, 'VISIT_CAP', cap):
+                    self.assertEqual(self.names(**query), ['Deep'] if sees else [])
+                    self.assertNotIn('genuinely', self.find(**query).get('note', ''))
+                    self.assertEqual(self.wait(True, timeout=2 if not sees else 0.03, **query)['result'],
+                                     'not_confirmed' if sees else 'unavailable')
+                    if not sees:    # what it waits for may still appear where the search does look
+                        self.assertEqual(self.wait(**query)['result'], 'not_confirmed')
+
     def test_a_polkit_agent_without_a_window_keeps_nothing_back(self):
         self.lists = [listed([TERM])]
         self.apps[0] = app('hyprpolkitagent', 900)
@@ -487,6 +517,8 @@ class Element(Base):
                 a11y.find(name='Save', deadline=time.monotonic() + left)
                 timeout = host.windows.call_args_list[1].kwargs['timeout']
                 self.assertLessEqual(timeout, most)
+                if left < a11y.LATE_GRACE:
+                    self.assertEqual(timeout, a11y.LATE_GRACE)
                 self.assertGreater(timeout, most - 0.5)
 
     def test_tree_and_marks_drop_it_too(self):
@@ -528,7 +560,9 @@ class Element(Base):
                     tree = a11y.tree()
                 self.assertEqual((tree['nodes'], tree['unreadable']), ([], 1))
                 self.lists = list(lists)
-                self.assertEqual(self.marks(), [])
+                with self.assertRaises(control.MirrorError) as refused:      # not "a screen without controls"
+                    self.marks()
+                self.assertEqual((refused.exception.code, str(refused.exception)), ('unavailable', f'unavailable: {a11y.NO_LIST}'))
                 for absent in (False, True):
                     self.lists = list(lists)
                     self.assertEqual(self.wait(absent, name='Save', timeout=2)['result'], 'unavailable')
@@ -552,7 +586,36 @@ class Element(Base):
                 self.assertEqual(*seen)
         for lists in ([RuntimeError('hyprctl failed')], [listed([DOCS, TERM]), RuntimeError('hyprctl failed')]):
             self.lists = lists
-            self.assertEqual(self.refusal('0.0')[0], 'unavailable')
+            self.assertEqual(self.refusal('0.0'), ('unavailable', f'unavailable: {a11y.NO_LIST}'))
+
+    def test_act_answers_no_guess_when_the_window_became_private_while_it_was_read(self):
+        public, private = self.LATE
+        seen = []
+        for guess in ('Summary', 'Wrong'):
+            self.lists = [public, public, private]
+            seen.append(self.refusal('0.0', name=guess))
+        self.assertEqual(seen[0][0], 'sensitive')
+        self.assertEqual(*seen)
+        self.lists = [public]       # a window that stays public gets the plain answer
+        self.assertEqual(self.refusal('0.0', name='Wrong')[0], 'stale_node')
+
+    def test_a_failed_read_back_does_not_carry_the_text_of_a_window_that_became_private(self):
+        public, private = self.LATE
+        text = SimpleNamespace(get_character_count=lambda: 11, get_text=lambda start, end: 'SECRET 4417')
+        value = SimpleNamespace(get_minimum_value=lambda: 0, get_maximum_value=lambda: 9000,
+                                get_minimum_increment=lambda: 1, get_current_value=lambda: 4417)
+        field = self.apps[0]._children[0]._children[0]
+        field.get_text_iface, field.get_editable_text_iface = lambda: text, lambda: object()
+        field.get_value_iface = lambda: value
+        for action in ({'action': 'set_text', 'text': 'x'}, {'action': 'set_value', 'value': 1}):
+            for after, code in ((public, 'not_confirmed'), (private, 'unavailable')):
+                with self.subTest(action=action, code=code), self.atspi(), \
+                        patch.object(a11y, '_write', return_value=True), \
+                        self.assertRaises(control.MirrorError) as caught:
+                    self.lists = [public] * 4 + [after]
+                    a11y.act('0.0.0', timeout=0, **action)
+                self.assertEqual((caught.exception.code, caught.exception.details['delivered']), (code, True))
+                self.assertEqual('4417' in f'{caught.exception} {caught.exception.details}', code == 'not_confirmed')
 
     def test_act_still_reaches_a_public_application(self):
         with self.atspi():

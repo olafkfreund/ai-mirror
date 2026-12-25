@@ -87,6 +87,13 @@ is the same property read through Gio's D-Bus client.
 | `host.visible_workspaces`: a monitor without a workspace name | left out, so its private windows look hidden | raises |
 | `privacy.refuse`: a visible private window without a usable position | skipped | refuses the capture |
 
+> 2026-12-25 (#182), for three rows above:
+> `focused` is also `unread` when its search stops at its time, size or depth limit.
+> `wait --element` and `watch` answer `not_confirmed` with `withheld: true` when nothing was found and something
+> private was left out.
+> `resolve`, `tree` and `find` also need Hyprland's window list. Without it nothing is returned or done.
+
+
 - **A new word for an agent:** `withheld: unreadable` on a row, and the
   `unreadable` count. Tool arguments do not change.
 - **The question to the owner** has rule `unread` and says "This control could
@@ -109,6 +116,7 @@ is the same property read through Gio's D-Bus client.
   and documented there: refusing would block all typing for the whole grant.
 - An unreadable Hyprland config (`api._close_binds`): only the owner's own close
   shortcuts are then unknown; the built-in ones still ask (#144).
+  > 2026-12-25 (#182): Hyprland's own list is read as well, and a list that cannot be read makes shortcuts ask.
 - `_a11y_enabled`: a failed read already gives `not_checked`.
 - A failed read of actions, bounds or value: it hides a control or its position
   and does not reveal anything.

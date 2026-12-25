@@ -75,6 +75,9 @@ Key, human label and command, already written down, 36 of them across six
 key → command map. `hyprctl binds` is still consulted for one thing: a count,
 so the index can say when parsing found suspiciously few.
 
+> 2026-12-25 (#182): this still holds for the index. The question before a risky action now also reads Hyprland's own list
+> (`host.binds`). Those rows never enter the index.
+
 ### The join that makes it worth building
 
 A bind's command frequently names a plugin id:
@@ -118,6 +121,7 @@ to invalidate.
 
 - **`hyprctl binds` as the key source.** 4920 entries, no human labels, opaque
   arguments. Measured, not assumed.
+  > 2026-12-25 (#182): rejected for the index only. The question before a risky action reads that list.
 - **Dumping all 459 command summaries.** Too large to read every session, which
   defeats the purpose. Replaced with `--find`.
 - **Caching, or a daemon holding state in memory.** The intent forbids it: a

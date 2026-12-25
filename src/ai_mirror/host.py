@@ -21,6 +21,8 @@ IPC_LIMIT = 256 * 1024
 BINDS_LIMIT = 16 * 1024 * 1024   # 5000 shortcuts are 768 kB on p620, three times IPC_LIMIT (#182)
 _BIND = re.compile(r'bind\n\tflags: (.*)\n\tmodmask: (\d+)\n\tsubmap: (.*)\n\tkey: (.*)\n\tkeycode: (\d+)\n'
                    r'\tcatchall: (true|false)\n\tdescription: (.*)\n\tdispatcher: (.*)\n\targ: .*')
+# 0.56 prints no flags line and starts the block with bind and a letter for some flags; none is for ignore_mods.
+_BIND_056 = re.compile(_BIND.pattern.replace(r'bind\n\tflags: (.*)', '(bind[a-z]*)', 1))
 # The socket gave no answer: ask hyprctl, which can report a lost instance for resolve().
 IPC_UNAVAILABLE = (FileNotFoundError, ConnectionError, BlockingIOError)
 
@@ -122,12 +124,16 @@ def binds(signature, timeout=PROBE_TIMEOUT) -> list[dict]:
 
     The plain-text reply, because the JSON one leaves out `ignore_mods`. No hyprctl and no retry
     on another instance: the caller's answer is for the instance its grant names.
+    `flags` is None from Hyprland 0.56, which does not say them all.
     """
     *blocks, rest = _ipc(signature, 'binds', timeout, BINDS_LIMIT).split('\n\n')
     found = [_BIND.fullmatch(block) for block in blocks]
+    old = not any(found)
+    if old:     # never a mix: a block without its flags is a damaged one
+        found = [_BIND_056.fullmatch(block) for block in blocks]
     if rest or not all(found):
         raise ValueError('Hyprland sent a list of shortcuts that cannot be read')
-    return [{'flags': flags.split(', '), 'modmask': int(modmask), 'submap': submap,
+    return [{'flags': None if old else flags.split(', '), 'modmask': int(modmask), 'submap': submap,
              'key': f'code:{code}' if code != '0' else key, 'catchall': catchall == 'true',
              'description': description, 'dispatcher': dispatcher}
             for flags, modmask, submap, key, code, catchall, description, dispatcher

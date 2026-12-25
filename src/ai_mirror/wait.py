@@ -254,6 +254,7 @@ def confirmation(spec, *, cancel=None, can_observe=None) -> tuple:
             return {'result': 'not_confirmed', 'polls': 0, 'predicate': name,
                     'waited_ms': 0, 'held_before': True}
         from .control import MirrorError
+        unknown_before = bool(spec.get('absent')) and withheld()     # so "gone" may have been true all along
         started = time.monotonic()
         try:
             result = poll(_observed(check, None if name == 'owner' else can_observe),
@@ -266,7 +267,7 @@ def confirmation(spec, *, cancel=None, can_observe=None) -> tuple:
                       'waited_ms': round((time.monotonic() - started) * 1000)}
         if 'waited_ms' in result:
             result['waited_ms'] += int(spent * 1000)
-        if result['result'] == 'not_confirmed' and withheld():
+        if unknown_before and result['result'] == 'confirmed' or result['result'] == 'not_confirmed' and withheld():
             result['withheld'] = True
         return {'result': result.pop('result'), 'polls': result.pop('polls'),
                 'predicate': name, **result}

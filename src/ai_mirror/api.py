@@ -602,10 +602,14 @@ FOCUS_WAIT = 1.0     # after a yes: how long the target window gets to hold the 
 # Matched with every run of spaces, - and _ read as one space.
 CLOSES = re.compile(r'\b((close|kill|exit|quit)s?|(close|kill) ?window|(force ?)?kill ?active|terminate|halt|log ?(out|off)|'
                     r'sign ?out|end (the )?(current )?session|shut ?down|reboot|power ?off|'
-                    r'(restart|turn off) (the )?(computer|pc|machine))\b|'
+                    r'(restart|turn off) (the )?(computer|pc|machine)|restart hyprland|'
+                    r'wlogout|log (me|you) (out|off)|logging (out|off)|end (the |this )?(hyprland|desktop|user) session|'
+                    r'shut (the |this )?(computer|pc|machine|system) down|hyprshutdown|uwsm stop|'
+                    r'(pkill|killall)\b[^;&|]*\bhyprland)\b|'
                     r'\bHL\.Dispatcher\(signal\)|\bwindow\.signal\b', re.I)    # neither says that it ends the program
-# Labels only. The system menu, the power menu and the power panel ask; the main Omarchy menu does not (#182).
-MENUS = re.compile(r'\bsystem ?menu\b|\bpower ?(menu|panel)\b|^\W*(power|restart( (the )?system)?)\W*$', re.I)
+# The system menu, the power menu and the power panel ask; the main Omarchy menu does not (#182).
+MENUS = re.compile(r'\b(system|session) ?menu\b|\bpower ?(menu|panel|options)\b|\bomarchy ?menu system\b', re.I)
+POWER = re.compile(r'\W*(power|restart( (the )?system)?)\W*', re.I)     # a whole label
 BINDS_FRESH = 10.0   # seconds before Hyprland's list is read again: about 25 ms, next to 164 ms for a key batch
 BINDS_KEEP = 600.0   # how long the last good list of the same instance stands in for one that cannot be read
 _MODMASK = {1: 'SHIFT', 4: 'CTRL', 8: 'ALT', 64: 'META'}
@@ -615,15 +619,17 @@ _LIVE_BINDS: tuple[str, float, list[tuple]] | None = None    # instance, when it
 
 def _asks(label, command) -> bool:
     label, command = (re.sub(r'[-_\s]+', ' ', text) for text in (label, command))
-    return bool(CLOSES.search(f'{label} {command}') or MENUS.search(label))
+    return bool(any(rule.search(text) for rule in (CLOSES, MENUS) for text in (label, command)) or POWER.fullmatch(label))
 
 
 def _live_close_binds(rows) -> list[tuple]:
-    """(modifiers, key, ignore_mods) of each row that closes something and that a press here can fire."""
+    """(modifiers, key, ignore_mods) of each row that closes something and that a press here can fire.
+
+    ignore_mods is None when Hyprland does not say (0.56)."""
     return [(frozenset(name for bit, name in _MODMASK.items() if row['modmask'] & bit), row['key'],
-             'ignore_mods' in row['flags'])
+             None if row['flags'] is None else 'ignore_mods' in row['flags'])
             for row in rows
-            if (not row['submap'] or 'submap_universal' in row['flags'])
+            if (not row['submap'] or 'submap_universal' in (row['flags'] or ()))
             and not row['catchall'] and not row['modmask'] & ~sum(_MODMASK)
             and _asks(row['description'], row['dispatcher'])]
 
@@ -1070,8 +1076,9 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
             return _launch(args, by, generation, cancel=cancel, can_observe=can_observe)
         if op == 'a11y_act':
             from . import a11y, ask, risk
-            if risk.pressing(control.held_keys(generation)):
-                raise MirrorError('invalid', risk.PRESS_HELD)
+            held = control.held_keys(generation)
+            if risk.pressing(held) or risk.deleting(held):
+                raise MirrorError('invalid', risk.PRESS_HELD if risk.pressing(held) else risk.DELETE_HELD)
 
             def recheck():
                 # At the write itself: a request cancelled after the yes must not write (#144).

@@ -28,10 +28,11 @@ owner-armed Hyprland session. See [Unattended SSH setup](docs/usage.md#unattende
 | `src/ai_mirror/mcp.py` | Hand-rolled stdio JSON-RPC server: tool schemas + validation, frames (`observe`, `from_frame`), SIGUSR1 → `HELPER.abort()`, revokes agent grants on exit, dedicated unattended SSH entry point |
 | `src/ai_mirror/api.py` | Single dispatcher for CLI/MCP/bar; ownership gate for mutating ops; clipboard, launch |
 | `src/ai_mirror/control.py` | State file, `set_owner` (asks), `confirm_request`/`deny_request` (answer), owner arming, `audit`, `watch`, `require_agent`, server identity, grant watchdog and scoped helper signaling, `Helper` (ai-mirror-input process), `run_batch`, `screenshot` (grim) |
-| `src/ai_mirror/host.py` | `hyprctl`: monitors, `layout_box`, windows, `window_dispatch` (validated Lua) |
+| `src/ai_mirror/host.py` | `hyprctl`: monitors, `layout_box`, windows, `window_dispatch` (validated Lua); `rows` decides which window is private, `binds` reads the live shortcuts from the socket (#182) |
 | `src/ai_mirror/input.py` | Actions → helper lines `M x y` / `B code 0\|1` / `S dx dy` / `K code 0\|1` / `P code…` (a tap in one flush, #89) / `T utf8`; evdev key table |
+| `src/ai_mirror/risk.py` | Which controls, keys and shortcuts ask a person first, and which key batches are refused. Pure: `api._input_gate` gives it the focus, the held keys and the closing shortcuts |
 | `src/ai_mirror/watch.py` | One background watch per host for a `wait` predicate, up to 30 minutes, in the MCP server; `watch.json` keeps the last result; human `control off` cancels it |
-| `src/ai_mirror/a11y_probe.py` | The `element` watch's lookup, in a child process that returns two booleans. In the MCP server only the main thread may use libatspi: its timeout and state are per process and unlocked (#164) |
+| `src/ai_mirror/a11y_probe.py` | The `element` watch's lookup, in a child process that returns three booleans (found, complete, withheld). In the MCP server only the main thread may use libatspi: its timeout and state are per process and unlocked (#164) |
 | `src/ai_mirror/wait.py` | Polls Hyprland state until one named prerequisite holds or a deadline passes. No events: a prerequisite that already holds never transitions |
 | `src/ai_mirror/events.py` | Reader thread on Hyprland's socket2 into a 512-event memory ring, recorded only while this server's agent holds control; titles of private windows redacted before storing; started by `mcp.main` only |
 | `src/ai_mirror/shell.py` | `shell_state`: the shell's state via `qs ipc --pid`, only the fixed `(target, function)` pairs in `READS`, no arguments, never a name that changes state; instance picked by display; read-only, no grant |
@@ -94,6 +95,18 @@ owner-armed Hyprland session. See [Unattended SSH setup](docs/usage.md#unattende
 - **`hidden` needs two equal looks and a complete search.** `mask.after_capture` answers `not_checked` when the
   password boxes before and after the capture differ, and `password_boxes` when the walk was cut at its depth or
   size limit (#178, #182).
+- **`modifiers` holds only Ctrl, Shift, Alt and Super.** `input.MODIFIERS` is the one set, compared by key code;
+  `risk._MODS` derives from it. Such a rule sits in `encode` or `api._input_gate`, never only in `mcp.py`: the CLI
+  does not pass through it (#182).
+- **The helper holds each key once.** The gate keeps held keys as a set, and xkbcommon counts presses, so `set_key`
+  in `ai_mirror_input.c` skips a press of a key that is down. A second press would outlive its release (#182).
+- **An unknown shortcut list is never "no shortcuts".** `host.binds` returns the whole list of the instance the grant
+  names, or raises. `api._close_binds` then uses the last good list for at most 10 minutes, and after that
+  `risk.UNREAD_BINDS`, which asks. The live rows never enter `index.keys()` (#182).
+- **A private title is never compared with a caller's value.** `host.rows` decides what is private. A miss while
+  something is withheld is `not_confirmed` with `withheld: true`, the same for every value, and never confirms
+  `absent`. The accessibility callers read the window list before and after the walk, and a private window in either
+  counts (#182).
 - **Nothing inherits the MCP stdout** (the JSON-RPC channel): child processes get `DEVNULL`
   (`wl-copy` forks a long-lived daemon).
 - **Unexpected exceptions never kill the MCP server**: tool errors become `isError` results,

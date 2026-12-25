@@ -30,6 +30,50 @@ class RiskInput(unittest.TestCase):
         self.assertEqual(risk.input_reasons([key('CTRL', 'D')], field('terminal'), set(), [])[0],
                          ['This shortcut can end the shell and close the window.'])
 
+    def test_ctrl_o_runs_the_line_in_a_terminal_only(self):
+        for keys in [('CTRL', 'O'), ('RIGHTCTRL', 'O')]:
+            self.assertEqual(risk.input_reasons([key(*keys)], field('terminal'), set(), [])[0],
+                             ['Enter may submit or execute input here.'])
+            for focus in (field(), field('document web'), None):
+                self.assertEqual(risk.input_reasons([key(*keys)], focus, set(), [])[0], [])
+        self.assertEqual(risk.input_reasons([key('O')], field('terminal'), set(), [])[0], [])
+
+    def test_a_held_key_is_judged_again_when_a_modifier_changes(self):
+        # It repeats with the modifiers as they are now: W, then Ctrl, is Ctrl+W (#182).
+        pause = dict(type='pause', ms=500)
+        for name, mod, focus, reason in [
+            ('W', 'CTRL', field(), risk.CLOSE_BIND), ('Q', 'RIGHTCTRL', field(), risk.CLOSE_BIND),
+            ('F4', 'ALT', field(), risk.CLOSE_BIND), ('S', 'ALT', field(), 'This shortcut can send a message.'),
+            ('DELETE', 'SHIFT', field(), risk.DELETES), ('X', 'SUPER', field(), risk.CLOSE_BIND),
+            ('A', 'CTRL', field(), None), ('W', 'SHIFT', field(), None), ('S', 'CTRL', field(), None),
+        ]:
+            down, held = key(mod, kind='key_down'), {'KPDOT' if name == 'DELETE' else name}
+            for actions, before in [([down], held), ([dict(pause, modifiers=[mod])], held),
+                                    ([key(name, kind='key_down'), down, pause, key(mod, name, kind='key_up')], set())]:
+                with self.subTest(name=name, mod=mod, actions=actions):
+                    reasons = risk.input_reasons(actions, focus, before, ['SUPER + X'])[0]
+                    self.assertIn(reason, reasons) if reason else self.assertEqual(reasons, [])
+        # Letting go of one changes the shortcut too.
+        for held, up, focus, asks in [({'S', 'LEFTALT', 'LEFTSHIFT'}, 'SHIFT', field(), True),
+                                      ({'DELETE', 'LEFTCTRL'}, 'CTRL', field('list'), True),
+                                      ({'DELETE', 'LEFTCTRL'}, 'CTRL', field(), False),
+                                      ({'C', 'LEFTCTRL'}, 'CTRL', field(), False)]:
+            with self.subTest(held=held, up=up):
+                self.assertEqual(bool(risk.input_reasons([key(up, kind='key_up')], focus, held, [])[0]), asks)
+
+    def test_delete_held_down_asks_when_the_focus_can_move(self):
+        click, pause = dict(type='click', x=0, y=0), dict(type='pause', ms=500)
+        for name in ('DELETE', 'KPDOT'):
+            down, up = key(name, kind='key_down'), key(name, kind='key_up')
+            for moves in (key('TAB'), key('DOWN', kind='key_down'), click):
+                for actions, held in [([moves], {name}), ([down, moves, pause, up], set())]:
+                    with self.subTest(actions=actions, held=held):
+                        self.assertIn(risk.DELETES, risk.input_reasons(actions, field(), held, [])[0])
+            for actions, held in [([down, pause, up], set()), ([pause], {name}), ([up], {name}),
+                                  ([up, key('TAB')], {name}), ([dict(type='move', x=0, y=0)], {name})]:
+                with self.subTest(actions=actions, held=held):
+                    self.assertEqual(risk.input_reasons(actions, field(), held, [])[0], [])
+
     def test_modified_typing(self):
         reason = 'Typing while a modifier key is held can trigger a shortcut.'
         for held, mods, text, expected in [({'LEFTCTRL'}, [], 'w', [reason]), (set(), ['SUPER'], 'q', [reason]),
@@ -831,7 +875,12 @@ class InputGate(Base):
                 api.run('a11y_act', args, by='agent')
             self.assertEqual(refused.exception.code, 'invalid')
             self.send([key('CTRL', 'M', kind='key_up')])
-            self.send([key('A', kind='key_down')])          # only Space and Enter press what gets the focus
+            self.send([key('DELETE', kind='key_down')])
+            with self.assertRaisesRegex(MirrorError, 'Delete is held down'):
+                api.run('a11y_act', args, by='agent')
+            act.assert_not_called()
+            self.send([key('DELETE', kind='key_up')])
+            self.send([key('A', kind='key_down')])          # only Space, Enter and Delete act on what gets the focus
             api.run('a11y_act', args, by='agent')
             act.assert_called_once()
 
@@ -950,6 +999,9 @@ o.bind("SUPER + " .. key, "Close group " .. group, function() end)
             ('Terminate window', True), ('Restart computer', True), ('Turn off the computer', True), ('Shut-down', True),
             ('Power  menu', True), ('Power - menu', True), ('Log  out', True), ('Power…', True), ('Closes window', True),
             ('End the current session', True), ('Halt', True), ('Restart', True), ('Restart system', True),
+            ('Log me out', True), ('Logging out', True), ('Session menu', True), ('Power options', True),
+            ('End Hyprland session', True), ('Shut the computer down', True), ('Restart Hyprland', True),
+            ('Shut the lid', False), ('Send session link', False), ('Logging', False), ('Power option', False),
             ('Restart system audio', False), ('Restart the bar', False), ('Closed captions', False),
             ('Omarchy menu', False), ('Theme menu', False), ('Cycle power profile', False), ('Power profile menu', False),
             ('Lock system', False), ('Toggle system audio', False), ('Design a logo', False), ('Signal', False),
@@ -958,6 +1010,33 @@ o.bind("SUPER + " .. key, "Close group " .. group, function() end)
             with self.subTest(label=label):
                 self.reply, self.clock = self.row(64, 'X', label, 'HL.Dispatcher(global)'), self.clock + 10
                 self.assertEqual(bool(self.asks('SUPER', 'X')), asks)
+
+    def test_a_command_behind_a_harmless_label_is_judged_too(self):
+        for command, asks in [
+            ('wlogout', True), ('hyprshutdown', True), ('pkill -x Hyprland', True), ('killall Hyprland', True),
+            ('uwsm stop', True), ('omarchy-shell shell toggle nixarchy.powermenu', True), ('omarchy-menu system', True),
+            ('omarchy-menu', False), ('omarchy-menu theme', False), ('pkill waybar; hyprctl reload', False),
+            ('pkill -f hyprlandsettings', False), ('power-profile-next', False), ('uwsm app -- foot', False),
+        ]:
+            with self.subTest(command=command):
+                self.assertEqual(api._asks('Leave', command), asks)
+
+    def test_hyprland_0_56_prints_no_flags(self):
+        # bindsRequest there writes `bind` and a letter for some flags; none of them is for ignore_mods.
+        def old(kind, modmask, key, description, submap='', dispatcher='__lua'):
+            return (f'{kind}\n\tmodmask: {modmask}\n\tsubmap: {submap}\n\tkey: {key}\n\tkeycode: 0\n\tcatchall: false\n'
+                    f'\tdescription: {description}\n\tdispatcher: {dispatcher}\n\targ: 12\n\n')
+        self.reply = good = (old('bindld', 64, 'W', 'Close window') + old('binde', 0, 'F9', 'Volume up')
+                             + old('bind', 64, 'K', '', dispatcher='killactive') + old('bindd', 0, 'X', 'Close', 'resize'))
+        for keys, asks in [(('SUPER', 'W'), True), (('SUPER', 'SHIFT', 'W'), True), (('SUPER', 'K'), True),
+                           (('W',), False), (('X',), False), (('CTRL', 'C'), False), (('CTRL', 'V'), False),
+                           (('F5',), False), (('F9',), False)]:
+            with self.subTest(keys=keys):
+                self.assertEqual(self.asks(*keys), [risk.CLOSE_BIND] if asks else [])
+        self.instance = 'another'
+        for reply in (good[:-1], good + self.row(64, 'X'), good.replace('modmask: 64', 'modmask: x', 1)):
+            self.reply = reply
+            self.assertEqual(self.asks('SUPER', 'T'), [risk.UNKNOWN_BINDS])
 
     def test_a_list_is_fresh_then_the_last_good_one_then_unknown(self):
         close_w, close_x, unknown = self.row(64, 'W'), self.row(64, 'X'), [risk.UNKNOWN_BINDS]

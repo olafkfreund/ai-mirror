@@ -169,6 +169,8 @@ The policy covers screenshots, including comparison, file-only and attached capt
 as well as clipboard reads, OCR, accessibility, terminal text, events, windows, shell state,
 index, wait predicates and desktop content embedded in action results and errors.
 A policy change during a read suppresses its result even if observation is later resumed.
+A pause also ends a running `wait` with `observation_denied`, except on `owner`. With the same
+exception, a `confirm` on `input` reports `unavailable`, because the input was already sent.
 
 Under restriction, MCP can still discover tools, poll basic status, request control and stop.
 An action under an active grant can still return an acknowledgement or partial delivery count
@@ -218,6 +220,37 @@ takes that as "not private" or "not there":
   name or the role of anything around the control cannot be read.
 
 A window that answers and simply has no title is treated as before.
+
+### Private windows in waits and accessibility
+
+The title of a private window is never compared with what you ask for:
+
+- `wait`, `watch` and `confirm` with `window_title` look only at the other windows. If none matches while a
+  private window is open, the answer is `not_confirmed` with `withheld: true`, whatever you asked for.
+  `absent` is not confirmed then either, because the private window could be the one you mean.
+- An `element` that is not found while a window was kept out of the search gives the same answer.
+- A `confirm` with `absent` that ends as `confirmed` has `withheld: true` when a private window was open before
+  the batch: the state before was unknown, so it may have been gone already.
+- The class of a window is not private, so `window_class` works for every window, also with `absent`.
+- `title_changed` works for every window. It says that a title changed, never what it is.
+
+In `a11y_tree`, `a11y_find` and `a11y_act`, a window whose own title shows that it is private is withheld
+alone. When only Hyprland can tell that an application has a private window, for example by its class, the
+whole application is withheld until that window closes. ai-mirror reads the window list before and after
+each look. If a private window turns up in the second list, `a11y_find` returns no nodes, with
+`withheld`; try again. If the list cannot be read, `a11y_tree` and `a11y_find` return no nodes, with
+`unreadable`, and `a11y_act` and `screenshot` with `marks` fail with `unavailable`.
+
+The search goes 64 levels deep and reads at most 20000 elements. If something lies beyond that, an `element`
+wait with `absent` answers `unavailable` instead of `confirmed`, and the `note` of `a11y_find` says so.
+
+Two known limits:
+
+- Hyprland and the accessibility bus must report the same process for an application. A sandboxed
+  application may not, and then only the titles it reports itself are checked.
+- Windows that are private by title are matched by counting them. If an application reports an extra
+  private window that Hyprland does not list, the count can be wrong, and a private window with a
+  neutral accessible name can be read.
 
 ### Password fields in captures
 
@@ -376,7 +409,9 @@ returns at once with `id`, `expires_at` and the `timeout` in effect. The default
 is 600 s; anything over 1800 s (30 minutes) is cut to 1800. Only one watch runs
 on the host at a time; a second `start` gets `busy`. It only observes: no
 grant, no input and no captures. A private window's title never confirms a
-`window_title` watch.
+`window_title` watch. The record of a watch that ended as `not_confirmed` has `withheld: true` when
+something private was left out: see
+[Private windows in waits and accessibility](#private-windows-in-waits-and-accessibility).
 
 An `element` watch looks from a short-lived child process, so it does not slow
 or cut short an `a11y_find` made meanwhile. Starting the child adds about a
@@ -456,9 +491,23 @@ Two requested frames can miss changes between them. To verify a specific effect 
 | `pause` | `ms` (integer 0–2000; total pause per batch ≤5000 ms). Sleeps in 50 ms slices without calling the helper, remains interruptible on cancel/revocation, and rechecks ownership/focus before the next action |
 
 Any action accepts `modifiers: ["SHIFT"]`, held around it (shift-click, ctrl-drag, ctrl-scroll).
+`modifiers` takes only Ctrl, Shift, Alt and Super, left or right, by any of their names. Any other key
+there is refused with an error that names it. Send it with `key`, `key_down` or `type` instead.
 Key names are Linux evdev names without `KEY_` (`CAPSLOCK`, `KP5`, `F24`, `PLAYPAUSE`, `SYSRQ`)
 plus aliases `CTRL SHIFT ALT SUPER META WIN ESC RETURN PRINT MENU PGUP PGDN DEL` and single
 characters `- = [ ] ; ' \` , . /`. Key codes follow a US layout; use `type` for text.
+
+Some batches are refused with `invalid`, and nothing is sent:
+
+- **A key held from an earlier batch.** While a key other than Ctrl, Shift, Alt or Super is held, every
+  batch must name its `window`, a batch with only mouse actions too, and that window must have the focus.
+- **The key Space after something else.** Space presses whatever has the focus. Send it in its own batch
+  when a click, another key, typed text, a `key_up` or an action with `modifiers` comes before it, or when
+  an ordinary key is held. `key ["CTRL", "SPACE"]` as one action is fine.
+- **Space or Enter held down.** Until `key_up` releases it, only mouse actions and pauses without
+  `modifiers` are accepted, so dragging a canvas with Space held works. `a11y_act` is refused too. A held
+  Ctrl+M or Ctrl+J counts as a held Enter.
+- **Delete held down.** Only `a11y_act` is refused, until `key_up` releases it.
 
 ### Confirming an input
 
@@ -511,17 +560,29 @@ and tell the user what you wanted to do.
 - types text, or presses Enter, Space, Delete or Ctrl+D, when an application did not answer while
   the focused element was looked up, or that search stopped at its time, size or depth limit;
 - presses Enter or Space on a button that `a11y_act` would ask about;
-- presses a send combo (Ctrl+Enter, Alt+S), a close combo (Ctrl+W, Ctrl+Q, Alt+F4, or a Hyprland
-  bind that closes a window or ends the session), Shift+Delete, or Delete outside a text field;
-- types after a key or click in the same batch that may have moved the focus. Send that typing
-  as its own batch, so the new field can be read;
+- presses or types Space on a menu item, check box, radio button or switch with a risky name. Links and
+  list items do not ask;
+- presses a send combo (Ctrl+Enter, Alt+S), a close combo (Ctrl+W, Ctrl+Q, Ctrl+F4, Alt+F4), Shift+Delete,
+  or Delete outside a text field;
+- uses a Hyprland shortcut that closes a window, ends the session or opens the system or power menu: see
+  [Hyprland shortcuts](#hyprland-shortcuts). The power key always asks;
+- types after a key, a click or an action with `modifiers` in the same batch that may have moved the
+  focus. Send that typing as its own batch, so the new field can be read;
+- types a space while an ordinary key is held or after a `key_up` in the same batch, or types a space after
+  other text in the same batch when a button, menu item, check box, radio button or switch had the focus;
 - presses Enter (or Ctrl+M, Ctrl+J) while an ordinary key is held from an earlier batch, after a
   `key_up` in the same batch, or after typed text in the same batch when a button, menu item, check
   box, radio button or switch had the focus;
-- presses Ctrl while M or J is held: the held key repeats as Ctrl+M or Ctrl+J.
+- holds down or releases Ctrl, Shift, Alt or Super while an ordinary key is held, and the two together are a
+  combination that asks: the held key repeats with it, so W and then Ctrl counts as Ctrl+W;
+- presses another key or a mouse button while Delete is held, because Delete then repeats on whatever gets
+  the focus;
+- presses Ctrl+O in a terminal, which runs the line in a shell.
 
-These rules need the application to report its focus. An open menu in GNOME Text Editor (GTK) reports
-its item as focused; Qt menus were not measured.
+Keypad Enter and line feed count as Enter, and the keypad's Delete key counts as Delete.
+
+The rules about the focused control need the application to report its focus. An open menu in GNOME Text
+Editor (GTK) reports its item as focused; Qt menus were not measured.
 
 A modifier held by `key_down` in an earlier batch counts: `key_down CTRL`, then `ENTER` in the next
 call, is Ctrl+Enter. The question releases every held key. After a yes the held modifiers are
@@ -542,12 +603,37 @@ batch is judged without them.
 The audit log records `ask`, `ask-confirmed` and `ask-denied` with the rule, the role and who
 answered, never the name or the text.
 
+### Hyprland shortcuts
+
+Before a batch with keys, mouse buttons or scrolling, ai-mirror reads the list of shortcuts from the
+Hyprland instance that the grant is for. It includes the defaults and shortcuts added while Hyprland runs.
+The shortcuts in `~/.config/hypr/*.lua` are read as well, because only they show the command.
+
+- A shortcut asks when its action, label or command says that it closes, kills, exits or ends the session,
+  or when its label or command names the system, session or power menu, the power options or the power
+  panel. The main Omarchy menu does not ask.
+- Shortcuts on mouse buttons and on scrolling are checked too, also without a modifier.
+- A shortcut from Hyprland's list matches with exactly its modifiers, or with any when it has `ignore_mods`.
+- Hyprland 0.56 reports less. Its list does not say `ignore_mods`, so there a shortcut also asks with more
+  modifiers than its own, but not with fewer. It does not show the action of a Lua shortcut either, so only the
+  label, and the command in `~/.config/hypr/*.lua`, can show that it closes something.
+- The list is used for 10 seconds before it is read again. If it cannot be read, the last good list of the
+  same instance is used for up to 10 minutes. After that every key, mouse button or scroll with Ctrl, Alt
+  or Super asks, and so does every function key, until the list can be read.
+
 ### What the check does not cover
 
 The check is a heuristic over names and key patterns. It catches common cases and misses others.
 It does not replace watching what the agent does. It does not cover:
 
-- pixel clicks: a pointer click at a position is sent without asking, whatever is under it;
+- pixel clicks: a pointer click at a position is sent without asking about what is under it. Only a
+  Hyprland shortcut on that button asks;
+- a shortcut on a key that is in another place on your keyboard layout: ai-mirror places key names as on
+  a US layout, so with another layout a named key can be matched to the wrong one;
+- typed text that triggers a shortcut without modifiers: the characters `type` sends are not compared with
+  the shortcuts;
+- a shortcut that belongs to a Hyprland submap (unless it works in every submap) or that catches every
+  key, and one whose label and command do not say what it does;
 - a custom control with no name, an icon-only button, or a name that is not in the word tables
   (which hold a fixed set of words in a few languages);
 - an app that is silent to AT-SPI (it reports no focus, rather than failing to answer), and a Chromium page without accessibility turned on: the focused

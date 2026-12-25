@@ -3,7 +3,48 @@
 #undef main
 #include <assert.h>
 
+/* These stand in for libwayland's, so handle_line runs without a compositor. xkbcommon is the real one. */
+static int sent;
+struct wl_proxy *wl_proxy_marshal_flags(struct wl_proxy *proxy, uint32_t opcode,
+		const struct wl_interface *interface, uint32_t version, uint32_t flags, ...) {
+	(void)proxy; (void)interface; (void)version; (void)flags;
+	sent += opcode == ZWP_VIRTUAL_KEYBOARD_V1_KEY;
+	return NULL;
+}
+uint32_t wl_proxy_get_version(struct wl_proxy *proxy) { (void)proxy; return 1; }
+int wl_display_roundtrip(struct wl_display *d) { (void)d; return 0; }
+int wl_display_flush(struct wl_display *d) { (void)d; return 0; }
+
+static bool ctrl_after(const char *lines) {
+	char copy[128];
+	snprintf(copy, sizeof(copy), "%s", lines);
+	for (char *line = strtok(copy, "\n"); line; line = strtok(NULL, "\n")) {
+		handle_line(line);
+	}
+	return xkb_state_mod_name_is_active(key_state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_DEPRESSED) == 1;
+}
+
+/* The gate holds keys as a set: one release must end a Ctrl that was pressed twice (#182). */
+static void test_keys(void) {
+	xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+	struct xkb_rule_names names = { .rules = "evdev", .model = "pc105", .layout = "us" };
+	default_map = xkb_keymap_new_from_names(xkb_ctx, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
+	key_state = xkb_state_new(default_map);
+	assert(key_state);
+	assert(ctrl_after("K 29 1"));
+	assert(!ctrl_after("K 29 0"));
+	assert(!ctrl_after("K 29 1\nK 29 1\nK 29 0"));
+	assert(!ctrl_after("K 29 1\nP 29"));
+	assert(!ctrl_after("K 29 1\nP 29 17"));
+	assert(!ctrl_after("P 29 29"));
+	assert(!ctrl_after("K 29 1\nK 29 1\nC"));
+	sent = 0;
+	assert(!ctrl_after("P 29 17"));
+	assert(sent == 4);
+}
+
 int main(void) {
+	test_keys();
 	assert(parse_extent("100", &extent_w));
 	assert(parse_extent("200", &extent_h));
 	uint32_t ignored, x, y;
