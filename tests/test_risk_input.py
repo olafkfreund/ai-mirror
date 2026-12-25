@@ -4,6 +4,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from ai_mirror import risk
+from ai_mirror.control import MirrorError
+
+MOVED = 'Focus may have changed. Send typing in a separate batch to check the field.'
 
 
 def field(role='entry', name='Search', multi_line=False, dialog_text=''):
@@ -78,8 +81,9 @@ class RiskInput(unittest.TestCase):
         self.assertEqual(risk.input_reasons([key('CTRL')], field(), {'W'}, []), ([], {'W'}))
         self.assertEqual(risk.input_reasons([key('A', modifiers=['CTRL']), key('W')],
                                             field(), {'LEFTCTRL'}, []), ([], set()))
-        reasons, _ = risk.input_reasons([key('A', modifiers=['CTRL', 'W'])], field(), set(), [])
-        self.assertTrue(reasons)
+        # #182 (amends #144): `modifiers` holds modifiers only, so no ordinary key is followed through it.
+        with self.assertRaisesRegex(ValueError, "'W'"):
+            risk.input_reasons([key('A', modifiers=['CTRL', 'W'])], field(), set(), [])
 
     def test_focus_changes(self):
         click = dict(type='click', x=0, y=0)
@@ -104,6 +108,217 @@ class RiskInput(unittest.TestCase):
         self.assertNotIn('private', ' '.join(reasons))
         self.assertEqual(held, {'A'})
 
+    # -- #182 ----------------------------------------------------------------------------------------
+
+    def test_modifiers_are_the_eight_modifier_keys_on_every_action(self):
+        from ai_mirror.input import encode, needs_window
+        shapes = [dict(type='move', x=1, y=1), dict(type='click', x=1, y=1), dict(type='scroll', dy=1),
+                  dict(type='drag', x=1, y=1, to_x=2, to_y=2), dict(type='mouse_down'), dict(type='mouse_up'),
+                  dict(type='pause', ms=1), key('A'), key('A', kind='key_down'), key('A', kind='key_up'),
+                  typed('a')]
+        for shape in shapes:
+            for bad in ('SPACE', 'TAB', 'W', 'ENTER', 'CAPSLOCK', 'NUMLOCK', 'MENU', 'COMPOSE', 'DELETE'):
+                with self.subTest(kind=shape['type'], bad=bad):
+                    with self.assertRaisesRegex(ValueError, f'only CTRL, SHIFT, ALT and SUPER, not {bad!r}'):
+                        encode([dict(shape, modifiers=['CTRL', bad])])
+        from ai_mirror.input import MODIFIERS
+        names = ['CTRL', 'CONTROL', 'KEY_CONTROL', 'LEFTCTRL', 'RIGHTCTRL', 'SHIFT', 'RIGHTSHIFT', 'ALT',
+                 'ALTGR', 'RIGHTALT', 'SUPER', 'META', 'WIN', 'CMD', 'RIGHTMETA', 'ctrl', 'key_leftshift']
+        for name in names:
+            with self.subTest(name=name):
+                lines = encode([dict(type='click', x=1, y=1, modifiers=[name])])
+                self.assertIn(int(lines[0].split()[1]), MODIFIERS)
+        self.assertEqual(len(MODIFIERS), 8)
+        self.assertEqual(set(risk._MODS.values()), {'CTRL', 'SHIFT', 'ALT', 'META'})
+        self.assertFalse(needs_window([dict(type='click', x=1, y=1, modifiers=['CTRL', 'SHIFT'])]))
+
+    def test_line_feed_is_enter_and_the_keypad_dot_is_delete(self):
+        send, delete = 'This shortcut can send a message.', 'This key can delete an item.'
+        for keys, focus, expected in [
+            (('LINEFEED',), None, ['Enter may submit or execute input here.']),
+            (('LINEFEED',), field('terminal'), ['Enter may submit or execute input here.']),
+            (('LINEFEED',), field('push button', 'Send'), ["The control's name or description mentions a risky action."]),
+            (('CTRL', 'LINEFEED'), field(), [send]), (('RIGHTCTRL', 'KPENTER'), field(), [send]),
+            (('LINEFEED',), field(), []),                       # a query and Enter in a one-line field
+            (('KPDOT',), field('list'), [delete]), (('KPDOT',), field('text'), []),
+            (('SHIFT', 'KPDOT'), field('text'), [delete]),      # Shift+KP_Delete is Shift+Delete
+            (('RIGHTSHIFT', 'KPDOT'), field('list'), [delete]),
+            (('LINEFEED',), dict(field(''), unread=True), [risk.UNREAD]),
+            (('KPDOT',), dict(field(''), unread=True), [risk.UNREAD]),
+        ]:
+            with self.subTest(keys=keys, focus=focus):
+                self.assertEqual(risk.input_reasons([key(*keys)], focus, set(), [])[0], expected)
+
+    def test_space_asks_on_a_control_with_a_risky_name_whatever_is_held(self):
+        named = "The control's name or description mentions a risky action."
+        for action, focus, expected in [
+            (key('CTRL', 'SPACE'), field('push button', 'Delete'), [named]),
+            (key('ALT', 'SPACE'), field('push button', 'Delete'), [named]),
+            (key('SPACE', modifiers=['CTRL', 'ALT']), field('toggle button', 'Send'), [named]),
+            (key('SUPER', 'SPACE'), field('push button', 'OK', dialog_text='Delete files?'),
+             ['The dialog mentions a risky action.']),
+            (key('SPACE'), field('menu item', 'Delete'), [named]),
+            (key('SPACE'), field('check menu item', 'Send read receipts'), [named]),
+            (key('SPACE'), field('check box', 'Delete after sending'), [named]),
+            (key('SPACE'), field('switch', 'Delete history'), [named]),
+            (key('SPACE'), field('radio button', 'Erase disk'), [named]),
+            (key('SPACE'), field('radio menu item', 'Remove all'), [named]),
+            (key('SPACE', kind='key_down'), field('menu item', 'Delete'), [named]),
+            (typed(' '), field('push button', 'Send'), [named]),        # a typed space is Space
+            (typed(' '), field('menu item', 'Delete'), [named]), (typed(' '), field('menu item', 'Copy'), []),
+            # ...and nowhere else: the name is not risky, or Space is a character or a scroll there.
+            (key('SPACE'), field('check box', 'Remember me'), []),
+            (key('SPACE'), field('check box', 'Remember me', dialog_text='Delete files?'), []),
+            (key('CTRL', 'SPACE'), field('menu item', 'Copy'), []),
+            (key('SPACE'), field('entry', 'Send to'), []), (key('SPACE'), field('text', 'Reply'), []),
+            (key('SPACE'), field('terminal', 'rm -rf'), []),
+            # Browsers scroll on Space there, and the name is a mail or a file.
+            (key('SPACE'), field('link', 'Pay now'), []), (key('SPACE'), field('list item', 'Empty trash'), []),
+            (typed('a b'), field('list item', 'Sent'), []),
+            (key('SPACE'), dict(field('check box', 'Delete'), editable=True), []),
+            (typed('a b'), dict(field('menu item', 'Delete'), editable=True), []),
+            (key('SPACE'), field('document web', 'Sign in'), []),
+            (key('SPACE'), dict(field('list item', 'Send the invoice'), editable=True), []),    # a web editor's bullet
+            (typed('a b'), dict(field('list item', 'Send the invoice'), editable=True), []),
+            (key('SPACE'), dict(field('combo box', 'Send to'), editable=True), []),     # Chromium's text inputs
+            (typed('a b'), dict(field('combo box', 'Send to'), editable=True), []),
+            (key('SPACE'), dict(field('combo box', 'Send to'), editable=False), []),
+            # Rows, tabs and containers carry content, and Space selects or scrolls there.
+            (key('SPACE'), field('table cell', 'delete-me.txt'), []), (key('SPACE'), field('tree item', 'Trash'), []),
+            (key('SPACE'), field('table row', 'Re: invoice sent, please confirm payment'), []),
+            (key('SPACE'), field('page tab', 'Send feedback'), []), (key('SPACE'), field('heading', 'Delete'), []),
+            (key('SPACE'), field('frame', 'Sign in'), []), (key('SPACE'), field('application', 'Send'), []),
+            (key('SPACE'), field('canvas', 'Delete'), []), (key('SPACE'), field('section', 'Remove'), []),
+            (key('SPACE'), field('unknown', 'Remove'), []), (typed('hi there'), field('panel', 'Send message'), []),
+            (key('SUPER', 'SPACE'), field(), []), (key('SPACE'), None, []),
+            (typed('a b'), field('entry', 'Send to'), []), (typed('ab'), field('push button', 'Send'), []),
+            (typed('a b'), None, []),
+        ]:
+            with self.subTest(action=action, focus=focus):
+                self.assertEqual(risk.input_reasons([action], focus, set(), [])[0], expected)
+
+    def test_a_typed_space_after_another_character_asks_on_a_control_that_takes_space(self):
+        # A letter moves the selection of a menu, so the name read before it may not be the one pressed.
+        for role in ('button', 'push button', 'toggle button', 'push button menu', 'menu item', 'check menu item',
+                     'radio menu item', 'check box', 'radio button', 'switch'):
+            for actions, asks in [([typed('d ')], True), ([typed('d'), typed(' ')], True), ([typed('  ')], True),
+                                  ([typed('x' * 240 + ' ')], True), ([typed('d')], False), ([typed(' d')], False),
+                                  ([typed('d'), dict(type='pause', ms=5), typed(' ')], True)]:
+                with self.subTest(role=role, actions=actions):
+                    self.assertEqual(risk.input_reasons(actions, field(role, 'Copy'), set(), [])[0],
+                                     [MOVED] if asks else [])
+        self.assertEqual(risk.input_reasons([typed('a b')], field(), set(), [])[0], [])
+
+    def refused(self, actions, held, text, focus=None):
+        with self.assertRaises(MirrorError) as refused:
+            risk.input_reasons(actions, focus, held, [])
+        self.assertEqual(refused.exception.code, 'invalid')
+        self.assertIn(text, str(refused.exception))
+
+    def test_space_after_the_focus_may_have_moved_is_refused_with_advice(self):
+        click = dict(type='click', x=0, y=0)
+        for first, held in [
+            ([key('TAB')], set()), ([key('SHIFT', 'TAB')], set()), ([click], set()), ([typed('name\t')], set()),
+            ([key('DOWN')], set()), ([dict(type='mouse_down')], set()), ([dict(type='mouse_up')], set()),
+            ([key('A', kind='key_down')], set()), ([dict(type='drag', x=0, y=0, to_x=1, to_y=1)], set()),
+            ([key('SPACE')], set()), *(([key(mod)], set()) for mod in ('CTRL', 'SHIFT', 'ALT', 'SUPER')),
+            ([key('ALT', kind='key_down')], set()), ([key('SHIFT', kind='key_down')], set()),
+            ([dict(type='pause', ms=0, modifiers=['ALT'])], set()),
+            ([dict(type='move', x=0, y=0, modifiers=['SUPER'])], set()),
+            ([dict(type='scroll', dy=1, modifiers=['CTRL'])], set()),
+            ([typed('d')], set()), ([typed('d'), dict(type='pause', ms=5)], set()),
+            ([key('ALT', kind='key_up')], {'LEFTALT'}), ([key('A', kind='key_up')], {'A'}),
+            # Held from an earlier batch: it repeats.
+            ([], {'TAB'}), ([], {'A'}), ([], {'LEFTCTRL', 'TAB'}), ([dict(type='pause', ms=5)], {'DOWN'}),
+        ]:
+            for last in (key('SPACE'), key('CTRL', 'SPACE'), key('SPACE', modifiers=['CTRL']),
+                         key('SPACE', kind='key_down')):
+                for focus in (field(), field('push button', 'Delete'), None):
+                    with self.subTest(first=first, held=held, last=last, focus=focus):
+                        self.refused(first + [last], held, 'send it in its own batch', focus)
+        self.refused([key('TAB', 'SPACE')], set(), 'send it in its own batch')
+        for actions, held in [([key('SPACE')], set()), ([key('CTRL', 'SPACE')], set()),
+                              ([key('SPACE', modifiers=['SHIFT'])], set()), ([key('SPACE')], {'LEFTCTRL'}),
+                              ([dict(type='move', x=0, y=0), dict(type='scroll', dy=1), key('SPACE')], set()),
+                              ([dict(type='pause', ms=5), key('SPACE')], set())]:
+            with self.subTest(actions=actions, held=held):
+                self.assertEqual(risk.input_reasons(actions, field(), held, [])[0], [])
+
+    def test_a_typed_space_after_a_move_asks_and_is_not_refused(self):
+        for first in ([key('TAB')], [dict(type='click', x=0, y=0)], [typed('name\t')],
+                      [dict(type='pause', ms=0, modifiers=['ALT'])]):
+            with self.subTest(first=first):
+                self.assertEqual(risk.input_reasons(first + [typed(' ')], field(), set(), [])[0], [MOVED])
+        # A key held from an earlier batch repeats, and letting go of one can move the focus too.
+        for first, held in [([], {'TAB'}), ([], {'DOWN'}), ([], {'LEFTSHIFT', 'TAB'}),
+                            ([dict(type='pause', ms=5)], {'TAB'}),
+                            ([key('ALT', kind='key_up')], {'LEFTALT'}), ([key('TAB', kind='key_up')], {'TAB'})]:
+            for focus in (field('menu item', 'Copy'), field('check box', 'Copy'), field('push button', 'OK'), field(), None):
+                for text in (' ', 'a b'):
+                    with self.subTest(first=first, held=held, focus=focus, text=text):
+                        self.assertEqual(risk.input_reasons(first + [typed(text)], focus, held, [])[0], [MOVED])
+        self.assertEqual(risk.input_reasons([typed('a b')], field(), {'LEFTSHIFT'}, [])[0], [])
+
+    def test_while_space_or_enter_is_held_only_the_mouse_pauses_and_releases_are_accepted(self):
+        click, pause = dict(type='click', x=0, y=0), dict(type='pause', ms=5)
+        drag = dict(type='drag', x=0, y=0, to_x=9, to_y=9)
+        for name in ('SPACE', 'ENTER', 'KPENTER', 'LINEFEED'):
+            down, up = key(name, kind='key_down'), key(name, kind='key_up')
+            for action in (key('TAB'), key('CTRL'), key('ALT', kind='key_down'), key('SHIFT', 'TAB'), key('ENTER'),
+                           key('SPACE'), key('DOWN', kind='key_down'), typed('d'), typed(' '), typed('\n'),
+                           dict(click, modifiers=['CTRL']), dict(pause, modifiers=['ALT']),
+                           key(name, kind='key_up', modifiers=['SHIFT'])):
+                for actions, held in (([down, action], set()), ([action], {name}), ([pause, action, up], {name})):
+                    with self.subTest(actions=actions, held=held):
+                        self.refused(actions, held, 'Until key_up releases it', field())
+            for actions, held in [([down, drag, up], set()), ([drag], {name}), ([click], {name}), ([up], {name}),
+                                  ([pause], {name}), ([dict(type='scroll', dy=1)], {name}), ([up, key('TAB')], {name}),
+                                  ([key('CTRL', kind='key_up')], {name, 'LEFTCTRL'})]:
+                with self.subTest(actions=actions, held=held):
+                    self.assertEqual(risk.input_reasons(actions, field(), held, [])[0], [])
+        self.refused([key('SPACE', 'CTRL')], set(), 'Until key_up releases it')
+        self.refused([key('ENTER', 'CTRL')], set(), 'Until key_up releases it')     # Ctrl+Enter by repeat
+        for name in ('M', 'J'):                             # Ctrl+M and Ctrl+J are Enter to a terminal
+            for ctrl in ('LEFTCTRL', 'RIGHTCTRL'):
+                with self.subTest(name=name, ctrl=ctrl):
+                    self.refused([key('TAB')], {ctrl, name}, 'Until key_up releases it', field())
+                    self.refused([key(name, kind='key_down'), typed('d')], {ctrl}, 'Until key_up releases it', field())
+                    self.assertEqual(risk.input_reasons([key(name, ctrl, kind='key_up'), key('TAB')], field(),
+                                                        {ctrl, name}, [])[0], [])
+            self.assertFalse(risk.pressing({name}))
+            self.assertFalse(risk.pressing({name, 'LEFTSHIFT'}))
+
+    def test_typing_after_an_action_with_modifiers_asks(self):
+        for actions, expected in [([dict(type='pause', ms=0, modifiers=['ALT']), typed('fd')], [MOVED]),
+                                  ([key('ALT'), typed('fd')], [MOVED]),
+                                  ([dict(type='pause', ms=0), typed('fd')], [])]:
+            with self.subTest(actions=actions):
+                self.assertEqual(risk.input_reasons(actions, field(), set(), [])[0], expected)
+
+    def test_everyday_batches_still_do_not_ask(self):
+        click = dict(type='click', x=0, y=0)
+        everyday = [
+            ([typed('hello world')], field()), ([typed('query'), key('ENTER')], field()),
+            ([key('CTRL', 'A')], field()), ([key('CTRL', 'C')], field()), ([key('CTRL', 'V')], field()),
+            ([key('CTRL', 'Z')], field()), ([key('CTRL', 'S')], field()), ([key('CTRL', 'T')], field()),
+            ([key('SUPER', 'SPACE')], field()), ([key('SUPER', 'SPACE')], None), ([key('CTRL', 'SPACE')], field()),
+            ([key('SPACE')], field()), ([key('SPACE')], None), ([key('SPACE')], field('document web', 'News')),
+            ([key('SPACE')], field('push button', 'Play')), ([key('SPACE')], field('check box', 'Wrap lines')),
+            ([key('TAB')], field()), ([key('TAB'), key('TAB')], field()), ([key('ESC')], field()),
+            ([key('DOWN'), key('DOWN'), key('UP')], field('list')), ([key('PAGEDOWN')], None),
+            ([key('BACKSPACE')], field()), ([key('DELETE')], field('text')), ([key('KPDOT')], field('entry')),
+            ([key('SHIFT', 'ENTER')], field()), ([key('LINEFEED')], field()), ([key('KPENTER')], field()),
+            ([key('F5')], None), ([key('ALT', 'TAB')], None), ([key('SUPER', '1')], None),
+            ([click], None), ([dict(click, modifiers=['CTRL'])], None), ([dict(click, modifiers=['SHIFT'])], None),
+            ([dict(type='scroll', dy=3, modifiers=['CTRL'])], None),
+            ([dict(type='drag', x=0, y=0, to_x=9, to_y=9, modifiers=['ALT', 'SUPER'])], None),
+            ([click, key('TAB')], field()), ([click, key('CTRL', 'A')], field()),
+        ]
+        self.assertEqual(len(everyday), 37)
+        for actions, focus in everyday:
+            with self.subTest(actions=actions, focus=focus):
+                self.assertEqual(risk.input_reasons(actions, focus, set(), []), ([], set()))
+
 
 # -- The gate in front of an input batch (step 7): api level ---------------------------------------
 
@@ -111,7 +326,6 @@ import tempfile                                             # noqa: E402
 from unittest.mock import patch                             # noqa: E402
 
 from ai_mirror import a11y, api, ask, control, host, index  # noqa: E402
-from ai_mirror.control import MirrorError                   # noqa: E402
 from test_invariants import Base, FakeHelper, grant         # noqa: E402
 from test_risk_ask import Acc, OTHER, WINDOW, desk          # noqa: E402
 
@@ -125,6 +339,7 @@ class InputGate(Base):
         super().setUp()
         self.generation = grant()['generation']
         self.helper, self.batches, self.asked, self.error = FakeHelper(), [], [], None
+        self.addCleanup(control.clear_held)     # the record of held keys outlives a test that ends with one down
         self.focus, self.binds = WINDOW, []
         real = control.run_batch
 
@@ -310,6 +525,148 @@ class InputGate(Base):
         control.set_owner('off', 'human')
         self.send([{'type': 'type', 'text': 'a\nb'}])
         self.assertEqual((self.code(), self.sent()), ('not_owner', []))
+
+    # -- #182 ----------------------------------------------------------------------------------------
+
+    def test_an_ordinary_key_in_modifiers_sends_nothing(self):
+        self.stub_pointer_scene()
+        for action in ({'type': 'click', 'x': 5, 'y': 5, 'modifiers': ['SPACE']},
+                       {'type': 'pause', 'ms': 5, 'modifiers': ['CTRL', 'W']},
+                       {'type': 'move', 'x': 5, 'y': 5, 'modifiers': ['TAB']}):
+            with self.subTest(action=action):
+                with self.assertRaisesRegex(ValueError, 'only CTRL, SHIFT, ALT and SUPER'):
+                    self.send([action], window=None)
+                self.assertEqual((self.batches, self.sent()), ([], []))
+
+    def test_while_an_ordinary_key_is_held_every_batch_names_its_window(self):
+        self.send([key('W', kind='key_down')])
+        self.assertEqual(control.held_keys(self.generation), {'W'})
+        for batch in ([{'type': 'pause', 'ms': 5, 'modifiers': ['CTRL']}], [{'type': 'click', 'x': 5, 'y': 5}],
+                      [{'type': 'scroll', 'dy': 1}], [{'type': 'pause', 'ms': 5}]):
+            with self.subTest(batch=batch):
+                self.send(batch, window=None)
+                self.assertEqual(self.code(), 'invalid')
+                self.assertIn('W is still held', str(self.error))
+                self.assertEqual((len(self.batches), self.sent()), (1, ['K 17 1']))
+        self.assertEqual(control.held_keys(self.generation), {'W'})    # a refusal changes nothing
+        # The window it names must be the one that has the keyboard, for a pause and a click as well.
+        for window in ('0xdeadbeef', 'not an address', OTHER):
+            for batch in ([{'type': 'pause', 'ms': 5}], [{'type': 'click', 'x': 5, 'y': 5}]):
+                with self.subTest(window=window, batch=batch):
+                    self.helper.sent.clear()
+                    self.batches.clear()
+                    self.send([key('W', kind='key_down')])
+                    self.send(batch, window=window)
+                    self.assertEqual(self.code(), 'wrong_target')
+                    self.assertEqual((len(self.batches), self.sent()), (1, ['K 17 1']))
+        self.send([key('W', kind='key_down')])
+        self.send([{'type': 'pause', 'ms': 5}])                        # with its window it runs
+        self.assertIsNone(self.error)
+        self.send([key('W', kind='key_up')])
+        self.stub_pointer_scene()
+        self.send([{'type': 'move', 'x': 5, 'y': 5}], window=None)     # released: pointer batches are free again
+        self.assertIsNone(self.error)
+
+    def test_a_held_key_is_released_when_its_window_lost_the_keyboard(self):
+        # As when run_batch refuses: the key must not go on typing into the window that has the focus now.
+        self.enterContext(patch.object(control, 'HELPER', self.helper))
+        for batch in ([key('W', kind='key_up')], [typed('a')], [{'type': 'pause', 'ms': 5}]):
+            with self.subTest(batch=batch):
+                self.focus = WINDOW
+                self.helper.sent.clear()
+                self.send([key('W', kind='key_down')])
+                self.focus = OTHER
+                self.send(batch)
+                self.assertEqual((self.code(), self.helper.sent), ('wrong_target', ['K 17 1', 'C']))
+                self.assertEqual(control.held_keys(self.generation), set())
+
+    def test_a_typed_space_asks_while_a_key_is_held_and_after_a_release(self):
+        self.focus_on(None)
+        desk(self, *self.fields, Acc('menu item', 'Copy', states=('focused',)))
+        for down, batch in (('DOWN', [typed(' ')]), ('ALT', [key('ALT', kind='key_up'), typed(' ')])):
+            with self.subTest(down=down):
+                self.asked.clear()
+                self.send([key(down, kind='key_down')])
+                sent = self.sent()
+                self.send(batch, 'deny')
+                self.assertEqual((self.code(), self.sent()), ('declined', sent))
+                self.assertEqual(self.asked[0]['reason'], MOVED)
+
+    def test_a_held_modifier_alone_still_needs_no_window(self):
+        self.stub_pointer_scene()
+        self.send([key('CTRL', kind='key_down'), key('SHIFT', kind='key_down')])
+        self.send([{'type': 'move', 'x': 5, 'y': 5}, {'type': 'scroll', 'dy': 1}], window=None)
+        self.assertIsNone(self.error)
+
+    def test_space_after_tab_in_one_batch_sends_nothing_and_asks_nobody(self):
+        self.send([key('TAB'), key('SPACE')])
+        self.assertEqual((self.code(), self.batches, self.sent()), ('invalid', [], []))
+        self.assertIn('send it in its own batch', str(self.error))
+        self.send([key('TAB')])
+        self.send([key('SPACE')])                                       # alone, judged against the focus read now
+        self.assertEqual(self.sent(), ['P 15', 'P 57'])
+
+    def test_an_editable_check_box_takes_space_as_text(self):
+        for states, asks in ((('focused',), True), (('focused', 'editable'), False)):
+            with self.subTest(states=states):
+                self.asked.clear()
+                self.focus_on(None)
+                desk(self, *self.fields, Acc('check box', 'Delete after sending', states=states))
+                self.send([key('SPACE')], 'deny')
+                self.assertEqual(self.code(), 'declined' if asks else None)
+
+    def test_while_space_or_enter_is_held_nothing_else_is_pressed_in_a_later_batch(self):
+        for name in ('SPACE', 'ENTER'):
+            with self.subTest(name=name):
+                self.send([key(name, kind='key_down')])
+                sent = self.sent()
+                for batch in ([key('TAB')], [key('CTRL', kind='key_down')], [{'type': 'type', 'text': 'd'}],
+                              [{'type': 'pause', 'ms': 5, 'modifiers': ['ALT']}]):
+                    self.send(batch)
+                    self.assertEqual((self.code(), self.sent()), ('invalid', sent))
+                self.send([key(name, kind='key_up')])
+                self.assertIsNone(self.error)
+
+    def test_a11y_act_is_refused_while_space_or_enter_is_held(self):
+        args = {'node': 'x', 'action': 'focus', 'generation': self.generation}
+        with patch.object(a11y, 'act', return_value={'ok': True}) as act:
+            for name in ('SPACE', 'KPENTER'):
+                with self.subTest(name=name):
+                    self.send([key(name, kind='key_down')], None if name == 'SPACE' else 'confirm')
+                    self.assertIsNone(self.error)
+                    with self.assertRaises(MirrorError) as refused:
+                        api.run('a11y_act', args, by='agent')
+                    self.assertEqual(refused.exception.code, 'invalid')
+                    act.assert_not_called()
+                    self.send([key(name, kind='key_up')])
+            self.send([key('CTRL', kind='key_down'), key('M', kind='key_down')], 'confirm')     # Enter by another name
+            self.asked.clear()
+            with self.assertRaises(MirrorError) as refused:
+                api.run('a11y_act', args, by='agent')
+            self.assertEqual(refused.exception.code, 'invalid')
+            self.send([key('CTRL', 'M', kind='key_up')])
+            self.send([key('A', kind='key_down')])          # only Space and Enter press what gets the focus
+            api.run('a11y_act', args, by='agent')
+            act.assert_called_once()
+
+    def test_space_on_a_risky_menu_item_asks_with_ctrl_too(self):
+        item = Acc('menu item', 'Delete', states=('focused',))
+        self.focus_on(None)
+        desk(self, *self.fields, item)
+        for keys in (('SPACE',), ('CTRL', 'SPACE'), ('ALT', 'SPACE')):
+            with self.subTest(keys=keys):
+                self.asked.clear()
+                self.send([key(*keys)], 'deny')
+                self.assertEqual((self.code(), self.sent(), self.asked[0]['role']), ('declined', [], 'menu item'))
+
+    def test_line_feed_and_shift_keypad_dot_ask_like_enter_and_delete(self):
+        self.focus_on(self.body)
+        self.send([key('LINEFEED')], 'deny')
+        self.assertEqual((self.code(), self.sent()), ('declined', []))
+        self.asked.clear()
+        self.send([key('SHIFT', 'KPDOT')], 'deny')
+        self.assertEqual((self.code(), self.sent()), ('declined', []))
+        self.assertIn('delete', self.asked[0]['reason'])
 
 
 class CloseBinds(Base):

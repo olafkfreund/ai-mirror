@@ -639,6 +639,17 @@ def _input_gate(actions, lines, owners, window, generation, cancel, unattended, 
     from . import a11y, ask, risk
     from .input import key_code
     held = control.held_keys(generation)
+    ordinary = sorted(held - risk._MODS.keys())
+    if ordinary:
+        if not window:
+            raise MirrorError('invalid', f"{', '.join(ordinary)} is still held from an earlier batch, so this batch "
+                                         'must name its window too: pass window, or release it with key_up')
+        # The held key types into whatever has the keyboard; run_batch checks pointer lines only as pointer lines.
+        try:
+            control._require_target(window)
+        except BaseException:
+            control.HELPER.cancel()     # as run_batch does: the key must not go on typing into another window
+            raise
     typing = bool(window) and needs_window(actions)
     focus = a11y.focused(window) if typing else None
     close = _close_binds() if any(line.startswith(('P ', 'K ')) for line in lines) else []
@@ -1012,7 +1023,9 @@ def run(op: str, args: dict | None = None, by: str = 'human', *, cancel=None, ca
         if op == 'launch':
             return _launch(args, by, generation, cancel=cancel, can_observe=can_observe)
         if op == 'a11y_act':
-            from . import a11y, ask
+            from . import a11y, ask, risk
+            if risk.pressing(control.held_keys(generation)):
+                raise MirrorError('invalid', risk.PRESS_HELD)
 
             def recheck():
                 # At the write itself: a request cancelled after the yes must not write (#144).

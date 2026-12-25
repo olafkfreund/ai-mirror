@@ -24,6 +24,8 @@ ALIASES = {'CTRL': 'LEFTCTRL', 'CONTROL': 'LEFTCTRL', 'SHIFT': 'LEFTSHIFT', 'ALT
            '-': 'MINUS', '=': 'EQUAL', '[': 'LEFTBRACE', ']': 'RIGHTBRACE', ';': 'SEMICOLON',
            "'": 'APOSTROPHE', '`': 'GRAVE', '\\': 'BACKSLASH', ',': 'COMMA', '.': 'DOT', '/': 'SLASH'}
 KEYS['PRINT'] = KEYS['SYSRQ']
+# The only keys `modifiers` may hold (#182). Compared by code, so every alias of one is accepted.
+MODIFIERS = frozenset(KEYS[side + mod] for side in ('LEFT', 'RIGHT') for mod in ('CTRL', 'SHIFT', 'ALT', 'META'))
 BUTTONS = {'left': 272, 'right': 273, 'middle': 274, 'back': 275, 'forward': 276}
 MAX_LINES = 64
 
@@ -52,7 +54,14 @@ def _keys(action, field, low, high):
     names = action.get(field, [])
     if not isinstance(names, list) or not low <= len(names) <= high:
         raise ValueError(f'{field} must be an array of {low}–{high} key names, e.g. ["CTRL", "A"]')
-    return [key_code(n) for n in names]
+    codes = [key_code(n) for n in names]
+    if field == 'modifiers':
+        # The window rule, the focus check and the question all take these for modifiers.
+        for name, code in zip(names, codes):
+            if code not in MODIFIERS:
+                raise ValueError(f'modifiers accepts only CTRL, SHIFT, ALT and SUPER, not {name!r}: '
+                                 'send that key with key, key_down or type, and name the window')
+    return codes
 
 
 def _button(action):

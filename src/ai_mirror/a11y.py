@@ -1176,10 +1176,11 @@ def risk_facts(acc, Atspi) -> dict:
                 text = ' '.join(p for p in parts if p)[:DIALOG_TEXT]
                 break
         multi_line = _has(acc, Atspi, 'MULTI_LINE')
+        editable = _has(acc, Atspi, 'EDITABLE')
     finally:
         _missed.reset(token)
     return {'role': role, 'names': [name] + ([description] if description else []),
-            'dialog_text': text, 'multi_line': multi_line, 'unread': bool(missed.apps)}
+            'dialog_text': text, 'multi_line': multi_line, 'editable': editable, 'unread': bool(missed.apps)}
 
 
 def focused(window: str) -> dict | None:
