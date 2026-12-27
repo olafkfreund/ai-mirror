@@ -632,6 +632,8 @@ It does not replace watching what the agent does. It does not cover:
 
 - pixel clicks: a pointer click at a position is sent without asking about what is under it. Only a
   Hyprland shortcut on that button asks;
+- Space or Enter after a pointer move, a scroll or a pause in the same batch: the control that had the
+  focus when the batch began is judged;
 - a shortcut on a key that is in another place on your keyboard layout: ai-mirror places key names as on
   a US layout, so with another layout a named key can be matched to the wrong one;
 - typed text that triggers a shortcut without modifiers: the characters `type` sends are not compared with
