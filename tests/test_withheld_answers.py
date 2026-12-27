@@ -292,6 +292,25 @@ class Element(Base):
 
     # -- T3: which applications are withheld whole --
 
+    def test_counted_frame_stays_withheld_after_rename(self):
+        self.lists = [listed([DOCS | {'title': 'My bank'}, TERM])]
+        node = self.apps[0]._children[0]
+        for operation in ('find', 'tree', 'resolve'):
+            with self.subTest(operation=operation), self.atspi(), patch.object(
+                    node, 'get_name', side_effect=['My bank'] + ['Summary'] * 20):
+                if operation == 'resolve':
+                    with self.assertRaises(control.MirrorError) as caught:
+                        a11y.resolve('0.0.0')
+                    self.assertEqual(caught.exception.code, 'sensitive')
+                else:
+                    result = a11y.find(role='button') if operation == 'find' else a11y.tree()
+                    self.assertNotIn('Send 4417', json.dumps(result))
+
+    def test_unknown_child_state_counts_as_a_window(self):
+        node = frame('Authenticate', 'Continue')
+        with self.atspi(), patch.object(node, 'get_state_set', return_value=None):
+            self.assertTrue(a11y._shows_a_window(app('hyprpolkitagent', 900, node), a11y._atspi()))
+
     def test_find_does_not_look_into_its_process(self):
         self.assertIsNone(privacy.kind('Chromium', 'Summary'))      # only Hyprland knows
         for query in ({'name': 'Send'}, {'role': 'button', 'name': '4417'}, {'name': 'Summary'}, {'name': 'Save'}):
@@ -568,6 +587,60 @@ class Element(Base):
                     self.assertEqual(self.wait(absent, name='Save', timeout=2)['result'], 'unavailable')
 
     # -- T5 --
+
+    def test_expect_checks_the_object_that_receives_the_write(self):
+        first, second = self.apps[0]._children
+        second.get_component_iface = lambda: SimpleNamespace(grab_focus=lambda: True)
+        with self.atspi(), patch.object(a11y, 'resolve', side_effect=[(first, None), (second, None)]), \
+                patch.object(a11y, '_write') as write, self.assertRaises(control.MirrorError) as caught:
+            a11y.act('0.0', 'focus', expect={'name': first.get_name()}, can_observe=lambda: False)
+        self.assertEqual(caught.exception.code, 'stale_node')
+        write.assert_not_called()
+
+    def test_failed_text_readback_requires_the_same_object(self):
+        field, replacement = self.apps[0]._children
+        field.get_text_iface = lambda: SimpleNamespace(get_character_count=lambda: 3, get_text=lambda *_: 'old')
+        field.get_editable_text_iface = lambda: object()
+        for last in (control.MirrorError('stale_node', 'gone'), (replacement, None)):
+            with self.subTest(last=last), patch.object(a11y, '_write', return_value=True), \
+                    patch.object(a11y, 'resolve', side_effect=[(field, None), (field, None), last]), \
+                    self.assertRaises(control.MirrorError) as caught:
+                a11y.act('0.0', 'set_text', text='new', timeout=0)
+            self.assertEqual(caught.exception.details, {'delivered': True})
+
+    def test_successful_and_unchanged_readbacks_recheck_privacy(self):
+        public, private = self.LATE
+        field = self.apps[0]._children[0]._children[0]
+        field.get_text_iface = lambda: SimpleNamespace(get_character_count=lambda: 3, get_text=lambda *_: 'new')
+        field.get_editable_text_iface = lambda: object()
+        field.get_value_iface = lambda: SimpleNamespace(get_minimum_value=lambda: 0, get_maximum_value=lambda: 9,
+                                                         get_minimum_increment=lambda: 1, get_current_value=lambda: 4)
+        for args, lists, delivered in [({'action': 'set_text', 'text': 'new'}, 4, True),
+                                       ({'action': 'set_value', 'value': 4}, 2, False)]:
+            with self.subTest(args=args), self.atspi(), patch.object(a11y, '_write', return_value=True):
+                self.lists = [public] * lists + [private]
+                with self.assertRaises(control.MirrorError) as caught:
+                    a11y.act('0.0.0', timeout=0, **args)
+                self.assertEqual(caught.exception.details, {'delivered': True} if delivered else {})
+
+    def test_selected_name_requires_a_final_privacy_check(self):
+        public, private = self.LATE
+        parent = self.apps[0]._children[0]
+        for unchanged in (True, False):
+            def selected(index):
+                self.lists = [private]
+                return True
+            def select(index):
+                parent.get_selection_iface = lambda: SimpleNamespace(is_child_selected=selected)
+                return True
+            check = selected if unchanged else lambda _: False
+            parent.get_selection_iface = lambda: SimpleNamespace(is_child_selected=check, select_child=select)
+            self.lists = [public]
+            with self.subTest(unchanged=unchanged), self.atspi(), \
+                    patch.object(a11y, '_write', side_effect=lambda seam, call: call()):
+                with self.assertRaises(control.MirrorError) as caught:
+                    a11y.act('0.0.0', 'select', timeout=0)
+                self.assertEqual(caught.exception.details, {} if unchanged else {'delivered': True})
 
     def refusal(self, node, **expect):
         with self.atspi(), patch.object(a11y, '_write') as write, self.assertRaises(control.MirrorError) as caught:

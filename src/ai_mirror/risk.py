@@ -255,11 +255,13 @@ def _bind_reason(name, mods, close):
     modifier = name in _MODS
     if modifier:
         name = _MODS[name]
-        mods = mods | {name}
     for bound, keys, match in rules:
         if name not in keys and (keys or modifier or name.startswith('mouse')):
             continue
-        if mods == bound if match == 'exact' else bound <= mods and (match == 'within' or mods & _CHORD):
+        if modifier and match == 'exact' and mods == bound:
+            return CLOSE_BIND
+        active = mods | {name} if modifier else mods
+        if active == bound if match == 'exact' else bound <= active and (match == 'within' or active & _CHORD):
             return CLOSE_BIND
     if unread and not modifier and (mods & _CHORD or re.fullmatch(r'F\d+', name)):
         return UNKNOWN_BINDS
@@ -398,5 +400,7 @@ def input_reasons(actions, focus, held, close_binds):
                 if name not in _MODS:
                     focus, moved = None, True
             if tap:
-                down.difference_update(names)
+                for name in reversed(names):
+                    down.discard(name)
+                    held_with(name)
     return reasons, down

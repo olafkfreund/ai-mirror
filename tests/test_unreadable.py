@@ -552,6 +552,27 @@ class Input(Desk):
 
     # -- #182: a search that stopped at a limit is not "no focus" --------------------------------------
 
+    def timed_out_walk(self, count_failure=False, slow_pid=False):
+        later = other()
+        self.desk(self.app(Node('entry', 'Subject', states=('focused',))), later,
+                  fail={'count': [False, count_failure]})
+        now = [0.]
+        def slow_name():
+            now[0] += 6
+            return later.name
+        def get_pid():
+            now[0] += 6 if slow_pid else 0
+            return later.pid
+        with patch.object(a11y.time, 'monotonic', lambda: now[0]), patch.object(later, 'get_name', slow_name), \
+                patch.object(later, 'get_process_id', get_pid):
+            return a11y.focused(WINDOW)
+
+    def test_unreadable_count_after_timeout_is_unread(self):
+        self.assertTrue(self.timed_out_walk(count_failure=True)['unread'])
+
+    def test_pid_scan_after_timeout_has_a_deadline(self):
+        self.assertTrue(self.timed_out_walk(slow_pid=True)['unread'])
+
     def test_a_search_that_stopped_at_the_depth_or_size_limit_asks(self):
         entry = lambda: Node('entry', 'Subject', states=('focused',))
         rows = lambda: [Node('label', f'Row {i}') for i in range(40)]

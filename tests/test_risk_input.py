@@ -22,6 +22,20 @@ def typed(text):
 
 
 class RiskInput(unittest.TestCase):
+    def test_tap_releases_modifiers_in_reverse_order(self):
+        for keys in [('SHIFT',), ('ALT', 'SHIFT')]:
+            reasons, _ = risk.input_reasons([key(*keys)], field(), {'LEFTALT', 'LEFTSHIFT', 'S'}, [])
+            self.assertIn('This shortcut can send a message.', reasons)
+
+    def test_decimal_bind_covers_both_keypad_keys(self):
+        for name in ('KPDOT', 'KPCOMMA'):
+            self.assertIn(risk.CLOSE_BIND, self.fires((frozenset(), 'KP_Decimal', False), name))
+
+    def test_bare_modifier_bind_matches_before_the_press(self):
+        bind = (frozenset(), 'Super_L', False)
+        self.assertEqual(self.fires(bind, 'SUPER'), [risk.CLOSE_BIND])
+        self.assertEqual(self.fires(bind, 'SUPER', held={'LEFTSHIFT'}), [])
+
     def test_terminal_shortcuts(self):
         for focus in (field('terminal'), field(multi_line=True)):
             for keys in [('CTRL', 'M'), ('CTRL', 'J'), ('CTRL', 'SHIFT', 'ENTER'), ('ALT', 'ENTER')]:

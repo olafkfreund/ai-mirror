@@ -337,6 +337,7 @@ class HostVerdict:
 
     def __init__(self):
         self.windows, self.private, self.apps, self.deadline = None, [], {}, float('inf')
+        self.private_frames = {}
 
     def read(self, timeout) -> None:
         rows = host.windows(timeout=timeout, unmapped=True)
@@ -346,15 +347,17 @@ class HostVerdict:
     def of(self, index: str, root) -> str | None:
         """Why this application is withheld, or None. One that is not is judged again by `late`."""
         pid = _pid(root)
-        frames = 0
+        frames = {}
         if self._rows(pid):
             # Every frame: one on another workspace is not showing, and Hyprland lists its window all the same.
             for i in range(_read(lambda: root.get_child_count(), lambda n: isinstance(n, int) and n >= 0, 0)):
                 child = _child(root, i)
-                frames += child is not None and bool(privacy.kind('', _title(child) or ''))
-        why = self._why(pid, frames)
+                if child is not None and (why := privacy.kind('', _title(child) or '')):
+                    frames[child] = why
+        self.private_frames.update(frames)
+        why = self._why(pid, len(frames))
         if why is None:
-            self.apps[index] = (pid, frames)
+            self.apps[index] = (pid, len(frames))
         return why
 
     def late(self) -> dict | None:
@@ -643,7 +646,7 @@ def _shows_a_window(acc, Atspi) -> bool:
     own = Missed()
     token = _missed.set(own)
     try:
-        return _first_showing_child(acc, Atspi) is not None or bool(own.apps)
+        return _first_showing_child(acc, Atspi) is not None or bool(own.apps or own.dropped)
     finally:
         _missed.reset(token)
 
@@ -753,6 +756,8 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, budget, *, admitted,
                 if withheld is None and level == 1:
                     title = _title(acc)
                     withheld = UNREADABLE if title is None else privacy.kind(root_name, title)
+                    if verdict:
+                        withheld = withheld or verdict.private_frames.get(acc)
                     if not withheld:
                         pid = _call(root.get_process_id)
                         matches = [w for w in windows if pid and w.get('pid') == pid and
@@ -787,6 +792,8 @@ def _walk_desktop(desktop, Atspi, windows, app, depth, budget, *, admitted,
         for i, frame in _children(root, Atspi):
             title = _title(frame)
             withheld = UNREADABLE if title is None else privacy.kind(root_name, title)
+            if verdict:
+                withheld = withheld or verdict.private_frames.get(frame)
             origin = None
             role_name = '' if withheld == UNREADABLE else _role(frame)
             if not withheld:
@@ -1143,6 +1150,8 @@ def resolve(node_id: str):
             refused = privacy.kind(app_name, name)
         if depth == 0:
             refused = refused or verdict.of(part, acc)
+        elif depth == 1:
+            refused = refused or verdict.private_frames.get(acc)
         if inside and _is_password(role):
             refused = refused or 'a password field'
         if refused:
@@ -1255,13 +1264,21 @@ def focused(window: str) -> dict | None:
         except _WalkStopped:
             if mine is None or missed.app == mine:
                 raise       # before this application was searched to its end
-            # The process id comes from the bus, so an application that stalls still has one. The first that
-            # cannot be read ends this loop, which has no time limit of its own.
-            desktop, first = _atspi().get_desktop(0), int(missed.app)
-            for index in range(first, _read(lambda: desktop.get_child_count(), lambda n: n > first, first + 1)):
-                if _pid(_child(desktop, index)) in (None, pid):
-                    raise       # one process can register twice: this may be its second part
-                others.add(str(index))
+            Atspi = _atspi()
+            token = _walk_budget.set((time.monotonic() + LATE_GRACE, None))
+            try:
+                Atspi.set_timeout(int(1000 * LATE_GRACE), int(1000 * LATE_GRACE))
+                desktop, first = Atspi.get_desktop(0), int(missed.app)
+                count = _read(desktop.get_child_count, lambda n: type(n) is int and n > first)
+                if count is None:
+                    return unread
+                for index in range(first, count):
+                    if _pid(_child(desktop, index)) in (None, pid):
+                        return unread       # one process can register twice
+                    others.add(str(index))
+            finally:
+                _walk_budget.reset(token)
+                Atspi.set_timeout(800, 15000)
         if failed() or missed.cut:
             return unread
         # A toolkit that marks its active frame narrows the choice; one that does not must have one focus.
@@ -1313,7 +1330,8 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
         changed = [key for key, getter in (('role', acc.get_role_name), ('name', acc.get_name))
                    if key in expect and (_call(getter, '') or '')[:120] != expect[key]]
         # The name was read after the second window list: a guess gets no answer if the window is private by now.
-        acc, Atspi = resolve(node_id)
+        if resolve(node_id)[0] != acc:
+            raise MirrorError('stale_node', 'the element changed; read the tree again')
         if changed:
             raise MirrorError('stale_node', f'{changed[0]} changed; read the tree again')
     # The gate, before the first write. `focus` changes nothing, so it never asks.
@@ -1329,7 +1347,8 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
         if reason:
             confirm({'rule': rule, 'role': facts['role'], 'name': facts['names'][0], 'reason': reason})
             # The answer took time: act on what is there now, and only if it is still the same control.
-            acc, Atspi = resolve(node_id)
+            if resolve(node_id)[0] != acc:
+                raise MirrorError('stale_node', 'the element changed while the question was open; read the tree again')
             again = risk_facts(acc, Atspi)
             if any(again[k] != facts[k] for k in ('role', 'unread')) or again['names'][0] != facts['names'][0]:
                 raise MirrorError('stale_node', 'the element changed while the question was open; '
@@ -1349,7 +1368,7 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
             if action == 'set_value':
                 return _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, observe)
             if action == 'select':
-                return _select(node_id, Atspi, timeout, write, observe)
+                return _select(acc, node_id, Atspi, timeout, write, observe)
             if action == 'focus':
                 comp = acc.get_component_iface()
                 if comp is None or not write('grab_focus', comp.grab_focus):
@@ -1395,7 +1414,7 @@ def act(node_id: str, action: str, text: str | None = None, expect: dict | None 
             raise
         except Exception as exc:  # GLib.Error
             raise MirrorError('unavailable', str(exc)[:300]) from None
-        return _read_back(node_id, action, text, role, states_before, Atspi, timeout, observe, cursor=cursor)
+        return _read_back(acc, node_id, action, text, role, states_before, Atspi, timeout, observe, cursor=cursor)
     finally:
         if subscribed_pid is not None:
             atspi_events.RECORDER.release(subscribed_pid)
@@ -1411,28 +1430,38 @@ def _poll_readback(probe, timeout):
         return {'result': 'unavailable', 'reason': f'MirrorError: {exc}'[:200]}
 
 
-def _still_open(node_id, action):
-    """Before what a failed readback saw goes into its error: the window may have become private after that read."""
+def _still_open(acc, node_id, action, *, delivered=True):
+    """Only publish observations while their object is still accessible at this path."""
     try:
-        resolve(node_id)
+        if resolve(node_id)[0] != acc:
+            raise MirrorError('stale_node', 'the element changed')
     except MirrorError as exc:
-        if exc.code != 'stale_node':
-            raise MirrorError('unavailable', f'the {action} was delivered, but reading it back failed '
-                                             f'(MirrorError: {exc}); do not repeat it -- observe first',
-                              {'delivered': True}) from None
+        if not delivered:
+            raise
+        code = 'not_confirmed' if exc.code == 'stale_node' else 'unavailable'
+        raise MirrorError(code, f'the {action} was delivered, but its target could not be checked; '
+                                'do not repeat it -- observe first', {'delivered': True}) from None
 
 
-def _states_now(node_id, role, Atspi):
+def _states_now(acc, node_id, role, Atspi):
     try:
         node, _ = resolve(node_id)
     except MirrorError:
         return None
-    if _role(node) != role:
+    if node != acc or _role(node) != role:
         return None
     return _states(node, node_id, Atspi)
 
 
-def _read_back(node_id, action, text, role, states_before, Atspi, timeout, observe, *, cursor=None) -> dict:
+def _can_publish(acc, node_id, action, result, observe):
+    if not observe():
+        return False
+    if result['result'] != 'unavailable':
+        _still_open(acc, node_id, action)
+    return observe()
+
+
+def _read_back(acc, node_id, action, text, role, states_before, Atspi, timeout, observe, *, cursor=None) -> dict:
     """Look again after the write. Reads only: a probe must never call _write."""
     if not observe():
         return {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
@@ -1460,11 +1489,12 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
             return ack
         if row is None and not atspi_events.RECORDER.available:
             # The listener died, which says nothing about the action: read back as without it.
-            return _read_back(node_id, action, text, role, states_before, Atspi,
+            return _read_back(acc, node_id, action, text, role, states_before, Atspi,
                               max(0.0, started + timeout - time.monotonic()), observe)
         if not atspi_events.RECORDER.current(cursor):
             return ack  # revoked or policy changed while waiting: deliver nothing observed
-        states_after = _states_now(node_id, role, Atspi)
+        states_after = _states_now(acc, node_id, role, Atspi)
+        _still_open(acc, node_id, action)
         if not observe() or not atspi_events.RECORDER.current(cursor):
             return ack
         if row is None:
@@ -1493,7 +1523,7 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
             if exc.code != 'stale_node':
                 raise
             node = None
-        after = node if node is not None and _role(node) == role else None
+        after = node if node == acc and _role(node) == role else None
         got = _full_text(after) if compare_text and after is not None else None
         # The states reported are the ones that decided the result, not a later read.
         states_after = None if after is None else _states(after, node_id, Atspi)
@@ -1504,7 +1534,7 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
         return True
 
     result = _poll_readback(probe, timeout)
-    if not observe():
+    if not _can_publish(acc, node_id, action, result, observe):
         return {'ok': True, 'node': node_id, 'action': action, 'delivered': True}
     if result['result'] == 'unavailable':
         # The write already landed; only the look afterwards failed.
@@ -1512,7 +1542,6 @@ def _read_back(node_id, action, text, role, states_before, Atspi, timeout, obser
                                          f"({result['reason']}); do not repeat it -- observe first",
                           {'delivered': True})
     if result['result'] == 'not_confirmed':
-        _still_open(node_id, action)
         if compare_text:
             details = ({'text': got[:120], 'length': len(got)} if isinstance(got, str) else
                        {'text': None, 'length': None, 'reason': 'node gone or text unreadable'})
@@ -1550,6 +1579,9 @@ def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, 
     out = {'ok': True, 'node': node_id, 'action': 'set_value', 'verified': True,
            'states_before': states_before, 'value_before': _num(before)}
     if _finite(before) and abs(before - value) <= eps:
+        _still_open(acc, node_id, 'set_value', delivered=False)
+        if not observe():
+            return {'ok': True, 'node': node_id, 'action': 'set_value', 'changed': False}
         return {**out, 'changed': False, 'states_after': states_before,
                 'value_after': _num(before), 'waited_ms': 0}
     if not write('set_current_value', lambda: iface.set_current_value(float(value))):
@@ -1569,28 +1601,27 @@ def _set_value(acc, node_id, role, states_before, value, Atspi, timeout, write, 
                 raise
             node = None
         seen = states_after = None
-        if node is not None and _role(node) == role:
+        if node == acc and _role(node) == role:
             v = _call(node.get_value_iface)
             seen = None if v is None else _call(v.get_current_value)
             states_after = _states(node, node_id, Atspi)
         return _finite(seen) and abs(seen - value) <= tol
 
     result = _poll_readback(probe, timeout)
-    if not observe():
+    if not _can_publish(acc, node_id, 'set_value', result, observe):
         return {'ok': True, 'node': node_id, 'action': 'set_value', 'delivered': True}
     if result['result'] == 'unavailable':
         raise MirrorError('unavailable', f"the set_value was delivered, but reading it back failed "
                                          f"({result['reason']}); do not repeat it -- observe first",
                           {'delivered': True})
     if result['result'] == 'not_confirmed':
-        _still_open(node_id, 'set_value')
         raise MirrorError('not_confirmed', 'set_value was written but could not be read back',
                           {'value': _num(seen), 'wanted': value, 'delivered': True})
     return {**out, 'changed': True, 'states_after': states_after, 'value_after': _num(seen),
             'waited_ms': result['waited_ms']}
 
 
-def _select(node_id, Atspi, timeout, write, observe) -> dict:
+def _select(acc, node_id, Atspi, timeout, write, observe) -> dict:
     """#70: select the item through its container's Selection interface."""
     parts = node_id.split('.')
     for k in range(1, min(SELECTION_DEPTH, len(parts) - 1) + 1):
@@ -1602,12 +1633,17 @@ def _select(node_id, Atspi, timeout, write, observe) -> dict:
         raise MirrorError('unsupported', 'no enclosing list, tab bar or menu exposes AT-SPI Selection')
     index, target_id = int(parts[-k]), '.'.join(parts[:len(parts) - k + 1])
     target, _ = resolve(target_id)
+    if (target if target_id == node_id else resolve(node_id)[0]) != acc:
+        raise MirrorError('stale_node', 'the element changed; read the tree again')
     role = _role(target)
     chosen = {'role': role, 'name': (_call(target.get_name, '') or '')[:120]} if observe() else {}
     states_before = _states(target, target_id, Atspi)
     out = {'ok': True, 'node': node_id, 'action': 'select', 'verified': True,
            'states_before': states_before, 'selected': chosen, 'selected_via': k}
     if 'selected' in states_before or _call(lambda: sel.is_child_selected(index)):
+        _still_open(target, target_id, 'select', delivered=False)
+        if not observe():
+            return {'ok': True, 'node': node_id, 'action': 'select', 'changed': False}
         return {**out, 'changed': False, 'states_after': states_before, 'waited_ms': 0}
     if not write('select_child', lambda: sel.select_child(index)):
         raise MirrorError('unavailable', 'the application refused the selection')
@@ -1627,21 +1663,20 @@ def _select(node_id, Atspi, timeout, write, observe) -> dict:
             if exc.code != 'stale_node':
                 raise
             return False
-        if _role(node) != role:
+        if node != target or _role(node) != role:
             return False
         states_after = _states(node, target_id, Atspi)
         live = _call(box.get_selection_iface)
         return 'selected' in states_after or bool(live and _call(lambda: live.is_child_selected(index)))
 
     result = _poll_readback(probe, timeout)
-    if not observe():
+    if not _can_publish(target, target_id, 'select', result, observe):
         return {'ok': True, 'node': node_id, 'action': 'select', 'delivered': True}
     if result['result'] == 'unavailable':
         raise MirrorError('unavailable', f"the select was delivered, but reading it back failed "
                                          f"({result['reason']}); do not repeat it -- observe first",
                           {'delivered': True})
     if result['result'] == 'not_confirmed':
-        _still_open(target_id, 'select')
         raise MirrorError('not_confirmed', 'select was written but could not be read back',
                           {'states_after': states_after, 'delivered': True})
     return {**out, 'changed': True, 'states_after': states_after, 'waited_ms': result['waited_ms']}

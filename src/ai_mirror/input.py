@@ -37,7 +37,7 @@ quoteright=APOSTROPHE quoteleft=GRAVE less=102ND caps_lock=CAPSLOCK num_lock=NUM
 page_up=PAGEUP prior=PAGEUP page_down=PAGEDOWN next=PAGEDOWN cancel=STOP redo=AGAIN f24=F24/ZENKAKUHANKAKU
 kp_home=KP7 kp_up=KP8 kp_page_up=KP9 kp_prior=KP9 kp_left=KP4 kp_begin=KP5 kp_right=KP6 kp_end=KP1 kp_down=KP2
 kp_page_down=KP3 kp_next=KP3 kp_insert=KP0 kp_delete=KPDOT kp_enter=KPENTER kp_multiply=KPASTERISK
-kp_subtract=KPMINUS kp_add=KPPLUS kp_divide=KPSLASH kp_equal=KPEQUAL kp_decimal=KPCOMMA plusminus=KPPLUSMINUS
+kp_subtract=KPMINUS kp_add=KPPLUS kp_divide=KPSLASH kp_equal=KPEQUAL kp_decimal=KPDOT/KPCOMMA plusminus=KPPLUSMINUS
 henkan_mode=HENKAN hiragana_katakana=KATAKANAHIRAGANA hangul=HANGEUL hangul_hanja=HANJA
 xf86audiomute=MUTE xf86audiolowervolume=VOLUMEDOWN xf86audioraisevolume=VOLUMEUP
 xf86audiomicmute=F20/MICMUTE xf86audionext=NEXTSONG xf86audioplay=PLAYPAUSE xf86audioprev=PREVIOUSSONG

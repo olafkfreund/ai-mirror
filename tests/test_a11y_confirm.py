@@ -272,6 +272,14 @@ class A11yConfirm(Base):
             self._run_act(rec, timeout=0.06, recheck=lambda: self._checked(rec))
         self.assertEqual(err.exception.code, 'not_confirmed')
 
+    def test_event_result_rechecks_privacy_after_reading_states(self):
+        rec = FakeRecorder()
+        self.on_do = lambda _: self._checked(rec) or True
+        with patch.object(a11y.host, 'windows', side_effect=[[]] * 4 + [RuntimeError('list unavailable')]), \
+                self.assertRaises(MirrorError) as caught:
+            self._run_act(rec)
+        self.assertEqual((caught.exception.code, caught.exception.details), ('unavailable', {'delivered': True}))
+
     def test_revoked_while_waiting_returns_the_delivery_only(self):
         rec = FakeRecorder()
 
