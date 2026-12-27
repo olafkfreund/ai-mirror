@@ -40,6 +40,7 @@ Approved decisions carried from the spec:
   line with two booleans, `{found, complete}`. `complete` is false when `find`
   reports `truncated` or `content: false`. No node, name or note is printed:
   `find`'s notes can hold application names.
+  > 2026-12-25 (#182): three booleans now: `{found, complete, withheld}`.
 - **One child per poll,** started with `sys.executable` and the `PYTHONPATH`
   form used by `atspi_events._spawn`. stdin and stdout are pipes and stderr is
   `DEVNULL`, so nothing inherits the MCP stdout. The query is not in argv. The
@@ -60,9 +61,12 @@ Approved decisions carried from the spec:
   `MirrorError('unavailable', ...)`. A failed child must never make an `absent`
   watch match: `wait.poll` drops a late or cancelled result, and `unavailable`
   is an exception, not a value.
+  > 2026-12-25 (#182): the output must be exactly three booleans. A miss that left something private out never confirms
+  > `absent`, and ends as `not_confirmed` with `withheld: true`.
 - **Watch.** `wrap` in `watch._run` replaces the `element` probe, as it already
   does for `window_title`. The observation check runs before and after it.
   `wait.py` and foreground `wait --element` do not change.
+  > 2026-12-25 (#182): `window_title` has no probe of its own in the watch any more, and `wait --element` reports `withheld` too.
 - **Accepted cost.** About 0.25 s more per `element` poll, and an `element`
   watch shorter than about 0.3 s ends as `not_confirmed`.
 

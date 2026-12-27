@@ -3,7 +3,7 @@
 import re
 from unicodedata import category, normalize
 
-from .input import KEYS, encode, key_code
+from .input import KEYS, KEYSYMS, MODIFIERS, encode, key_code
 
 # RISKY, BACKS_OUT, _RISKY_WORDS, RISKY_I18N and RISKY_I18N_PLAIN are
 # from Freefall's src/freefall/decide/local.py (MIT, see NOTICE).
@@ -164,30 +164,131 @@ def press_reason(names, dialog_text):
 
 
 _KEY_NAMES = {code: name for name, code in KEYS.items() if name != 'PRINT'}
-_MODS = {side + mod: mod for side in ('LEFT', 'RIGHT') for mod in ('CTRL', 'ALT', 'SHIFT', 'META')}
+_MODS = {_KEY_NAMES[code]: _KEY_NAMES[code].removeprefix('LEFT').removeprefix('RIGHT') for code in MODIFIERS}
 _TEXT_ROLES = {'text', 'entry', 'password text'}
+_BUTTON_ROLES = {'button', 'push button', 'toggle button', 'push button menu'}
+# Not links, list items, rows or tabs: their names are content, and Space scrolls or selects there.
+_SPACE_ROLES = {'menu item', 'check menu item', 'radio menu item', 'check box', 'radio button', 'switch'}
+# Line feed is Enter to a terminal; the keypad's dot is Delete while NumLock is off.
+_SAME_KEY = {'KPENTER': 'ENTER', 'LINEFEED': 'ENTER', 'KPDOT': 'DELETE'}
+MOVED = 'Focus may have changed. Send typing in a separate batch to check the field.'
+SPACE_MOVED = ('Space presses whatever has the focus, and an earlier action, key or typed text in this batch, or '
+               'a key still held down, may have moved it; nothing was sent. For Space: send it in its own batch, '
+               'with no ordinary key held')
+PRESS_HELD = ('Space or Enter (or Ctrl+M, Ctrl+J, Ctrl+O) is held down and repeats on whatever gets the focus; '
+              'nothing was sent. Until key_up releases it, only mouse actions and pauses without modifiers are accepted')
+DELETES = 'This key can delete an item.'
+DELETE_HELD = ('Delete is held down and repeats on whatever gets the focus; nothing was sent. '
+               'Release it with key_up first')
+
+
+def pressing(down):
+    """Whether a key that presses the focused control is among these held key names."""
+    if any(_SAME_KEY.get(n, n) in ('SPACE', 'ENTER') for n in down):
+        return True
+    # Ctrl+M, Ctrl+J and Ctrl+O are Enter to a terminal, as in _key_reason. The focus can have changed since.
+    return not {'M', 'J', 'O'}.isdisjoint(down) and any(_MODS.get(n) == 'CTRL' for n in down)
+
+
+def deleting(down):
+    """Whether Delete is among these held key names: it repeats on whatever gets the focus."""
+    return any(_SAME_KEY.get(n, n) == 'DELETE' for n in down)
+
+
+def _takes_space(focus):
+    """Whether Space acts on this control. An editable one takes it as a character."""
+    return bool(focus) and (focus['role'] in _BUTTON_ROLES
+                            or (focus['role'] in _SPACE_ROLES and not focus.get('editable')))
+
+
+UNREAD_BINDS = '?'   # among close_binds: Hyprland's own list could not be read
+CLOSE_BIND = 'This shortcut can close a window or end the session.'
+UNKNOWN_BINDS = "Hyprland's shortcuts could not be read, so this one may close a window or end the session."
+_CHORD = {'CTRL', 'ALT', 'META'}
+
+
+def _bind_keys(part):
+    """The keys a bind means by this name: a key code, a mouse event, an encoder name or an xkb keysym."""
+    part = part.strip().lower()
+    if re.fullmatch(r'mouse:\d+|mouse_(?:down|up|left|right)', part):
+        return {part}
+    if part.startswith('code:') and part[5:].isdecimal():
+        code = int(part[5:]) - 8     # an xkb key code is the evdev code plus 8
+        return {_KEY_NAMES[code]} if code in _KEY_NAMES else set()
+    keys = set(KEYSYMS.get(part, '').split('/')) - {''}
+    try:
+        keys.add(_KEY_NAMES[key_code(part)])
+    except ValueError:
+        pass
+    return keys
+
+
+def _close_rules(close_binds):
+    """(modifiers, keys, match) for each closing bind. Without keys, the bind's key could not be placed."""
+    # What applications and the power key do themselves: an extra modifier still asks.
+    rules = [(frozenset(mods), {key}, 'within')
+             for mods, key in ((['CTRL'], 'W'), (['CTRL'], 'Q'), (['CTRL'], 'F4'), (['ALT'], 'F4'), ([], 'POWER'))]
+    for bind in close_binds:
+        if bind == UNREAD_BINDS:
+            continue
+        if isinstance(bind, str):
+            *before, key = bind.split('+')
+            named = [_bind_keys(part) for part in before]
+            mods = frozenset(_MODS[name] for names in named for name in names if name in _MODS)
+            match = 'within' if all(named) else 'chord'     # a modifier nobody knows may be any of them
+            keys = _bind_keys(key)
+        else:
+            mods, key, ignore_mods = bind
+            match = 'exact' if ignore_mods is False else 'within'       # None: Hyprland 0.56 does not say
+            keys = _bind_keys(key)
+            if ignore_mods and keys:
+                mods = frozenset()
+        # A key that cannot be placed may be any key, but without a chord modifier that would be all typing.
+        if keys or match == 'chord' or mods & _CHORD:
+            rules.append((mods, {_MODS.get(name, name) for name in keys}, match))
+    return rules, UNREAD_BINDS in close_binds
+
+
+def _bind_reason(name, mods, close):
+    """Why pressing this key or button, or this scroll step, can close something through a shortcut."""
+    rules, unread = close
+    modifier = name in _MODS
+    if modifier:
+        name = _MODS[name]
+    for bound, keys, match in rules:
+        if name not in keys and (keys or modifier or name.startswith('mouse')):
+            continue
+        if modifier and match == 'exact' and mods == bound:
+            return CLOSE_BIND
+        active = mods | {name} if modifier else mods
+        if active == bound if match == 'exact' else bound <= active and (match == 'within' or active & _CHORD):
+            return CLOSE_BIND
+    if unread and not modifier and (mods & _CHORD or re.fullmatch(r'F\d+', name)):
+        return UNKNOWN_BINDS
+    return None
 
 
 def _key_reason(name, mods, focus, close):
-    combo = mods | {name}
-    if any(bind <= combo for bind in close):
-        return 'This shortcut can close a window or end the session.'
-    if name == 'KPENTER':
-        name = 'ENTER'
+    if reason := _bind_reason(name, mods, close):
+        return reason
+    name = _SAME_KEY.get(name, name)
     if (name == 'ENTER' and mods == {'CTRL'}) or (name == 'S' and mods == {'ALT'}):
         return 'This shortcut can send a message.'
     role = focus.get('role') if focus else None
-    if name in ('M', 'J') and 'CTRL' in mods:
+    # Ctrl+O accepts the line in a shell, as Enter does. It is Open only where the role shows something else.
+    if 'CTRL' in mods and (name in ('M', 'J') or (name == 'O' and (not role or role in ('terminal', 'unknown')))):
         name = 'ENTER'
     if focus and focus.get('unread') and (name in ('ENTER', 'SPACE', 'DELETE') or (name == 'D' and 'CTRL' in mods)):
         return UNREAD
     if role == 'terminal' and name == 'D' and mods == {'CTRL'}:
         return 'This shortcut can end the shell and close the window.'
     if name == 'DELETE' and ('SHIFT' in mods or (not mods and role not in _TEXT_ROLES)):
-        return 'This key can delete an item.'
-    if name == 'ENTER' or (name == 'SPACE' and mods <= {'SHIFT'}):
-        if role in ('button', 'push button', 'toggle button', 'push button menu'):
+        return DELETES
+    if name in ('ENTER', 'SPACE'):
+        if role in _BUTTON_ROLES:
             return press_reason(focus['names'], focus['dialog_text'])
+        if name == 'SPACE' and _takes_space(focus):
+            return press_reason(focus['names'], '')
         if name == 'ENTER' and (not role or role in ('terminal', 'unknown', 'password text')
                                 or focus['multi_line'] or any(risky(n) for n in focus['names'])):
             return 'Enter may submit or execute input here.'
@@ -195,27 +296,40 @@ def _key_reason(name, mods, focus, close):
 
 
 def input_reasons(actions, focus, held, close_binds):
-    """Return reasons and physically held key names. close_binds contains index keys strings."""
-    close = [{'CTRL', 'W'}, {'CTRL', 'Q'}, {'CTRL', 'F4'}, {'ALT', 'F4'}]
-    for bind in close_binds:
-        try:
-            names = [_KEY_NAMES[key_code(part.strip())] for part in bind.split('+')]
-        except ValueError:
-            continue  # This bind contains a key the input encoder cannot name.
-        close.append({_MODS.get(n, n) for n in names})
+    """Return reasons and physically held key names.
 
+    close_binds holds index keys strings from the owner's files, which ask with extra modifiers too;
+    (modifiers, key, ignore_mods) rows from Hyprland, matched as Hyprland does (#182); and
+    UNREAD_BINDS when that list is not known.
+    """
+    close = _close_rules(close_binds)
     down = {_KEY_NAMES[key_code(n)] for n in held}
     reasons = []
-    moved = False
+    moved = typed = False
+    # A held key repeats and a release can move the focus. Only Space and Enter are judged by this (#182).
+    unsure = any(n not in _MODS for n in down)
+
+    def refuse(text):
+        from .control import MirrorError
+        raise MirrorError('invalid', text)
 
     def add(reason):
         if reason and reason not in reasons and len(reasons) < 3:
             reasons.append(reason)
 
+    def held_with(changed):
+        # A key that is down repeats with the modifiers as they are now: W, then Ctrl, is Ctrl+W (#182).
+        if changed in _MODS:
+            mods = frozenset(_MODS[n] for n in down if n in _MODS)
+            for name in sorted(down - _MODS.keys()):
+                add(_key_reason(name, mods, focus, close))
+
     lines, owners = encode(actions, with_owners=True)
     previous = None
     for line, owner in zip(lines, owners):
-        if previous is not None and previous != owner and actions[previous]['type'] in ('key', 'key_down'):
+        # A modifier around a pause or a move is the same lines as a `key` action.
+        if previous is not None and previous != owner and (
+                actions[previous]['type'] in ('key', 'key_down') or actions[previous].get('modifiers')):
             focus, moved = None, True
         previous = owner
         kind = actions[owner]['type']
@@ -224,27 +338,69 @@ def input_reasons(actions, focus, held, close_binds):
         elif kind == 'type' and focus and focus.get('unread'):
             add(UNREAD)
         if line.startswith('T '):
+            if pressing(down):
+                refuse(PRESS_HELD)
+            if deleting(down):
+                add(DELETES)
             if any(_MODS.get(n) in ('CTRL', 'ALT', 'META') for n in down):
                 add('Typing while a modifier key is held can trigger a shortcut.')
-            if moved:
-                add('Focus may have changed. Send typing in a separate batch to check the field.')
-        elif line.startswith('B '):
-            focus, moved = None, True
+            if moved or (unsure and ' ' in line[2:]):
+                add(MOVED)
+            elif _takes_space(focus):
+                # Typed text is key presses: a letter can move a menu's selection before the space.
+                text = line[2:]
+                if text.startswith(' ') and not typed:
+                    add(_key_reason('SPACE', frozenset(_MODS[n] for n in down if n in _MODS), focus, close))
+                if ' ' in (text if typed else text[1:]):
+                    add(MOVED)
+            typed = True
+        elif line.startswith(('B ', 'S ')):
+            op, first, second = line.split()
+            events = []
+            if op == 'S':
+                dx, dy = int(first), int(second)
+                events = ['mouse_down' if dy > 0 else 'mouse_up'] * bool(dy)
+                events += ['mouse_right' if dx > 0 else 'mouse_left'] * bool(dx)
+            else:
+                focus, moved = None, True
+                if second == '1':
+                    events = [f'mouse:{first}']
+                    if deleting(down):
+                        add(DELETES)
+            mods = frozenset(_MODS[n] for n in down if n in _MODS)
+            for event in events:
+                add(_bind_reason(event, mods, close))
         elif line.startswith(('P ', 'K ')):
             parts = line.split()
             tap = parts[0] == 'P'
             names = [_KEY_NAMES[int(code)] for code in (parts[1:] if tap else parts[1:2])]
             if not tap and parts[2] == '0':
                 down.discard(names[0])
+                held_with(names[0])
+                unsure = True     # letting go of Alt can move the focus to a menu bar
                 continue
             for name in names:
+                if pressing(down):
+                    refuse(PRESS_HELD)
+                if name == 'SPACE' and (moved or typed or unsure):
+                    refuse(SPACE_MOVED)
+                if deleting(down):
+                    add(DELETES)
+                # Only Enter gets here as a pressing key: Space was refused. A typed letter moves a menu's selection.
+                # A modifier completes it when it is the Ctrl of an M or J that is already down and repeats.
+                if pressing(down | {name}) and (unsure or name in _MODS or (typed and _takes_space(focus))):
+                    add(MOVED)
                 mods = frozenset(_MODS[n] for n in down if n in _MODS)
                 add(_key_reason(name, mods, focus, close))
                 down.add(name)
+                if not tap:
+                    held_with(name)
                 if kind == 'type' and name == 'ENTER':
                     add('Typed text contains a line break.')
                 if name not in _MODS:
                     focus, moved = None, True
             if tap:
-                down.difference_update(names)
+                for name in reversed(names):
+                    down.discard(name)
+                    held_with(name)
     return reasons, down

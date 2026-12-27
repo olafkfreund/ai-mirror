@@ -30,6 +30,9 @@ o.bind("SUPER + ALT + N", "nixarchy packages", "omarchy-shell shell toggle nixar
 labels and opaque arguments; it is consulted only for a count, so the index can
 say when parsing found suspiciously few.
 
+> 2026-12-25 (#182): this still holds for the index. The question before a risky action now also reads Hyprland's own list
+> (`host.binds`). Those rows never enter the index.
+
 **The join.** A bind's command often names a plugin id. Matching it against the
 plugin list gives every plugin its opening keystroke with nothing to maintain.
 This is the fact whose absence caused a guessed keybinding to change the

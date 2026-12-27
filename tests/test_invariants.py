@@ -14,6 +14,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from ai_mirror import a11y, api, control, guard, host, index, input, mcp, privacy, wait
 
+REAL_BINDS = getattr(host, 'binds', None)    # Base replaces it; None on code from before #182
+
 LAYOUT = [{'name': 'DP-2', 'x': 0, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1, 'focused': False},
           {'name': 'DP-1', 'x': 2560, 'y': 0, 'w': 2560, 'h': 1440, 'scale': 1, 'focused': False},
           {'name': 'HDMI-A-1', 'x': 1849, 'y': 1440, 'w': 1920, 'h': 1080, 'scale': 1, 'focused': True}]
@@ -98,6 +100,10 @@ class Base(unittest.TestCase):
         self.preview_probe.start()
         self.addCleanup(self.preview_probe.stop)
         self.enterContext(patch.object(host, 'layer_keyboard', return_value=None))
+        # The test desktop has no shortcuts. Without this they would be unknown, and every chord would ask
+        # (#182). A test of the read itself puts REAL_BINDS back. (create: as for `_direct` below.)
+        self.enterContext(patch.object(host, 'binds', lambda *a, **k: [], create=True))
+        self.enterContext(patch.object(api, '_LIVE_BINDS', None, create=True))
         # Tests run under a temp XDG_RUNTIME_DIR, so no Hyprland lock exists to find.
         alive = patch.object(control, '_instance_running', lambda sig: True)
         alive.start()
@@ -645,6 +651,12 @@ o.bind("SUPER + SHIFT + S", nil, "omarchy-capture-screenshot")
             index.nav()
         self.assertIs(tree.call_args.kwargs.get('enable'), False)
 
+    def test_a_window_list_that_cannot_be_read_is_not_no_accessibility(self):
+        from ai_mirror import a11y
+        for tree, unreadable in (({'nodes': [], 'unreadable': 1}, 1), ({'nodes': []}, None)):
+            with patch.object(a11y, 'tree', return_value=tree):
+                self.assertEqual(index.nav().get('unreadable'), unreadable)
+
 
 
 class Wait(Base):
@@ -862,6 +874,12 @@ class A11yEnablement(Base):
 class A11yCoverage(Base):
     """#12: an empty result must not read as an empty screen."""
 
+    def setUp(self):
+        super().setUp()
+        # _walk is a fake here and reads no window list, so there is none to compare with (#182).
+        self.enterContext(patch.object(a11y.HostVerdict, 'late', return_value={}))
+        self.enterContext(patch.object(a11y.host, 'windows', return_value=[]))
+
     @staticmethod
     def accessible(role='frame', name=''):
         return SimpleNamespace(get_role_name=lambda: role, get_name=lambda: name)
@@ -1003,6 +1021,12 @@ class SensitiveWindows(Base):
 
 class A11yPrivacy(Base):
     """#20: the tree does not read inside a window it should not read."""
+
+    def setUp(self):
+        super().setUp()
+        # _walk is a fake here and reads no window list, so there is none to compare with (#182).
+        self.enterContext(patch.object(a11y.HostVerdict, 'late', return_value={}))
+        self.enterContext(patch.object(a11y.host, 'windows', return_value=[]))
 
     @staticmethod
     def acc(name, role='frame'):

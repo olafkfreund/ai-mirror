@@ -69,7 +69,8 @@ class Marks(Base):
             rect = acc.get_component_iface.return_value.get_extents.return_value
             rect.x, rect.y, rect.width, rect.height = x, 0, 10, 10
             rows.append(('id', acc, 2, Mock(), None, win, acc.get_role_name()))
-        with patch.object(a11y, '_walk', return_value=rows), patch.object(host, 'visible_workspaces', return_value={'1'}):
+        with patch.object(a11y, '_walk', return_value=rows), patch.object(host, 'visible_workspaces', return_value={'1'}), \
+                patch.object(a11y.HostVerdict, 'late', return_value={}):
             marks = a11y.interactive_in([0, 0, 300, 300], None)
         self.assertEqual([m['box'][0] for m in marks], [*range(-5, 0), *range(1, 196)])
         self.assertEqual(len(marks[0]['name']), 80)

@@ -32,16 +32,23 @@ No model is called. The same input always gives the same answer.
     unknown. It does not ask in a single-line field, unless that field's name holds a risk word or it is a
     password field;
   - Enter or Space on a focused button uses the name floor and the dialog rule;
+    > 2026-12-25 (#182): Space also asks, by risky name, on menu items, check boxes, radio buttons and switches. The key
+    > Space is refused when the focus may have moved earlier in the batch. Keypad Enter and line feed count as Enter.
   - delete: `SHIFT+DELETE` always asks; plain `DELETE` asks when the focus is not a text field;
   - close: `CTRL+W`, `CTRL+Q`, `ALT+F4`, and every Hyprland bind that closes a window or ends the session, read
     from the bind index (`src/ai_mirror/index.py:222-250`);
+    > 2026-12-25 (#182): Hyprland's own list of shortcuts is read too, and the system and power menus ask. A list that cannot
+    > be read counts as unknown, not as empty.
   - send: `CTRL+ENTER` and `ALT+S`.
   - Keys held by `modifiers`, `key_down` and `key_up` are followed through the batch, so a combo built in
     pieces is still seen. A key left down at the end of a batch is remembered until the grant ends.
+    > 2026-12-25 (#182): `modifiers` accepts only Ctrl, Shift, Alt and Super. While another key is held from an earlier batch,
+    > every batch must name its window. While Space or Enter is held, other keys are refused.
 - **Password rule.** `set_text` on a password field, and `type` while a password field has focus, ask
   (decision 6).
 - **What never asks:** reads, `focus`, pointer moves, scrolls and pixel clicks. Pixel clicks stay "documented,
   not covered" (decision 3).
+  > 2026-12-25 (#182): a click or a scroll does ask when a Hyprland shortcut on it closes a window or ends the session.
 
 ### 2. The question (`src/ai_mirror/ask.py`, new; the dialog; the CLI)
 

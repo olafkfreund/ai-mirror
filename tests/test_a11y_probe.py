@@ -37,7 +37,7 @@ class Probe(Base):
     def test_found_and_complete_miss(self):
         for found, complete in ((True, True), (True, False), (False, True)):
             with self.subTest(found=found, complete=complete):
-                self.assertIs(self.ask(f'print({json.dumps({"found": found, "complete": complete})!r})'), found)
+                self.assertIs(self.ask(f'print({json.dumps({"found": found, "complete": complete, "withheld": False})!r})'), found)
 
     def test_the_request_goes_on_stdin_with_an_absolute_deadline(self):
         before = time.monotonic()
@@ -45,14 +45,17 @@ class Probe(Base):
         self.assertTrue(self.ask(
             'import json, sys; r = json.load(sys.stdin); d = r.pop("deadline"); '
             f'ok = r == {{"query": {{"name": "Ready"}}, "absent": False}} and {before} + 20 <= d <= {before} + 25; '
-            'print(json.dumps({"found": ok, "complete": True}))'))
+            'print(json.dumps({"found": ok, "complete": True, "withheld": False}))'))
 
     def test_a_failed_child_is_unavailable_and_never_a_miss(self):
-        for code in ('print(\'{"found": false, "complete": false}\')', 'raise SystemExit(3)', 'pass', 'print("no")',
+        for code in ('print(\'{"found": false, "complete": false, "withheld": false}\')',
+                     'print(\'{"found": false, "complete": false, "withheld": true}\')',    # incomplete comes first
+                     'raise SystemExit(3)', 'pass', 'print("no")',
                      'print("[]")', 'print("null")', 'print(\'{"found": false}\')', 'print(\'{"complete": true}\')',
-                     'print(\'{"found": 0, "complete": 1}\')',
-                     'print(\'{"found": false, "complete": true, "error": true}\')',
-                     'print(\'{"found": false, "complete": true}\', flush=True); raise SystemExit(1)'):
+                     'print(\'{"found": false, "complete": true}\')',     # the reply before #182
+                     'print(\'{"found": 0, "complete": 1, "withheld": 0}\')',
+                     'print(\'{"found": false, "complete": true, "withheld": false, "error": true}\')',
+                     'print(\'{"found": false, "complete": true, "withheld": false}\', flush=True); raise SystemExit(1)'):
             with self.subTest(code=code), self.assertRaises(control.MirrorError) as caught:
                 self.ask(code)
             self.assertEqual(caught.exception.code, 'unavailable')
@@ -77,13 +80,17 @@ class Probe(Base):
         with self.assertRaises(OSError):
             self.ask('import time; time.sleep(60)', stopped=stopped)
 
-    def test_the_child_prints_two_booleans_and_no_screen_text(self):
+    def test_the_child_prints_three_booleans_and_no_screen_text(self):
         for result, reply in (
-                ({'nodes': [{'name': 'Secret'}]}, {'found': True, 'complete': True}),
-                ({'nodes': [], 'content': True, 'note': 'Secret has none'}, {'found': False, 'complete': True}),
-                ({'nodes': [], 'content': False, 'note': 'Secret'}, {'found': False, 'complete': False}),
-                ({'nodes': [], 'content': True, 'unreadable': 2}, {'found': False, 'complete': False}),
-                ({'nodes': [], 'truncated': True}, {'found': False, 'complete': False})):
+                ({'nodes': [{'name': 'Secret'}]}, {'found': True, 'complete': True, 'withheld': False}),
+                ({'nodes': [], 'content': True, 'note': 'Secret has none'}, {'found': False, 'complete': True, 'withheld': False}),
+                ({'nodes': [], 'content': False, 'note': 'Secret'}, {'found': False, 'complete': False, 'withheld': False}),
+                ({'nodes': [], 'content': True, 'unreadable': 2}, {'found': False, 'complete': False, 'withheld': False}),
+                ({'nodes': [], 'content': True, 'withheld': 2, 'note': '2 window(s) were not looked at'},
+                 {'found': False, 'complete': True, 'withheld': True}),
+                # Everything in scope was withheld: nothing had content, and that is not a failed search.
+                ({'nodes': [], 'content': False, 'withheld': 1}, {'found': False, 'complete': True, 'withheld': True}),
+                ({'nodes': [], 'truncated': True}, {'found': False, 'complete': False, 'withheld': False})):
             with self.subTest(result=result), patch.object(a11y, 'look', return_value=result) as look, \
                     patch.object(sys, 'stdin', io.StringIO(
                         '{"query": {"role": "button"}, "absent": true, "deadline": 12.5}')), \

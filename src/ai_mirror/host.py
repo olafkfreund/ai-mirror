@@ -18,6 +18,11 @@ LOST = ("Couldn't connect", 'HYPRLAND_INSTANCE_SIGNATURE not set')
 on_switch = None  # (old, new) callback; control sets it, host cannot import control
 PROBE_TIMEOUT = 2
 IPC_LIMIT = 256 * 1024
+BINDS_LIMIT = 16 * 1024 * 1024   # 5000 shortcuts are 768 kB on p620, three times IPC_LIMIT (#182)
+_BIND = re.compile(r'bind\n\tflags: (.*)\n\tmodmask: (\d+)\n\tsubmap: (.*)\n\tkey: (.*)\n\tkeycode: (\d+)\n'
+                   r'\tcatchall: (true|false)\n\tdescription: (.*)\n\tdispatcher: (.*)\n\targ: .*')
+# 0.56 prints no flags line and starts the block with bind and a letter for some flags; none is for ignore_mods.
+_BIND_056 = re.compile(_BIND.pattern.replace(r'bind\n\tflags: (.*)', '(bind[a-z]*)', 1))
 # The socket gave no answer: ask hyprctl, which can report a lost instance for resolve().
 IPC_UNAVAILABLE = (FileNotFoundError, ConnectionError, BlockingIOError)
 
@@ -87,7 +92,7 @@ def resolve(timeout=5, *, strict=False) -> tuple[str | None, str] | None:
     return old, new
 
 
-def _ipc(signature, request, timeout) -> str:
+def _ipc(signature, request, timeout, limit=IPC_LIMIT) -> str:
     """One request on Hyprland's socket. Each query returns a fresh reply."""
     if not re.fullmatch(r'[A-Za-z0-9_-]+', signature or ''):
         raise FileNotFoundError('no valid Hyprland instance signature')
@@ -103,15 +108,36 @@ def _ipc(signature, request, timeout) -> str:
         wait()
         connection.connect(f'{runtime}/hypr/{signature}/.socket.sock')
         connection.sendall(request.encode())
-        while len(data) <= IPC_LIMIT:
+        while len(data) <= limit:
             wait()
-            chunk = connection.recv(min(8192, IPC_LIMIT + 1 - len(data)))
+            chunk = connection.recv(min(8192, limit + 1 - len(data)))
             if not chunk:
                 if not data:
                     raise ConnectionResetError('Hyprland closed the connection without a reply')
                 return data.decode()
             data.extend(chunk)
     raise ValueError('Hyprland reply is too large')
+
+
+def binds(signature, timeout=PROBE_TIMEOUT) -> list[dict]:
+    """Every shortcut of the named Hyprland instance, or an exception; never a part of the list (#182).
+
+    The plain-text reply, because the JSON one leaves out `ignore_mods`. No hyprctl and no retry
+    on another instance: the caller's answer is for the instance its grant names.
+    `flags` is None from Hyprland 0.56, which does not say them all.
+    """
+    *blocks, rest = _ipc(signature, 'binds', timeout, BINDS_LIMIT).split('\n\n')
+    found = [_BIND.fullmatch(block) for block in blocks]
+    old = not any(found)
+    if old:     # never a mix: a block without its flags is a damaged one
+        found = [_BIND_056.fullmatch(block) for block in blocks]
+    if rest or not all(found):
+        raise ValueError('Hyprland sent a list of shortcuts that cannot be read')
+    return [{'flags': None if old else flags.split(', '), 'modmask': int(modmask), 'submap': submap,
+             'key': f'code:{code}' if code != '0' else key, 'catchall': catchall == 'true',
+             'description': description, 'dispatcher': dispatcher}
+            for flags, modmask, submap, key, code, catchall, description, dispatcher
+            in (match.groups() for match in found)]
 
 
 def ctl(*args, timeout=10, env=None, before_retry=None):
@@ -303,20 +329,32 @@ def cursor_position() -> tuple[int, int]:
     return x, y
 
 
-def windows(timeout=10, *, env=None) -> list[dict]:
+def windows(timeout=10, *, env=None, unmapped=False) -> list[dict]:
+    return rows(json.loads(ctl('clients', '-j', timeout=timeout, env=env)), unmapped)
+
+
+def rows(clients, unmapped=False) -> list[dict]:
+    """The window rows of one `clients -j` reply, with the privacy verdict taken. Pure.
+
+    `unmapped` is for the code that decides what may be compared (#182), never for a reply: it keeps the windows
+    not on screen yet, the full strings, and `by_title`, whether the title alone makes the window private.
+    """
     keys = ('address', 'class', 'title', 'at', 'size', 'monitor', 'floating', 'pinned', 'fullscreen', 'focusHistoryID', 'pid', 'stableId', 'xwayland')
+    cut = None if unmapped else 240
     rows = []
-    clients = json.loads(ctl('clients', '-j', timeout=timeout, env=env))
     if not isinstance(clients, list) or any(not isinstance(row, dict) for row in clients):
         raise ValueError('Hyprland clients response is not a list of windows')
     for w in clients:
-        if not w.get('mapped', True):
+        if not unmapped and not w.get('mapped', True):
             continue
-        row = {k: (w[k][:240] if isinstance(w[k], str) else w[k]) for k in keys if k in w}
+        row = {k: (w[k][:cut] if isinstance(w[k], str) else w[k]) for k in keys if k in w}
         row['workspace'] = (w.get('workspace') or {}).get('name')
         # On the full strings: a private-browsing marker sits at the end of a long title.
         known = isinstance(w.get('class'), str) and isinstance(w.get('title'), str)
         row['private'] = privacy.kind(w['class'], w['title']) if known else privacy.UNKNOWN
+        if unmapped:
+            row['mapped'] = bool(w.get('mapped', True))
+            row['by_title'] = known and bool(privacy.kind('', w['title']))
         if row['private']:
             row['title'] = f'<withheld: {row["private"]}>'
         rows.append(row)

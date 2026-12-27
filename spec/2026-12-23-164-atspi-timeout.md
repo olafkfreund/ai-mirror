@@ -41,8 +41,10 @@ main thread uses libatspi in the server process.
    `a11y.find(..., limit=1, enable=False)` and prints one JSON line with two
    booleans, `found` and `complete`. It returns no node and no note (`find`'s
    notes can hold application names), so no text from the screen leaves it.
+   > 2026-12-25 (#182): three booleans now: `found`, `complete` and `withheld`.
 2. **`watch.py` replaces the probe for `element`** in `wrap`, as it already does
    for `window_title`. `wait.py` and foreground `wait --element` do not change.
+   > 2026-12-25 (#182): `window_title` has no probe of its own in the watch any more, and `wait --element` reports `withheld` too.
 3. **One child per poll.** It is killed when the watch is cancelled or the
    deadline passes, even inside a native call. Every 50 ms the parent checks the
    cancel event and whether `watch.json` still holds this watch, because an MCP
@@ -55,6 +57,8 @@ main thread uses libatspi in the server process.
    match is false. An incomplete lookup, a crash or unreadable output is
    `unavailable`, unless the deadline passed or the watch was cancelled. An
    `absent` watch must never match because its child failed.
+   > 2026-12-25 (#182): a lookup without a match that left something private out is neither: the watch goes on, never
+   > confirms `absent`, and ends as `not_confirmed` with `withheld: true`.
 6. **Existing rules stay.** The observation policy is checked before and after
    each probe. The child inherits the environment, takes its request on stdin so
    the query is not in the process list, and never inherits the MCP stdout. The

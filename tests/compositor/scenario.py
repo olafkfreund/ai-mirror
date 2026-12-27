@@ -1138,12 +1138,15 @@ def check_atspi_revoke(tool, window, child):
         text=True, timeout=3))[1]
     connections = subprocess.check_output(["busctl", f"--address={address}", "--no-pager", "--no-legend",
                                            "list"], text=True, timeout=3)
-    sender, = [name for name, pid, *_ in map(str.split, connections.splitlines())
+    # The child can have more than one connection; the subscriptions are on one of them.
+    senders = [name for name, pid, *_ in map(str.split, connections.splitlines())
                if name.startswith(":") and pid == str(child)]
-    match = f"type='method_call',sender='{sender}',interface='org.a11y.atspi.Registry'"
+    assert senders, f"child {child} is not on the accessibility bus"
     with tempfile.TemporaryFile() as log:
         monitor = subprocess.Popen(["stdbuf", "-oL", "dbus-monitor", "--address", address,
-                                    *(match + f",member='{member}'"
+                                    *(f"type='method_call',sender='{sender}',"
+                                      f"interface='org.a11y.atspi.Registry',member='{member}'"
+                                      for sender in senders
                                       for member in ("RegisterEvent", "DeregisterEvent"))],
                                    stdin=subprocess.DEVNULL, stdout=log)
         try:

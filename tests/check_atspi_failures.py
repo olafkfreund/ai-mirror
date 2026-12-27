@@ -3,6 +3,7 @@
 Run by check_atspi_failures.sh on a private D-Bus. Every scene runs in its own process, because libatspi
 keeps its state per process.
 """
+import gc
 import json
 import os
 from pathlib import Path
@@ -50,6 +51,11 @@ def look(scene_pid):
             out = {'status': status, 'boxes': boxes}
         elif what == 'toolkit':
             out = {'toolkit': [a11y.toolkit(acc) for _, acc, level, *_ in a11y._walk(None, 0, enable=False)]}
+        elif what == 'same':
+            # act() compares these: with an object of its own per look, every action would be refused as stale.
+            first, other = a11y.resolve('0.0.0')[0], a11y.resolve('0.0.1')[0]
+            gc.collect()
+            out = {'same': all(a11y.resolve('0.0.0')[0] == first for _ in range(3)), 'other': first == other}
         else:
             try:
                 a11y.resolve('0.0.0')
@@ -252,6 +258,8 @@ def answers(check):
     check('O6 mask', seen['status'] == 'none', seen)
     seen, _ = run([GOOD], 'resolve')
     check('O6 resolve', seen['code'] is None, seen)
+    seen, _ = run([GOOD], 'same')
+    check('#182 one object per control', seen == {'same': True, 'other': False}, seen)
     hung_bus()
     print('ok   a bus that hangs, is missing or was closed', flush=True)
 

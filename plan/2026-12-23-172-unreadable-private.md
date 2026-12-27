@@ -87,6 +87,7 @@ Approved decisions carried from the spec:
   walk stopped after one. On `unread`, typing, Space, Enter, Delete and Ctrl+D ask.
   After a yes the focus is read again: still `unread` leaves it to the window
   check, a readable one counts as changed and nothing is sent.
+  > 2026-12-25 (#182): `unread` also when the search stops at its time, size or depth limit.
 - **Mask.** `not_checked` unless the failed read belongs to an application whose
   process id is known and has windows, none of them in the captured area. An
   unreadable window, or one placed without a process id, is never "outside".
@@ -105,6 +106,8 @@ Out of scope, with reasons in the spec: failed reads of layers and of the Hyprla
 config (deliberate, documented choices), failed reads that only hide a control,
 typing after a complete search without a focus (#144), an unnamed control in
 `a11y_find`, and applications that lie.
+
+> 2026-12-25 (#182): Hyprland's own list of shortcuts is in scope now. When it cannot be read, shortcuts ask.
 
 ## Done when
 
@@ -160,6 +163,7 @@ exception (spec, "Only the stalled application is affected").
    window, which is wrong advice here. The probe child must still print only two
    booleans, and has to be told that the watch is for `absent`. The tests that
    replace `_walk` need the seventh value.
+   > 2026-12-25 (#182): three booleans now, with `withheld`.
    Skills: none
 3. `src/ai_mirror/a11y.py` `resolve` (:762), `risk_facts` (:801), `focused`
    (:832), `act` (:881), `_read_back` (:1004); `src/ai_mirror/risk.py`

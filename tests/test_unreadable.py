@@ -500,6 +500,9 @@ class Acts(Desk):
         self.assertEqual(text.reads, 0)
 
 
+PRIVATE = {'address': '0xb', 'pid': 100, 'title': '<withheld: a banking or payment page>', 'workspace': '9',
+           'class': 'chrome-paypal.com__-Default', 'at': [5000, 0], 'size': [400, 300],
+           'private': 'a banking or payment page'}
 KEYS = {'type': [{'type': 'type', 'text': 'x'}],
         **{key: [{'type': 'key', 'keys': key.split('+')}] for key in ('SPACE', 'ENTER', 'DELETE', 'CTRL+D')}}
 
@@ -531,12 +534,122 @@ class Input(Desk):
                     self.assertEqual(len(self.asks(key)), 1)
         self.assertEqual(self.asks('type', unattended=('/policy', 'x'))[0][1], True)
 
+    def test_a_process_that_hyprland_keeps_out_of_the_walk_is_still_asked_about(self):
+        # #182: an agent's own read is kept out of it; the gate is not, inside and beside the private window.
+        self.rows = self.rows[:1] + [PRIVATE]
+        self.desk(self.app(Node('push button', 'Delete account', states=('focused',)), title='Summary'))
+        self.assertEqual(len(self.asks('SPACE')), 1)
+        self.assertEqual(a11y.find(role='push button')['nodes'], [])
+        self.desk(self.app(Node('password text', 'Password', states=('focused',)), title='Mail (2)'))
+        self.assertEqual(len(self.asks('type')), 1)
+
     def test_a_complete_search_works_as_before(self):
         self.desk(self.app(Node('entry', 'Subject', states=('focused',))))
         self.assertEqual([key for key in KEYS if self.asks(key)], [])
         # No focus at all: Enter and Delete ask, typing does not (#144).
         self.desk(self.app(Node('entry', 'Subject')))
         self.assertEqual([key for key in KEYS if self.asks(key)], ['ENTER', 'DELETE'])
+
+    # -- #182: a search that stopped at a limit is not "no focus" --------------------------------------
+
+    def timed_out_walk(self, count_failure=False, slow_pid=False):
+        later = other()
+        self.desk(self.app(Node('entry', 'Subject', states=('focused',))), later,
+                  fail={'count': [False, count_failure]})
+        now = [0.]
+        def slow_name():
+            now[0] += 6
+            return later.name
+        def get_pid():
+            now[0] += 6 if slow_pid else 0
+            return later.pid
+        with patch.object(a11y.time, 'monotonic', lambda: now[0]), patch.object(later, 'get_name', slow_name), \
+                patch.object(later, 'get_process_id', get_pid):
+            return a11y.focused(WINDOW)
+
+    def test_unreadable_count_after_timeout_is_unread(self):
+        self.assertTrue(self.timed_out_walk(count_failure=True)['unread'])
+
+    def test_pid_scan_after_timeout_has_a_deadline(self):
+        self.assertTrue(self.timed_out_walk(slow_pid=True)['unread'])
+
+    def test_a_search_that_stopped_at_the_depth_or_size_limit_asks(self):
+        entry = lambda: Node('entry', 'Subject', states=('focused',))
+        rows = lambda: [Node('label', f'Row {i}') for i in range(40)]
+        for label, cap, content, unread in (
+                ('deep', 20000, lambda: [nested(Node('panel', children=[entry()]), 64)], True),
+                ('deep, and a focus above', 20000,
+                 lambda: [entry(), nested(Node('panel', children=[entry()]), 64)], True),
+                ('at the limit, nothing below', 20000, lambda: [nested(entry(), 64)], False),
+                ('many', 20, lambda: [*rows(), entry()], True),
+                ('many, and a focus before', 20, lambda: [entry(), *rows()], True),
+                ('many, and they fit', 43, lambda: [*rows(), entry()], False)):
+            with self.subTest(label=label), patch.object(a11y, 'VISIT_CAP', cap):
+                self.desk(self.app(*content()))
+                self.assertEqual(a11y.focused(WINDOW)['unread'], unread)
+                self.assertEqual(len(self.asks('type')), unread)
+
+    def test_the_size_of_another_application_does_not_count(self):
+        big = Node('application', 'Notes', pid=200, children=[
+            Node('frame', 'Notes', pid=200, children=[Node('label', 'Row', pid=200) for _ in range(40)])])
+        with patch.object(a11y, 'VISIT_CAP', 20):
+            self.desk(big, self.app(Node('entry', 'Subject', states=('focused',))))
+            self.assertEqual(self.asks('type'), [])
+
+    def test_time_that_runs_out_counts_until_this_application_was_searched_to_its_end(self):
+        real, checks, stop_at = a11y._check_budget, [], None
+
+        def check():
+            if a11y._walk_budget.get():
+                checks.append(None)
+                if len(checks) == stop_at:
+                    raise a11y._WalkStopped
+            real()
+
+        def search(stop, *apps):
+            nonlocal stop_at
+            stop_at = stop
+            checks.clear()
+            self.desk(*apps)
+            return a11y.focused(WINDOW)
+
+        mail = lambda: self.app(Node('entry', 'Subject', states=('focused',)), Node('label', 'Last'))
+        self.enterContext(patch.object(a11y, '_check_budget', check))
+        self.assertFalse(search(None, mail())['unread'])
+        alone = len(checks)
+        search(None, mail(), other(), other())
+        total = len(checks)
+        self.assertGreater(total, alone + 5)
+        for stop in range(1, total + 1):
+            with self.subTest(stop=stop):
+                self.assertEqual(search(stop, mail(), other(), other())['unread'], stop <= alone)
+        search(None, other(), mail())
+        for stop in range(1, len(checks) + 1):
+            with self.subTest(stop=stop, first='other'):
+                self.assertTrue(search(stop, other(), mail())['unread'])
+        # One process can register twice, and its second part may have the focus.
+        second = lambda: self.app(Node('push button', 'Delete', states=('focused',)))
+        search(None, mail(), other(), second())
+        for stop in range(1, len(checks) + 1):
+            with self.subTest(stop=stop, last='second part'):
+                self.assertTrue(search(stop, mail(), other(), second())['unread'])
+
+    def test_a_later_application_that_fails_and_uses_up_the_time_does_not_count(self):
+        real, late = a11y.time.monotonic, [0]
+
+        def get_name():
+            late[0] += 6
+            return ''
+
+        self.enterContext(patch.object(a11y.time, 'monotonic', lambda: real() + late[0]))
+        for label, pid, fail, unread in (
+                ('another process', 300, {}, False), ('this process', 100, {}, True),
+                ('no process id', 300, {'pid': ALWAYS}, True)):
+            with self.subTest(label=label):
+                stalled = Node('application', 'Slow', pid=pid, fail={'name': ALWAYS, **fail})
+                stalled.get_name = get_name
+                self.desk(self.app(Node('entry', 'Subject', states=('focused',))), other(), stalled)
+                self.assertEqual(a11y.focused(WINDOW)['unread'], unread)
 
     def test_a_stalled_application_elsewhere_does_not_matter(self):
         stalled = Node('application', 'Slow', pid=300, fail={'name': ALWAYS, 'role': ALWAYS, 'count': ALWAYS})
@@ -569,6 +682,15 @@ class Mask(Desk):
         with patch.object(mask, '_a11y_enabled', return_value=True), patch.object(mask, 'MAX_SECONDS', 5):
             return mask.password_boxes(rect)[1]
 
+    def test_a_password_field_beside_a_window_private_to_hyprland_is_still_found(self):
+        # #182: the capture's check reads a process that an agent's own read is kept out of.
+        self.rows = [self.rows[0], PRIVATE]
+        for title, want in (('Mail', ([(0, 0, 400, 300)], 'hidden')), ('Mail (2)', ([], 'not_checked'))):
+            with self.subTest(title=title):
+                self.desk(self.app(Node('password text', 'Account', bounds=(5, 5, 50, 20)), title=title))
+                with patch.object(mask, '_a11y_enabled', return_value=True), patch.object(mask, 'MAX_SECONDS', 5):
+                    self.assertEqual(mask.password_boxes(self.RECT), want)
+
     def test_password_search_at_the_depth_limit(self):
         for role, depth, status in (('password text', 65, 'not_checked'), ('label', 65, 'not_checked'),
                                     ('password text', 64, 'hidden'), ('label', 64, 'none')):
@@ -592,6 +714,12 @@ class Mask(Desk):
                     app.pid = pid
                     self.desk(app)
                     self.assertEqual(self.status(), 'not_checked')
+
+    def test_a_password_check_that_stopped_at_the_size_limit_is_not_checked(self):
+        for cap, status in ((20, 'not_checked'), (20000, 'none')):
+            with self.subTest(cap=cap), patch.object(a11y, 'VISIT_CAP', cap):
+                self.desk(self.app(*(Node('label', f'Row {i}') for i in range(40))))
+                self.assertEqual(self.status(), status)
 
     def test_o5_each_failed_read_under_the_capture_is_not_checked(self):
         password = lambda **kwargs: Node('password text', 'Account', bounds=(5, 5, 50, 20), **kwargs)

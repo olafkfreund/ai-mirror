@@ -89,15 +89,22 @@ depends on step 1 only because both edit `a11y.py`.
   - Enter (Shift at most) asks in a multi-line field, a terminal, or with unknown focus; not in a single-line
     field, unless that field's name holds a risk word or it is a password field;
   - Enter or Space on a focused button uses the name floor and the dialog rule;
+    > 2026-12-25 (#182): Space also asks, by risky name, on menu items, check boxes, radio buttons and switches. The key
+    > Space is refused when the focus may have moved earlier in the batch. Keypad Enter and line feed count as Enter.
   - `SHIFT+DELETE` always asks; plain `DELETE` asks when the focus is not a text field;
   - close: `CTRL+W`, `CTRL+Q`, `ALT+F4`, and every Hyprland bind whose command closes a window or ends the
     session, from the bind index (`src/ai_mirror/index.py:222-250`);
+    > 2026-12-25 (#182): Hyprland's own list of shortcuts is read too, and the system and power menus ask. A list that cannot
+    > be read counts as unknown, not as empty.
   - send: `CTRL+ENTER` and `ALT+S`;
   - keys held by `modifiers`, `key_down` and `key_up` are followed through the batch. A key left down at the
     end of a batch is remembered until the grant ends.
+    > 2026-12-25 (#182): `modifiers` accepts only Ctrl, Shift, Alt and Super. While another key is held from an earlier batch,
+    > every batch must name its window. While Space or Enter is held, other keys are refused.
 - **Password rule.** `set_text` on a password field, and `type` while one has focus, ask.
 - **Never asks:** reads, `focus`, pointer moves, scrolls, pixel clicks. Pixel clicks are documented as not
   covered.
+  > 2026-12-25 (#182): a click or a scroll does ask when a Hyprland shortcut on it closes a window or ends the session.
 - **The question.** 30 seconds. Deny is the default. No off switch and no "allow for this grant". One question
   per batch, with up to three reasons. A no or a lapse raises the new code `declined` and keeps the grant.
 - **Unattended servers** never show the dialog: a risky action is refused at once with `declined`.
@@ -136,6 +143,8 @@ depends on step 1 only because both edit `a11y.py`.
   the batch's own `key_up` for it is harmless. For the same reason only carried modifiers count when a combo
   is judged; the key of a combo is always one the batch itself presses. On a no nothing is sent and the set
   stays empty.
+  > 2026-12-25 (#182): a carried ordinary key counts too: the batch must name its window, Space is refused, and Enter and a
+  > typed space ask.
 - **One request at a time, both ways.** An ask refuses with `busy` while a playback request is pending, and a
   playback request refuses with `busy` while an ask exists. Both checks run under `locked('control')`.
 - **The answer slot.** `ask.json` is the one slot, and it stays taken from the request until **its own waiter
@@ -405,6 +414,8 @@ safe: an ask it cannot show lapses and denies.
 - Step 7: `rule` is `name`, `dialog` or `password` from `a11y_act`, and `input` from `input`; the role is `unknown` and the name empty when the focus cannot be read.
 - Step 7: dialog labels are read at any depth, at most 200 nodes, still cut at 500 characters.
 - Step 7: close binds are picked by label or command word (close, kill, exit, quit, logout, shutdown, reboot, poweroff), erring toward asking.
+  > 2026-12-25 (#182): more wordings ask, and so do the system menu, the power menu and the power panel, by label. The power key
+  > always asks.
 - Step 7: re-pressed modifier lines carry the first action's owner index, so partial-delivery counts stay in range.
 - Step 8: `tests/test_confirm_wiring.py` changes too: its regex pinned the IPC handler to one function.
 - Step 8: doctor reports a separate `ask` field (`supported`, `unsupported`, `unknown`, with `ask_reason`) beside the unchanged `status`; an overlay that answers without `ask` is `unsupported`; when the launcher check is `unverified` no kinds query is made.
@@ -417,6 +428,8 @@ safe: an ask it cannot show lapses and denies.
 - Step 8, after the review: only Quickshell's "Function not found" counts as an old overlay; any other failed call makes doctor report `unknown`.
 - Step 7, owner's decision after the review fix (option 1, 2026-12-17): when the focused element can be read on neither side of the question, a yes is held to the window check alone, so agents can still press Enter in terminals without accessibility; readable on only one side is still `wrong_target`.
 - Steps 4-5, after the Claude diff review: names are folded before matching (NFKC, invisible characters removed, casefold, accents stripped, lookalike letters mapped), using Freefall's `_INVISIBLE` and `_LOOKALIKES` (MIT, credited in NOTICE) beyond the constants step 4 named. Enter is judged by the focus rule with any modifiers, Ctrl+M and Ctrl+J count as Enter, Ctrl+D asks in a terminal, typing with Ctrl, Alt or Meta held asks, and a close combo (now with Ctrl+F4) asks whenever it is a subset of the held keys.
+  > 2026-12-25 (#182): this matching stays for the built-in combos and the owner's files. A shortcut from Hyprland's own list
+  > needs exactly its modifiers, unless it has `ignore_mods`.
 
 ## Evidence
 

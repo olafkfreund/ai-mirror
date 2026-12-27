@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from ai_mirror import control, guard, host
 from ai_mirror.input import encode
 
-from test_invariants import Base, FakeHelper, grant
+from test_invariants import REAL_BINDS, Base, FakeHelper, grant
 
 WINDOW = '0xa1'
 LAYERS = {'DP-1': {'levels': {'2': [{'address': '0xb1', 'namespace': 'bar', 'x': 0, 'y': 0, 'w': 9, 'h': 9, 'pid': 1}]}}}
@@ -162,6 +162,30 @@ class Fallback(Compositor):
         with patch.object(host, 'resolve', lambda timeout: order.append('resolve')):
             out = host.ctl('layers', '-j', before_retry=lambda: order.append('before_retry'))
         self.assertEqual((out, order, len(calls)), ('{}', ['resolve', 'before_retry'], 2))
+
+
+class Binds(Compositor):
+    ROW = ('bind\n\tflags: {}\n\tmodmask: 64\n\tsubmap: \n\tkey: {}\n\tkeycode: {}\n\tcatchall: false\n'
+           '\tdescription: Close window\n\tdispatcher: HL.Dispatcher(close)\n\targ: 1\n\n')
+
+    def test_the_whole_list_comes_from_the_named_instance_without_a_process(self):
+        # As large as p620's 768 kB, and the environment of a long-running server names an old instance (#182).
+        requests = self.serve({'binds': self.ROW.format('locked, ignore_mods', 'W', 0) * 5000
+                               + self.ROW.format('', 'SUPER + code:201', 201)}, 'granted_sig')
+        self.no_spawn()
+        rows = REAL_BINDS('granted_sig')
+        self.assertEqual((len(rows), requests), (5001, ['binds']))
+        self.assertEqual(rows[0]['flags'], ['locked', 'ignore_mods'])
+        self.assertEqual((rows[0]['key'], rows[-1]['key'], rows[-1]['modmask']), ('W', 'code:201', 64))
+        with self.assertRaises(FileNotFoundError):
+            REAL_BINDS('test_sig')
+
+    def test_no_reply_and_a_silent_compositor_are_errors(self):
+        self.serve({'binds': ''}, 'closed_sig')
+        self.serve({'binds': None}, 'silent_sig')
+        for signature in ('closed_sig', 'silent_sig', None):
+            with self.subTest(signature=signature), self.assertRaises(OSError):
+                REAL_BINDS(signature, timeout=0.1)
 
 
 class InputPath(Compositor):

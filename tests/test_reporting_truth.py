@@ -367,16 +367,16 @@ class ReadBack(unittest.TestCase):
     def _act(self, action, text=None, after_text='x', after_role='entry', **kw):
         from unittest.mock import MagicMock, patch
         from ai_mirror import a11y
-        before, after = MagicMock(), MagicMock()
-        before.get_role_name.return_value = 'entry'
-        after.get_role_name.return_value = after_role
-        after.get_text_iface().get_text.return_value = after_text
-        iface = before.get_action_iface()
+        acc = MagicMock()
+        acc.get_role_name.return_value = 'entry'
+        acc.get_text_iface().get_text.return_value = after_text
+        iface = acc.get_action_iface()
         iface.get_n_actions.return_value = 1
         iface.get_action_name.return_value = 'press'
-        resolved = iter([(before, None)] + [(after, None)] * 50)
-        with patch.object(a11y, 'resolve', side_effect=lambda n: next(resolved)), \
-                patch.object(a11y, '_write', lambda seam, call: True):
+        def write(seam, call):
+            acc.get_role_name.return_value = after_role
+            return True
+        with patch.object(a11y, 'resolve', return_value=(acc, None)), patch.object(a11y, '_write', write):
             return a11y.act('1.0.0', action, text, timeout=0.1, **kw)
 
     def test_set_text_mismatch_is_not_confirmed_and_truncated(self):
@@ -651,7 +651,8 @@ class ValueRows(unittest.TestCase):
         acc = self._acc(self._value(4.0))
         acc.get_role_name.return_value = 'filler'
         acc.get_name.return_value = ''
-        with patch.object(a11y, '_walk', return_value=iter([('1.0.0', acc, 2, None, None, None, 'filler')])):
+        with patch.object(a11y, '_walk', return_value=iter([('1.0.0', acc, 2, None, None, None, 'filler')])), \
+                patch.object(a11y.HostVerdict, 'late', return_value={}):
             nodes = a11y.tree()['nodes']
         self.assertEqual([n['id'] for n in nodes], ['1.0.0'])
 
@@ -683,10 +684,11 @@ class SetValue(Base):
         reads = iter(read)
 
         def default_resolve(node_id):
-            seen = next(reads, read[-1] if read else None)
+            seen = next(reads, read[-1] if read else before.get_value_iface().get_current_value())
             if seen is None:
                 raise MirrorError('stale_node', 'gone')
-            return self._acc(current=seen), None
+            before.get_value_iface().get_current_value.return_value = seen
+            return before, None
         calls = iter([(before, None)])
 
         def first_then_reads(node_id):
@@ -896,28 +898,51 @@ class Select(Base):
 
     def test_a_stale_container_on_the_first_probe_is_not_yet(self):
         sel = self._sel()
+        item = self._acc()
         calls = {'n': 0}
 
         def nodes(i):
             if i == '1.0.3':
                 calls['n'] += 1
                 return None if calls['n'] == 2 else self._acc(sel=sel)  # _select, probe 1
-            return self._acc()
+            return item
         out, _ = self._run(nodes=nodes, states=lambda i, wrote: ['selected'] if wrote else [])
         self.assertEqual((out['changed'], calls['n']), (True, 3))
 
     def test_a_vanished_item_is_not_confirmed(self):
         sel = self._sel()
+        item = self._acc()
         seen = {'n': 0}
 
         def nodes(i):
             if i == '1.0.3.2':
                 seen['n'] += 1
-                return self._acc() if seen['n'] <= 2 else None
+                return item if seen['n'] <= 2 else None
             return self._acc(sel=sel)
         with self.assertRaises(MirrorError) as c:
             self._run(nodes=nodes)
         self.assertEqual(c.exception.code, 'not_confirmed')
+
+    def test_a_window_that_turned_private_after_the_last_look_gives_no_states(self):
+        from unittest.mock import patch
+        from ai_mirror import a11y
+        sel, polled = self._sel(), []
+        item = self._acc()
+        sel.is_child_selected.side_effect = lambda i: False
+        poll = a11y._poll_readback
+
+        def nodes(i):
+            if polled:
+                raise MirrorError('sensitive', 'now a private window')
+            return self._acc(sel=sel) if i == '1.0.3' else item
+
+        def polling(*args):
+            result = poll(*args)
+            polled.append(result)
+            return result
+        with patch.object(a11y, '_poll_readback', polling), self.assertRaises(MirrorError) as c:
+            self._run(nodes=nodes, states=lambda i, wrote: ['focused'])
+        self.assertEqual((c.exception.code, c.exception.details), ('unavailable', {'delivered': True}))
 
     def test_a_refused_write_is_unavailable(self):
         sel = self._sel(select=False)
@@ -927,13 +952,14 @@ class Select(Base):
 
     def test_a_failed_read_back_says_it_was_delivered(self):
         sel = self._sel()
+        item = self._acc()
         seen = {'n': 0}
 
         def nodes(i):
             seen['n'] += 1
             if seen['n'] > 3:
                 raise MirrorError('sensitive', 'now inside a password manager')
-            return self._acc(sel=sel)
+            return self._acc(sel=sel) if i == '1.0.3' else item
         with self.assertRaises(MirrorError) as c:
             self._run(nodes=nodes)
         self.assertEqual(c.exception.code, 'unavailable')

@@ -23,7 +23,8 @@ from pathlib import Path
 
 # `o.bind("SUPER + ALT + N", "nixarchy packages", "omarchy-shell ...")`. The
 # config already pairs a key with a human label and a command, which is why it
-# beats `hyprctl binds`: that returns thousands of rows with neither.
+# beats `hyprctl binds`: that returns thousands of rows without the command.
+# The gate reads that list itself (`host.binds`); its rows never enter `keys()` (#182).
 #
 # A regex over the whole call is not enough. Real binds also take a Lua
 # function where the command goes, and build their key by concatenation:
@@ -332,6 +333,8 @@ def nav() -> dict:
     return {
         'apps': strategy,
         'truncated': bool(tree.get('truncated')),
+        # Applications that could not be read are missing from `apps`, not without accessibility.
+        **({'unreadable': tree['unreadable']} if tree.get('unreadable') else {}),
         # Stated rather than derived: it is the rule that matters, and it holds
         # even when no panel happens to be open at this instant.
         'shell': 'keyboard',

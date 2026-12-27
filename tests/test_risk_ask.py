@@ -345,6 +345,7 @@ class Gate(Base):
 
     def setUp(self):
         super().setUp()
+        self.enterContext(patch.object(a11y.host, 'windows', return_value=[]))
         self.generation = grant()['generation']
         dialog = Acc('dialog', 'Delete 12 files?', children=[
             Acc('label', 'This cannot be undone.'),
