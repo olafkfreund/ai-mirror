@@ -272,6 +272,47 @@ class A11yConfirm(Base):
             self._run_act(rec, timeout=0.06, recheck=lambda: self._checked(rec))
         self.assertEqual(err.exception.code, 'not_confirmed')
 
+    def test_click_that_removes_or_replaces_its_control_is_delivered(self):
+        frame = self.atspi.get_desktop(0)._children[0]._children[0]
+        ack = {'ok': True, 'node': '0.0.0', 'action': 'click', 'delivered': True}
+        for listener, event in ((False, False), (True, False), (True, True)):
+            for replaced in (False, True):
+                with self.subTest(listener=listener, event=event, replaced=replaced):
+                    rec = FakeRecorder(available=listener)
+                    frame._children = [self.button]
+
+                    def click(_):
+                        frame._children = [self.password] if replaced else []
+                        if event:
+                            rec.emit({'kind': 'name', 'pid': self.PID, 'window': '0.0',
+                                      'name': 'private label'})
+                        return True
+
+                    self.on_do = click
+                    out = self._run_act(rec, timeout=0)
+                    expected = ack.copy()
+                    if event:
+                        expected.update(verified=None, observed={'kind': 'name', 'where': 'window'})
+                    self.assertEqual(out, expected)
+
+    def test_click_that_makes_its_window_private_withholds_details(self):
+        frame = self.atspi.get_desktop(0)._children[0]._children[0]
+        for listener in (False, True):
+            with self.subTest(listener=listener):
+                frame._name = 'Prefs'
+                rec = FakeRecorder(available=listener)
+
+                def click(_):
+                    frame._name = 'Bank 4417'
+                    self._checked(rec)
+                    return True
+
+                self.on_do = click
+                with self.assertRaises(MirrorError) as caught:
+                    self._run_act(rec, timeout=0)
+                self.assertEqual((caught.exception.code, caught.exception.details), ('unavailable', {'delivered': True}))
+                self.assertNotIn('4417', str(caught.exception))
+
     def test_event_result_rechecks_privacy_after_reading_states(self):
         rec = FakeRecorder()
         self.on_do = lambda _: self._checked(rec) or True

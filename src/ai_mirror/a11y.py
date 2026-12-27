@@ -1431,16 +1431,19 @@ def _poll_readback(probe, timeout):
 
 
 def _still_open(acc, node_id, action, *, delivered=True):
-    """Only publish observations while their object is still accessible at this path."""
+    """A delivered named action can close its own target. Only then return False."""
     try:
         if resolve(node_id)[0] != acc:
             raise MirrorError('stale_node', 'the element changed')
     except MirrorError as exc:
         if not delivered:
             raise
+        if exc.code == 'stale_node' and action not in ('set_text', 'focus', 'set_value', 'select'):
+            return False
         code = 'not_confirmed' if exc.code == 'stale_node' else 'unavailable'
         raise MirrorError(code, f'the {action} was delivered, but its target could not be checked; '
                                 'do not repeat it -- observe first', {'delivered': True}) from None
+    return True
 
 
 def _states_now(acc, node_id, role, Atspi):
@@ -1456,8 +1459,8 @@ def _states_now(acc, node_id, role, Atspi):
 def _can_publish(acc, node_id, action, result, observe):
     if not observe():
         return False
-    if result['result'] != 'unavailable':
-        _still_open(acc, node_id, action)
+    if result['result'] != 'unavailable' and not _still_open(acc, node_id, action):
+        return False
     return observe()
 
 
@@ -1494,19 +1497,25 @@ def _read_back(acc, node_id, action, text, role, states_before, Atspi, timeout, 
         if not atspi_events.RECORDER.current(cursor):
             return ack  # revoked or policy changed while waiting: deliver nothing observed
         states_after = _states_now(acc, node_id, role, Atspi)
-        _still_open(acc, node_id, action)
+        still_open = _still_open(acc, node_id, action)
         if not observe() or not atspi_events.RECORDER.current(cursor):
             return ack
         if row is None:
+            if not still_open:
+                return ack
             raise MirrorError('not_confirmed',
                               f'the {action} was delivered, but no effect was observed; '
                               'do not repeat it -- observe first',
                               {'states_after': states_after, 'delivered': True})
         where = next(w for w, m in ranked if m(row))
-        return {'ok': True, 'node': node_id, 'action': action,
-                # Other activity in the same window may not be this action's doing: observed, not verified.
-                'verified': True if where != 'window' else None,
-                'observed': {'kind': row['kind'], 'where': where},
+        # Only the fixed event kind and its scope can outlive the control.
+        if row['kind'] not in atspi_events.KINDS.values():
+            return ack
+        event = {'verified': True if where != 'window' else None,
+                 'observed': {'kind': row['kind'], 'where': where}}
+        if not still_open:
+            return ack | event
+        return {'ok': True, 'node': node_id, 'action': action, **event,
                 'states_before': states_before, 'states_after': states_after,
                 'waited_ms': int((time.monotonic() - started) * 1000)}
     after = got = states_after = None
