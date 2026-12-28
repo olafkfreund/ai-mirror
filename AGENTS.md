@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guide for AI agents working **on** or **with** ai-mirror. `CLAUDE.md` is a symlink to this file.
+Guide for AI agents **installing**, **using** or **changing** ai-mirror. `CLAUDE.md` is a symlink to this file.
 
 ## What this is
 
@@ -8,6 +8,114 @@ A NixOS/Nixarchy tool that lets an MCP agent control the user's **real** Hyprlan
 (screens, keyboard, mouse, windows, clipboard, AT-SPI accessibility), with a red bar indicator
 and a kill switch. There is no sandbox: correctness of the ownership gate is the safety model.
 An earlier sandboxed design (nested desktops for Arch/Omarchy) was removed in 2.0.
+
+## Install and configure it on a system
+
+For an agent told to "install and configure this". To change the code instead, skip to
+[Code map](#code-map). You need no checkout: the user's own flake fetches this repository.
+
+**Rules**
+
+- Ask before each rebuild, login-session restart, commit or push. Show the diff first, and use
+  the rebuild command the user's configuration already uses.
+- Never answer a control request yourself (`ai-mirror control confirm` or `arm`). The person at
+  the desktop answers, also in the test below.
+- Sound, microphone, speech, browser reading, SSH control and login copying are off by default. Name
+  them, and turn one on only when the user asks for it. `remote.unattended`, `audio.microphone` and `testDesktop`
+  give away the most: explain them first.
+
+**1. Check the system.** Stop and tell the user when one of these fails; there is no other installer.
+
+- `hyprctl version`: a running Hyprland, 0.56 or later, configured in Lua
+  (`~/.config/hypr/hyprland.lua`). GNOME, KDE and `hyprland.conf` setups are not supported.
+- `uname -m`: `x86_64`. The `aarch64` packages evaluate, but nobody has verified them at runtime.
+- Nix with flakes, and Home Manager. Find the flake (`/etc/nixos`, `~/.config/nixos`,
+  `~/.config/home-manager`, or ask) and where this user's Home Manager modules are listed.
+- `ai-mirror status`: if it answers, it is already installed. Continue at step 3.
+- Nixarchy or plain Hyprland: Nixarchy when the flake imports
+  `inputs.nixarchy.homeManagerModules.nixarchy`. Step 3 differs.
+
+**2. Add the module.** In the flake:
+
+```nix
+inputs.ai-mirror.url = "github:olafkfreund/ai-mirror";
+```
+
+In the user's Home Manager configuration:
+
+```nix
+{ inputs, ... }: {
+  imports = [ inputs.ai-mirror.homeManagerModules.default ];
+  programs.ai-mirror.enable = true;
+}
+```
+
+`inputs` must reach that module: `extraSpecialArgs = { inherit inputs; };` in
+`homeManagerConfiguration`, or `home-manager.extraSpecialArgs` when Home Manager runs inside NixOS.
+Do not add `inputs.nixpkgs.follows`: the package is tested with its own pinned nixpkgs.
+In a git repository, `git add` new files or the flake does not see them. Build first, then ask to
+switch.
+
+**3. Load the kill switch.** The module writes `~/.config/hypr/ai-mirror-binds.lua` but nothing loads
+it. Add one line; if the file is a link into `/nix/store`, edit its source in the configuration.
+
+| Desktop | File | Line |
+|---|---|---|
+| Nixarchy | `~/.config/hypr/bindings.lua` | `pcall(require, "hypr.ai-mirror-binds")` |
+| Plain Hyprland | `~/.config/hypr/hyprland.lua` | `require("ai-mirror-binds")` |
+
+Then start the part that draws the indicator and the consent dialog. Without it every request
+lapses after 30 seconds.
+
+- Nixarchy: `omarchy plugin enable olafkfreund.ai-mirror --section right`
+- Plain Hyprland: it starts with Hyprland. For the session that is already running, have the user
+  run `ai-mirror-overlay` in a terminal once.
+
+**4. Connect the agent.** For every project of this user:
+
+```sh
+claude mcp add --scope user ai-mirror -- ai-mirror mcp
+codex mcp add ai-mirror -- ai-mirror mcp
+```
+
+Run the line of the client the user has. Any other MCP client: a stdio server with command
+`ai-mirror` and arguments `["mcp"]`. If the user manages MCP servers in Nix, add it there instead.
+The tools appear in the client's next session, not in this one.
+
+**5. Configure.** All under `programs.ai-mirror`; each change needs a rebuild.
+
+| Option | Default | What it does |
+|---|---|---|
+| `integration` | `"auto"` | `"nixarchy"` or `"hyprland"` when auto picks wrong |
+| `killSwitch` | `"SUPER + SHIFT + ESCAPE"` | Stops agent control; check it is free |
+| `preview.key` | `"SUPER + SHIFT + P"` | Toggles the live preview; `null` for no key |
+| `a11y.enable` | `true` | Lets agents find buttons and fields by name |
+| `ocr.languages` | `[ "eng" ]` | More Tesseract languages, such as `"deu"` |
+| `browser.enable` | `false` | [Reading one Chromium tab](docs/usage.md#reading-one-chromium-tab) |
+| `audio.enable` | `false` | [Desktop sound samples](docs/usage.md#desktop-playback-samples), after consent |
+| `audio.microphone.enable` | `false` | [The microphone](docs/usage.md#microphone); it hears the room. Needs `audio.enable` |
+| `speech.enable`, `speech.voice` | `false`, `null` | [Speaks aloud](docs/usage.md#speech) with a local voice |
+| `remote.unattended.enable` | `false` | [Control over SSH with nobody there](docs/usage.md#unattended-ssh-control) |
+| `testDesktop.*` | off | [Copies the user's logins](docs/usage.md#logins-for-a-test-desktop) into a test VM |
+
+**6. Verify**, from a terminal inside the desktop session:
+
+1. `ai-mirror doctor`: `ok` is `true` and `missing` is empty. `confirmation_helper.status` is
+   `matching`; `mismatch` after an upgrade means the overlay is old and must be restarted.
+2. `hyprctl configerrors` prints nothing, and `hyprctl binds | grep -A8 "key: ESCAPE"` shows the
+   kill switch.
+3. Tell the user a dialog will appear, then run `ai-mirror control agent`. They allow it, the
+   indicator turns red, and they press the kill switch. `ai-mirror status` then says
+   `"owner": "off"`.
+
+Last, tell the user to log out and back in, so applications pick up the accessibility settings
+(Chromium and Electron also need `--force-renderer-accessibility`). Report what you changed, what you
+verified and what is left for them. When a check fails, read
+[Troubleshooting](docs/usage.md#troubleshooting).
+
+**Undo:** `ai-mirror control off`, remove the MCP server from the client
+(`claude mcp remove --scope user ai-mirror`), the line of step 3 and the module, then rebuild. On
+Nixarchy, run `omarchy plugin disable olafkfreund.ai-mirror` first.
 
 ## Using it (MCP)
 
