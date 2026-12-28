@@ -135,7 +135,11 @@ flowchart LR
 
 ## Install
 
-ai-mirror is a flake with a Home Manager module for Nixarchy and a standalone Hyprland integration under runtime verification.
+To let an agent do it, tell it:
+
+> Install and configure https://github.com/olafkfreund/ai-mirror on this system. Follow its AGENTS.md.
+
+By hand: ai-mirror is a flake with a Home Manager module for Nixarchy and a standalone Hyprland integration under runtime verification.
 
 ```nix
 # your system flake
