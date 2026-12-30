@@ -23,7 +23,7 @@ An agent asks for control and you answer in a dialog. While it works, a red fram
 | Also new | What it does | Since |
 | --- | --- | --- |
 | Live preview | Shows the window the agent works in on another workspace. Needs Hyprland 0.57 | 5.0 |
-| `watch` | Waits up to 30 minutes until something on the screen appears or goes away, then notifies you | 5.1 |
+| `watch` | Waits up to 30 minutes until something on the screen appears or goes away, such as a progress window | 5.1 |
 | `point` | Shows you where something is, without clicking | 5.1 |
 | `ocr` | Reads text in windows that accessibility cannot see | 4.0 |
 | `confirm` | Checks that a key press or click had its effect | 4.0 |

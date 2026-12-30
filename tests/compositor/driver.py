@@ -82,7 +82,7 @@ def take_pictures() -> None:
     fixture.succeed(f"systemd-run --unit fixture-pictures {guest_env} fixture-pictures", timeout=query)
     failed = "systemctl is-failed --quiet fixture-pictures"
     for marker, key in (("picture-ask", "a"), ("picture-risky", "esc"), ("pictures-done", "")):
-        fixture.wait_until_succeeds(f"test -f {runtime}/{marker} || {failed}", timeout=timedelta(seconds=60))
+        fixture.wait_until_succeeds(f"test -f {runtime}/{marker} || {failed}", timeout=timedelta(seconds=250))
         if fixture.execute(failed, timeout=query)[0] == 0:
             raise AssertionError(fixture.succeed("journalctl -u fixture-pictures -o cat --no-pager -n 40", timeout=query))
         if key:

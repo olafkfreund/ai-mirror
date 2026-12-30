@@ -157,10 +157,12 @@ def take():
     asked.join(20)
     assert reply.get("code") == "declined", reply
 
-    # Beside the window Hyprland draws the person's own cursor, as ai-mirror restores it during a handoff.
-    call("input", generation=generation, actions=[{"type": "move", "x": 6, "y": 420}])
     call("control", mode="handoff", reason="type the code from your phone", limit=60)
     wait_for(lambda: layer("omarchy-ai-mirror-handoff"), "the handoff card")
+    # ai-mirror has put the person's cursor back; Hyprland draws it at the next movement, here beside the window.
+    time.sleep(2)
+    moved = subprocess.check_output(["hyprctl", "dispatch", "hl.dsp.cursor.move({ x = 8, y = 420 })"], text=True, timeout=5)
+    assert moved.strip() == "ok", moved
     owner_view("handoff")
     subprocess.run(["ai-mirror", "control", "off"], check=True, timeout=5, stdout=subprocess.DEVNULL)
     form_app.terminate()

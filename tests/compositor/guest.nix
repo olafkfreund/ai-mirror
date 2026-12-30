@@ -230,7 +230,7 @@ pkgs.testers.runNixOSTest {
         mkdir -p "$XDG_CONFIG_HOME/ai-mirror"
         touch "$XDG_CONFIG_HOME/ai-mirror/unattended-enabled"
         if [[ -f /run/fixture-pictures ]]; then
-          export XCURSOR_PATH="$XCURSOR_PATH:${cursor}/share/icons" XCURSOR_SIZE=32
+          export XCURSOR_PATH="$XCURSOR_PATH:${cursor}/share/icons" XCURSOR_SIZE=32 XCURSOR_THEME=Adwaita
         fi
         layout=/etc/ai-mirror-fixture/layout.lua
         if [[ -f /run/fixture-layout.lua ]]; then layout=/run/fixture-layout.lua; fi
