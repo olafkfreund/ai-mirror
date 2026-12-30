@@ -34,8 +34,8 @@ and control is gone — including any key the agent was holding down.
   Finding the fields is best effort: [the limits](docs/usage.md#password-fields-in-captures). *5.0*
 - **It hands over to you** for a password, a CAPTCHA or a decision, and goes on when you give control back. *5.0*
 - **A live preview** shows the window the agent works in on another workspace. It needs Hyprland 0.57. *5.0*
-- **It waits for slow things**: `watch` tells you when a build or download is done, for up to 30 minutes. `point` shows
-  you where something is without clicking. *5.1*
+- **It waits for slow things**: `watch` looks for up to 30 minutes until something on the screen appears or
+  goes away, such as a progress window, and you get a notification. `point` shows you where something is. *5.1*
 - **It reads what accessibility cannot see** with `ocr`, and it can check that an action worked. *4.0*
 - **It can listen and speak**, only if you turn that on: samples of the desktop's sound (*4.0*), the microphone and a
   local voice (*5.1*).
