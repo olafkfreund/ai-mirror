@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 import ai_mirror
 from ai_mirror import cli, mcp
+from ai_mirror.input import needs_window
 
 ROOT = Path(__file__).resolve().parents[1]
 USING = re.search(r'^## Using it$(.+?)^## ', (ROOT / 'AGENTS.md').read_text(), re.M | re.S).group(1)
@@ -55,16 +56,23 @@ class Guide(unittest.TestCase):
                            for title in re.findall(r'^#+ (.+?)\s*$', text, re.M)]
                 self.assertIn(heading, ['', *anchors])
 
+    def names_its_window(self, actions, window):
+        self.assertTrue(window or not needs_window(actions or []), 'refused: typing must name its window')
+
     def test_every_example_call_is_valid(self):
         for line in block('text'):
             name, arguments = line.split(' ', 1)
             with self.subTest(line=line):
-                mcp.validate(name, json.loads(arguments))
+                arguments = json.loads(arguments)
+                mcp.validate(name, arguments)
+                self.names_its_window(arguments.get('actions'), arguments.get('window'))
 
     def test_every_shell_example_parses(self):
         for line in block('sh'):
             with self.subTest(line=line):
-                cli.build_parser().parse_args(shlex.split(line)[1:])
+                args = cli.build_parser().parse_args(shlex.split(line)[1:])
+                if args.op == 'input':
+                    self.names_its_window(args.actions, args.window)
 
     def test_every_tool_in_the_table_exists(self):
         table = USING.split('### Which tool')[1].split('### ')[0]

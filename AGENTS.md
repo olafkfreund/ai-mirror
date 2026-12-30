@@ -19,7 +19,7 @@ For an agent told to "install and configure this". To change the code instead, s
 
 **Rules**
 
-- Ask before each switch to a new configuration, login-session restart, commit or push. Show the diff first, and use
+- Ask before each rebuild, login-session restart, commit or push. Show the diff first, and use
   the rebuild command the user's configuration already uses.
 - Never answer a control request yourself (`ai-mirror control confirm` or `arm`). The person at
   the desktop answers, also in the test below.
@@ -57,8 +57,8 @@ In the user's Home Manager configuration:
 `inputs` must reach that module: `extraSpecialArgs = { inherit inputs; };` in
 `homeManagerConfiguration`, or `home-manager.extraSpecialArgs` when Home Manager runs inside NixOS.
 Do not add `inputs.nixpkgs.follows`: the package is tested with its own pinned nixpkgs.
-In a git repository, `git add` new files or the flake does not see them. Build first, then ask to
-switch.
+In a git repository, `git add` new files or the flake does not see them. Ask, build without
+switching, then switch.
 
 **3. Load the kill switch.** The module writes `~/.config/hypr/ai-mirror-binds.lua` but nothing loads
 it. Add one line; if the file is a link into `/nix/store`, edit its source in the configuration.
@@ -148,11 +148,12 @@ Use the MCP tools (step 4 above). Without them, use the [CLI](#from-a-shell).
 ### The loop
 
 1. **Look around.** `index` lists this machine's shortcuts, panels and known traps; `windows` lists the open windows.
-   Looking needs no control, unless the person restricted it (`observation_denied`).
+   These two need no control, unless the person restricted looking (`observation_denied`). `terminal_read`,
+   `browser_read` and `screenshot` with `compare` always need it.
 2. **Ask for control** with `control`, then poll `status` until `owner` is `agent`. `off` means no, or no answer within
    30 seconds: stop and say so.
-3. **Take the `generation`** from the latest answer. Every action needs it, or a screenshot's `frame`, which carries it.
-   It changes with every handover.
+3. **Take the `generation`** from the latest answer. Every action needs it, and it changes with every handover. Only
+   `input` also takes a screenshot's `frame` instead, which carries it.
 4. **Find the target**, cheapest first: `a11y_find` for a button or field by name, `ocr` for text in a window that
    `a11y_find` cannot see, `screenshot` when you need the picture.
 5. **Act once**, then **check that it worked**: `confirm` in the same `input`, or `wait` afterwards.
@@ -213,21 +214,28 @@ the user turned them on (step 5 above).
 | An error with `delivered` and `of` | Part of it arrived. Look before you continue, or you type the first part twice. |
 | `observation_denied` | The person limited looking. Ask them; do not look for a way around it. |
 
-Sending, deleting, paying, signing in, closing a window and Enter in a terminal ask the person first, even while you have
-control. Do not split or disguise an action to avoid the question. Private windows and password fields are hidden or
-withheld: a missing result there does not prove that something is absent.
+**The program does not ask about everything.** For controls and shortcuts it recognizes (Send, Delete, Pay, Enter in a
+terminal), it asks the person first. It does not ask about a click at a position, or when `window` closes a window. So
+before anything that sends, deletes, pays, publishes, signs in or loses work, ask the user yourself unless they
+already told you to do exactly that. Never split or disguise an action to avoid the question.
+
+**A picture can show secrets.** Hiding password fields is best effort: even `password_fields: hidden` does not mean all
+were found. Do not save or share a capture without looking at what is in it. Private windows are withheld, so a missing
+result does not prove that something is absent.
 
 ### From a shell
 
-The same tools with JSON output. Ask first; the person answers in the dialog.
+Most tools have a command that prints JSON (`index` needs `--json`). `events`, `browser_read` and starting a `watch` exist
+only over MCP. `ai-mirror control agent` opens the same dialog; the person answers it.
 
 ```sh
-ai-mirror index --find screenshot
+ai-mirror index --json --find screenshot
 ai-mirror control agent
 ai-mirror status
 ai-mirror a11y-find --name Save --role "push button"
-ai-mirror input --generation 7 '[{"type":"key","keys":["SUPER","RETURN"]}]'
-ai-mirror wait --window-class firefox --timeout 15
+ai-mirror windows
+ai-mirror input --generation 7 --window 0x55d1 '[{"type":"key","keys":["CTRL","L"]}]'
+ai-mirror screenshot --window 0x55d1 --out page.png
 ai-mirror control off
 ```
 
