@@ -117,14 +117,11 @@ Item {
     killKey: root.killKey
   }
 
-  FileView {
+  StateFile {
     id: audioFile
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/audio.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
-      try { root.audio = JSON.parse(String(text() || "")) } catch (e) { root.audio = null }
+    onFresh: body => {
+      try { root.audio = JSON.parse(body) } catch (e) { root.audio = null }
     }
     onLoadFailed: root.audio = null
   }
@@ -142,14 +139,11 @@ Item {
   readonly property bool speaking: agent && speech !== null && speech.generation === controlState.generation
                                    && speech.phase === "playing" && now < speech.expires
 
-  FileView {
+  StateFile {
     id: speechFile
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/speech.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
-      try { root.speech = JSON.parse(String(text() || "")) } catch (e) { root.speech = null }
+    onFresh: body => {
+      try { root.speech = JSON.parse(body) } catch (e) { root.speech = null }
     }
     onLoadFailed: root.speech = null
   }
@@ -164,14 +158,11 @@ Item {
     }
   }
 
-  FileView {
+  StateFile {
     id: askFile
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/ask.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
-      try { root.ask = JSON.parse(String(text() || "")) } catch (e) { root.ask = null }
+    onFresh: body => {
+      try { root.ask = JSON.parse(body) } catch (e) { root.ask = null }
     }
     onLoadFailed: root.ask = null
   }
@@ -194,15 +185,12 @@ Item {
   property var watch: null
   readonly property bool watching: watch !== null && watch.phase === "watching" && now < watch.expires_at
 
-  FileView {
+  StateFile {
     id: watchFile
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/watch.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
+    onFresh: body => {
       root.now = Date.now() / 1000
-      try { root.watch = JSON.parse(String(text() || "")) } catch (e) { root.watch = null }
+      try { root.watch = JSON.parse(body) } catch (e) { root.watch = null }
     }
     onLoadFailed: root.watch = null
   }
@@ -222,14 +210,11 @@ Item {
     onTriggered: root.now = Date.now() / 1000
   }
 
-  FileView {
+  StateFile {
     id: targetFile
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/target.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
-      try { root.readTarget(JSON.parse(String(text() || ""))) } catch (e) { root.readTarget(null) }
+    onFresh: body => {
+      try { root.readTarget(JSON.parse(body)) } catch (e) { root.readTarget(null) }
     }
     onLoadFailed: root.readTarget(null)
   }
@@ -247,14 +232,11 @@ Item {
     onTriggered: targetFile.reload()
   }
 
-  FileView {
+  StateFile {
     id: pointFile
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/point.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
-      try { root.readPoint(JSON.parse(String(text() || ""))) } catch (e) { root.readPoint(null) }
+    onFresh: body => {
+      try { root.readPoint(JSON.parse(body)) } catch (e) { root.readPoint(null) }
     }
     onLoadFailed: root.readPoint(null)
   }
@@ -272,14 +254,11 @@ Item {
     onTriggered: pointFile.reload()
   }
 
-  FileView {
+  StateFile {
     id: file
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/state.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
-      try { root.readState(JSON.parse(String(text() || ""))) } catch (e) { root.readState(null) }
+    onFresh: body => {
+      try { root.readState(JSON.parse(body)) } catch (e) { root.readState(null) }
     }
     onLoadFailed: root.readState(null)
   }

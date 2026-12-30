@@ -141,7 +141,7 @@
           ai-mirror-overlay = pkgs.runCommand "ai-mirror-overlay-${version}" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
             config=$out/share/ai-mirror
             mkdir -p "$config" $out/bin
-            cp ${plugin}/{Standalone.qml,AgentOverlay.qml,AgentConfirmDialog.qml,AgentAppearance.qml,AgentCommand.qml,ConfirmKeys.js,PreviewView.qml,PreviewRule.js} "$config"
+            cp ${plugin}/{Standalone.qml,AgentOverlay.qml,AgentConfirmDialog.qml,AgentAppearance.qml,AgentCommand.qml,StateFile.qml,ConfirmKeys.js,PreviewView.qml,PreviewRule.js} "$config"
             makeWrapper ${lib.getExe pkgs.quickshell} $out/bin/ai-mirror-overlay \
               --add-flags "--no-duplicate --path $config/Standalone.qml"
             ${licenceFiles}
@@ -507,6 +507,11 @@
           node --test tests/test_confirm_keys.mjs tests/test_preview_rule.mjs
           touch $out
         '';
+        state-file = pkgs.runCommand "ai-mirror-state-file" { nativeBuildInputs = [ pkgs.python3 pkgs.quickshell ]; } ''
+          python3 ${./tests/check_state_file.py} ${plugin}/StateFile.qml
+          touch $out
+        '';
+
         overlay-load = pkgs.runCommand "ai-mirror-overlay-load" {
           nativeBuildInputs = [ pkgs.sway-unwrapped ];
         } ''

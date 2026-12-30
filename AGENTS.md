@@ -274,6 +274,7 @@ Everything else is in [docs/usage.md](docs/usage.md): [every tool](docs/usage.md
 | `plugin/ConfirmKeys.js` | The dialog's key rule as one pure function, `decide(state, key, modifiers, autoRepeat)`; tested by `tests/test_confirm_keys.mjs` (`node --test`) |
 | `cursor/` | Agent cursor art + xcursorgen configs; built into `packages.cursor`, no `Inherits` (#78) |
 | `plugin/AgentOverlay.qml` | Owns the one confirm dialog, switches the cursor theme, and draws the always-mapped frame |
+| `plugin/StateFile.qml` | Reads one state file for the overlay and the bar; hands over each new text once. Checked by `tests/check_state_file.py` |
 | `plugin/Overlay.qml`, `plugin/Standalone.qml` | Nixarchy theme adapter and standalone Quickshell host for the shared overlay |
 | `plugin/` | Omarchy bar widget: `FileView` on the state file, click asks for control; `@ai-mirror@` substituted by Nix |
 | `flake.nix` | `packages.{ai-mirror,ai-mirror-input,plugin,cursor}`, `homeManagerModules.default`, `checks`, `devShells` |
@@ -339,6 +340,8 @@ Everything else is in [docs/usage.md](docs/usage.md): [every tool](docs/usage.md
 - Every absolute pointer coordinate goes through `input.point` as a signed global integer.
   Layout checks reject points outside active outputs before translating to helper coordinates.
 - The plugin directory contains no symlinks (Nixarchy's validator rejects them).
+- **The overlay reads state files only through `StateFile.qml`.** Quickshell's watcher can miss the second of two quick
+  replacements. A plain `FileView` could leave the red frame or a request unseen (#189).
 - **The frame surface is always mapped.** Only its border follows the owner. A frame that maps at
   the grant is a new surface to `_refuse_new_surfaces` and refuses all typing (#78).
 

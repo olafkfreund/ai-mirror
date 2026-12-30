@@ -38,17 +38,14 @@ BarWidget {
   AgentCommand { id: observationCommand }
   AgentCommand { id: previewCommand }
 
-  FileView {
+  StateFile {
     id: observationFile
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/observation.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
+    onFresh: body => {
       root.observationMissing = false
       root.observationMode = "paused"
       try {
-        const policy = JSON.parse(String(text()))
+        const policy = JSON.parse(body)
         const modes = ["normal", "grant-only"]
         if (policy && Number.isInteger(policy.revision) && policy.revision > 0
             && modes.includes(policy.resume_mode)
@@ -68,13 +65,10 @@ BarWidget {
     onTriggered: observationFile.reload()
   }
 
-  FileView {
+  StateFile {
     id: looks
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/watching"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.lastLook = parseFloat(String(text() || "0")) || 0
+    onFresh: body => root.lastLook = parseFloat(body) || 0
     onLoadFailed: root.lastLook = 0
   }
   Timer {
@@ -84,14 +78,11 @@ BarWidget {
     onTriggered: root.now = Date.now() / 1000
   }
 
-  FileView {
+  StateFile {
     id: file
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/state.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
-      try { root.state = JSON.parse(String(text() || "")) } catch (e) { root.state = null }
+    onFresh: body => {
+      try { root.state = JSON.parse(body) } catch (e) { root.state = null }
     }
     onLoadFailed: root.state = null
   }

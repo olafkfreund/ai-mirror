@@ -146,6 +146,9 @@ def take():
     shot = call("screenshot", window=form, image=False)
     assert shot["password_fields"] == "hidden", shot
     enlarge(shot["path"], "password")
+    shot = call("screenshot", window=form, marks=True, image=False)
+    assert len(shot["marks"]) >= 6, shot
+    enlarge(shot["path"], "marks")
 
     delete = call("a11y_find", name="Delete account")["nodes"][0]
     reply = {}
