@@ -24,8 +24,9 @@ and control is gone — including any key the agent was holding down.
   <img src="assets/new-handoff.png" alt="A card at the top says: The agent asks you to type the code from your phone. Press A to give control back, Esc to end it." width="49%"><br>
   <img src="assets/new-password.png" alt="A form as the agent sees it, with a black box over the password" width="49%">
   <img src="assets/new-control.png" alt="A red frame around the screen, the text AI agent in control, and a cursor labelled Agent" width="49%"><br>
+  <img src="assets/new-marks.png" alt="The form as the agent sees it, with a number, e1 to e6, on fields and buttons" width="49%"><br>
   <sub>Taken in a test VM with invented data. Top: a question before a risky button, and a handoff to you.
-  Bottom: what the agent gets when a password is on screen, and what you see while it works.</sub>
+  Middle: what the agent gets when a password is on screen, and what you see while it works. Bottom: numbered click targets.</sub>
 </p>
 
 - **It asks before a risky action** it recognizes, such as Send, Delete or Pay. This is a heuristic:
@@ -35,6 +36,7 @@ and control is gone — including any key the agent was holding down.
   password managers, are blacked out or the capture is refused. You cannot add your own yet. *5.0*
 - **It hands over to you** for a password, a CAPTCHA or a decision, and goes on when you give control back. *5.0*
 - **A live preview** shows the window the agent works in on another workspace. It needs Hyprland 0.57. *5.0*
+- **It numbers what can be clicked** in a screenshot (`marks`), so the agent aims at "e5" and not at a guess. *5.0*
 - **It waits for slow things**: `watch` looks for up to 30 minutes until something on the screen appears or
   goes away, such as a progress window. `point` shows you where something is. *5.1*
 - **It reads what accessibility cannot see** with `ocr`, and it can check that an action worked. *4.0*

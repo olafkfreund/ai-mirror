@@ -57,6 +57,9 @@ def _rect(img, rect):
     return w, h, max(0,x), max(0,y), min(w,x+rw), min(h,y+rh)
 
 
+_MARGIN = 3
+
+
 def fill(img, rect):
     w,h,x0,y0,x1,y1 = _rect(img, rect)
     out = bytearray(img)
@@ -74,13 +77,15 @@ def outline(img, rect, width=2):
 
 
 def label(img, x, y, text):
+    """White digits in a black box, with a margin: digits at the edge would merge with a light window (#188)."""
     w, h = _size(img)
     for ch in text:
         if ch not in _FONT:
             raise ValueError("label supports e and digits")
     if not text:
         return bytes(img)
-    out = bytearray(fill(img, (x, y, len(text) * 12 - 3, 15)))
+    out = bytearray(fill(img, (x, y, len(text) * 12 - 3 + 2 * _MARGIN, 15 + 2 * _MARGIN)))
+    x, y = x + _MARGIN, y + _MARGIN
     for n, ch in enumerate(text):
         for row, bits in enumerate(_FONT[ch]):
             for col in range(3):

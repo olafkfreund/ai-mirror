@@ -73,8 +73,8 @@ and the text in them are invented. Take them again after a change to a dialog or
         nix run .#compositor-check -- --pictures /tmp/pictures
 
 `/tmp/pictures/SOURCE` then lists the commit, the size in pixels and the bytes of each picture. Look at every picture
-before you copy it to `assets/`. `new-password.png` is a part of the image the agent gets, at twice its size; the
-others show what the person sees. The form switches to the "Agent" cursor by itself, because the guest has no desktop
+before you copy it to `assets/`. `new-password.png` and `new-marks.png` are a part of the image the agent gets, at
+twice its size; the others show what the person sees. The form switches to the "Agent" cursor by itself, because the guest has no desktop
 settings through which ai-mirror could do it.
 
 There is no picture of the live preview: the guest's Hyprland 0.56 does not draw a window on a hidden workspace.

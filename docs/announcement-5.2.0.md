@@ -20,6 +20,10 @@ An agent asks for control and you answer in a dialog. While it works, a red fram
 
 ![A card says: The agent asks you to type the code from your phone](https://raw.githubusercontent.com/olafkfreund/ai-mirror/v5.2.0/assets/new-handoff.png)
 
+**It numbers what can be clicked.** The agent can ask for a picture with a number on the fields and buttons it finds, and aim at "e5" instead of guessing a position. (5.0)
+
+![A form with a number, e1 to e6, on fields and buttons](https://raw.githubusercontent.com/olafkfreund/ai-mirror/v5.2.0/assets/new-marks.png)
+
 | Also new | What it does | Since |
 | --- | --- | --- |
 | Live preview | Shows the window the agent works in on another workspace. Needs Hyprland 0.57 | 5.0 |

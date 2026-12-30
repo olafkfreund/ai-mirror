@@ -39,15 +39,12 @@ Item {
     onTriggered: root.now = Date.now() / 1000
   }
 
-  FileView {
+  StateFile {
     id: overlayFile
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/ai-mirror/overlay.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
+    onFresh: body => {
       root.overlayLoaded = true
-      try { root.hidden = JSON.parse(String(text()))?.preview_hidden === true }
+      try { root.hidden = JSON.parse(body)?.preview_hidden === true }
       catch (e) { root.hidden = false }
     }
     onLoadFailed: {

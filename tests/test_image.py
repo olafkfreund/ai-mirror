@@ -98,7 +98,7 @@ class ImageTests(unittest.TestCase):
                 image.to_png(make(*dimensions))
 
     def test_label_white_on_black_box(self):
-        img = make(30, 20, b"\xff" * (30 * 20 * 3))
+        img = make(30, 25, b"\xff" * (30 * 25 * 3))
         out = image.label(img, 2, 2, "e1")
 
         def px(x, y):
@@ -106,11 +106,15 @@ class ImageTests(unittest.TestCase):
             return out[off:off + 3]
 
         # 'e' top-left (1 bit) is white; hollow middle (0 bit) and inter-glyph gap are black.
-        self.assertEqual(px(2, 2), b"\xff\xff\xff")
-        self.assertEqual(px(6, 6), b"\x00\x00\x00")
-        self.assertEqual(px(11, 3), b"\x00\x00\x00")
+        self.assertEqual(px(5, 5), b"\xff\xff\xff")
+        self.assertEqual(px(9, 9), b"\x00\x00\x00")
+        self.assertEqual(px(14, 6), b"\x00\x00\x00")
+        # A black margin on every side keeps the digits readable on a light window (#188).
+        box = [px(x, y) for y in range(2, 23) for x in range(2, 29)
+               if x < 5 or x >= 26 or y < 5 or y >= 20]
+        self.assertEqual(set(box), {b"\x00\x00\x00"})
         # Outside the label box remains white.
-        self.assertEqual(px(0, 0), b"\xff\xff\xff")
+        self.assertEqual({px(1, 1), px(29, 10), px(10, 23)}, {b"\xff\xff\xff"})
         with self.assertRaises(ValueError):
             image.label(img, 0, 0, "a")
 
