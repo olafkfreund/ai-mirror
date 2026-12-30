@@ -1,6 +1,6 @@
 """ai-mirror — let an AI agent drive your Hyprland desktop, with a kill switch."""
 
-__version__ = "5.1.0"
+__version__ = "5.2.0"
 
 
 def guide(root=None):

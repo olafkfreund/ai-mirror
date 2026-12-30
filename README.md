@@ -6,7 +6,8 @@ ai-mirror is a small MCP server and Omarchy bar plugin for [Nixarchy](https://gi
 (Omarchy on NixOS, Hyprland). It gives Claude Code, Codex, Gemini CLI, opencode or any other
 local MCP client eyes and hands on your real session: screenshots of any monitor, a full
 keyboard and mouse, window management, the clipboard, and the accessibility tree of your apps.
-While it is in control, a red mark sits in your top bar. Click it, or press **Super + Shift + Esc**,
+Plain Hyprland works too. While an agent is in control, a red frame surrounds your screen and, on
+Nixarchy, a red mark sits in your top bar. Click the mark, or press **Super + Shift + Esc**,
 and control is gone — including any key the agent was holding down.
 
 <p>
@@ -16,7 +17,35 @@ and control is gone — including any key the agent was holding down.
   <sub>Off — a dim mark. Click it to hand control to your agent, click again to take it back.</sub>
 </p>
 
+## New since 3.1
+
+<p>
+  <img src="assets/new-risky.png" alt="A dialog asks: Let the agent do this? button: Delete account. Deny or Allow." width="49%">
+  <img src="assets/new-handoff.png" alt="A card at the top says: The agent asks you to type the code from your phone. Press A to give control back, Esc to end it." width="49%"><br>
+  <img src="assets/new-password.png" alt="A form as the agent sees it, with a black box over the password" width="49%">
+  <img src="assets/new-control.png" alt="A red frame around the screen, the text AI agent in control, and a cursor labelled Agent" width="49%"><br>
+  <sub>Taken in a test VM with invented data. Top: a question before a risky button, and a handoff to you.
+  Bottom: what the agent gets when a password is on screen, and what you see while it works.</sub>
+</p>
+
+- **It asks before a risky action** it recognizes, such as Send, Delete or Pay. This is a heuristic:
+  [what it does not cover](docs/usage.md#what-the-check-does-not-cover). *5.0*
+- **Password fields it finds are blacked out** in the agent's captures. Finding them is best effort:
+  [the limits](docs/usage.md#password-fields-in-captures). Windows it recognizes as private from a built-in list, such as
+  password managers, are blacked out or the capture is refused. You cannot add your own yet. *5.0*
+- **It hands over to you** for a password, a CAPTCHA or a decision, and goes on when you give control back. *5.0*
+- **A live preview** shows the window the agent works in on another workspace. It needs Hyprland 0.57. *5.0*
+- **It waits for slow things**: `watch` looks for up to 30 minutes until something on the screen appears or
+  goes away, such as a progress window. `point` shows you where something is. *5.1*
+- **It reads what accessibility cannot see** with `ocr`, and it can check that an action worked. *4.0*
+- **It can listen and speak**, only if you turn that on: samples of the desktop's sound (*4.0*), the microphone and a
+  local voice (*5.1*).
+- **Agents get a guide** for installing, configuring and using it: [AGENTS.md](AGENTS.md), also installed with the
+  program. *5.2*
+
 ## See it work
+
+These recordings are from September and October 2026, before most of the features above.
 
 [![Five minutes of an agent driving a real nixarchy desktop](assets/demo-poster.jpg)](https://github.com/olafkfreund/ai-mirror/releases/download/demo-2026-09-18/nixarchy-desktop-showcase.mp4)
 
@@ -58,11 +87,12 @@ desktops keep the agent away from the apps and sessions you actually need it to 
 missing is the simple, honest version: **the agent uses the same desktop you do, in the open,
 under a switch you control.**
 
-ai-mirror is that, with three rules:
+ai-mirror is that, with four rules:
 
-1. **Yours to give.** An agent asks; a dialog on your desktop is the only thing that says yes.
-   Nothing it can call answers that dialog.
-2. **Visible.** Control is either on or off, and when it is on the bar shows it.
+1. **Yours to give.** An agent asks, and you answer in a dialog on your desktop. None of ai-mirror's tools can
+   answer it. An agent that also has a shell under your account could, like any program you run.
+   [Unattended SSH control](docs/usage.md#unattended-ssh-control) skips the dialog; it is off until you set it up and arm it.
+2. **Visible.** Control is either on or off. When it is on, a red frame and an "Agent" cursor show it.
 3. **Instantly revocable.** One keypress or click wins over anything the agent is doing, mid-action.
 4. **Cheap to observe.** Agents read windows and accessibility trees first and only take
    screenshots when pixels matter — scaled, cropped, and mapped back to exact coordinates for them.
@@ -74,16 +104,19 @@ ai-mirror is that, with three rules:
 
 | | Tools |
 |---|---|
-| **See** | `screenshot` any monitor, all monitors or a zoomed region · `windows` (titles, classes, geometry) · `status` |
+| **See** | `screenshot` a monitor, all monitors, one window or a zoomed region, with numbered click targets (`marks`) or compared with the last capture of that window (`compare`) · `ocr` reads text in the picture · `windows` (titles, classes, geometry) · `terminal_read` for a Herdr pane · `browser_read` for one Chromium tab (opt-in) |
 | **Act** | `input`: move, click (1–3×), drag along a path, scroll, type any Unicode, key combos, hold keys or buttons, shift-click / ctrl-drag via `modifiers` |
 | **Manage** | `window`: focus, close, float, center, fullscreen / maximize, move to workspace, resize · `launch` installed apps by desktop-entry ID · `clipboard` read/write |
 | **Understand** | `a11y_tree` / `a11y_find` list buttons, fields and links by role and name · `a11y_act` clicks, fills, sets sliders and picks list items **without the pointer**, and reads values, text and selections back |
-| **Switch** | `control` on/off — the agent *asks*, you allow or deny in a dialog, and you can always take it away |
+| **Know the machine** | `index`: shortcuts, panels, apps and known traps · `shell_state`: what the bar and its panels show |
+| **Check and wait** | `confirm` inside `input` · `wait` up to 30 seconds · `watch` up to 30 minutes · `events` since the last look |
+| **Work with you** | `point` at something without clicking · `control` with `handoff` when it needs you · `speak`, `audio_listen`, `microphone_listen` (each opt-in) |
+| **Switch** | `control` on/off — the agent *asks*, you allow or deny in a dialog, and you can always take it away · `status` |
 
 Example requests:
 
 - *"Take control, open my Grafana tab in Firefox and tell me why the p620 CPU graph spiked this morning."*
-- *"In the Bitwarden desktop app, find the entry for the NAS and copy the username to the clipboard."*
+- *"In the open invoice, find the order number and copy it to the clipboard."*
 - *"Walk through the printer setup dialog with the defaults, then give control back."*
 - *"Arrange Slack on workspace 3, the terminal full-screen on DP-1, and Firefox maximised on DP-2."*
 
@@ -143,7 +176,7 @@ To let an agent use an installed ai-mirror, tell it:
 
 > Use ai-mirror for this. Read the guide that `ai-mirror --help` names first.
 
-By hand: ai-mirror is a flake with a Home Manager module for Nixarchy and a standalone Hyprland integration under runtime verification.
+By hand: ai-mirror is a flake with a Home Manager module for Nixarchy and for plain Hyprland. It needs Hyprland 0.56 or later on `x86_64`.
 
 ```nix
 # your system flake

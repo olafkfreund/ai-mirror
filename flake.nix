@@ -8,7 +8,7 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       inherit (pkgs) lib;
-      version = "5.1.0";
+      version = "5.2.0";
       pythonFor = packages: packages.python3.withPackages (p: [ p.pygobject3 ]);
 
       # English ships by default. The Home Manager option adds languages per installation.
@@ -242,7 +242,7 @@
           '';
         };
 
-      compositor-test = import ./tests/compositor/guest.nix { inherit pkgs ai-mirror plugin unattendedLauncher; };
+      compositor-test = import ./tests/compositor/guest.nix { inherit pkgs ai-mirror plugin cursor unattendedLauncher; };
       compositor-check = pkgs.writeShellApplication {
         name = "compositor-check";
         inheritPath = false;
@@ -263,6 +263,7 @@
           layout=
           shell=
           diagnostics=
+          pictures=
           while [[ $# != 0 ]]; do
             case "$1" in
               --check-isolation) mode=1; shift ;;
@@ -279,8 +280,19 @@
                 [[ $# -gt 1 && -d $2 ]] || { echo "--diagnostics needs an existing directory" >&2; exit 2; }
                 diagnostics=$(realpath -- "$2")
                 shift 2 ;;
+              --pictures)
+                [[ $# -gt 1 && -d $2 ]] || { echo "--pictures needs an existing directory" >&2; exit 2; }
+                pictures=$(realpath -- "$2")
+                mode=1
+                shell=Standalone.qml
+                layout=${pkgs.runCommand "ai-mirror-pictures.lua" { } ''
+                  sed -e 's/mode = "800x600@60", position = "0x0"/mode = "1280x720@60", position = "0x0"/' \
+                      -e 's/disable_splash_rendering = true/&, background_color = "rgb(2b3a4d)"/' \
+                      ${./tests/compositor/hyprland.lua} > $out
+                ''}
+                shift 2 ;;
               *)
-                echo "usage: compositor-check [--preflight|--check-isolation] [--layout FILE] [--shell ENTRY.qml] [--diagnostics DIR]" >&2
+                echo "usage: compositor-check [--preflight|--check-isolation] [--layout FILE] [--shell ENTRY.qml] [--diagnostics DIR] [--pictures DIR]" >&2
                 exit 2 ;;
             esac
           done
@@ -308,9 +320,17 @@
           result=0
           env -i PATH="$PATH" HOME="$work" TMPDIR="$work" AI_MIRROR_ISOLATION_ONLY="$mode" \
             AI_MIRROR_FIXTURE_LAYOUT="$layout" AI_MIRROR_FIXTURE_SHELL="$shell" \
+            AI_MIRROR_PICTURES="''${pictures:+1}" \
             ${lib.getExe compositor-test.driver} -o "$work" || result=$?
           if [[ $result != 0 && -n $diagnostics && -f $work/failure.png ]]; then
             cp -- "$work/failure.png" "$diagnostics/failure.png"
+          fi
+          if [[ $result == 0 && -n $pictures ]]; then
+            cp -- "$work"/pictures/new-*.png "$pictures/"
+            { echo "ai-mirror ${version} ${self.rev or self.dirtyRev or "unknown"}, compositor-check guest"
+              cd "$work/pictures" && for picture in new-*.png; do
+                echo "$picture $(od -An -j16 -N8 -tu4 --endian=big "$picture" | tr -s ' ' | cut -d ' ' -f 2- | tr ' ' x) px, $(stat -c %s "$picture") bytes"
+              done; } > "$pictures/SOURCE"
           fi
           exit "$result"
         '';
