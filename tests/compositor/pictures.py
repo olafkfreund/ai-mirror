@@ -157,9 +157,8 @@ def take():
     asked.join(20)
     assert reply.get("code") == "declined", reply
 
-    (root / "agent-cursor").unlink()
-    time.sleep(0.5)
-    call("input", generation=generation, actions=[{"type": "move", "x": x + w // 2, "y": y + h // 2}])
+    # Beside the window Hyprland draws the person's own cursor, as ai-mirror restores it during a handoff.
+    call("input", generation=generation, actions=[{"type": "move", "x": 6, "y": 420}])
     call("control", mode="handoff", reason="type the code from your phone", limit=60)
     wait_for(lambda: layer("omarchy-ai-mirror-handoff"), "the handoff card")
     owner_view("handoff")
