@@ -25,7 +25,9 @@ let
       ]
     }
     export GDK_BACKEND=wayland
-    export XCURSOR_PATH=${pkgs.adwaita-icon-theme}/share/icons:${cursor}/share/icons
+    if [[ -f /run/fixture-pictures ]]; then
+      export XCURSOR_PATH=${pkgs.adwaita-icon-theme}/share/icons:${cursor}/share/icons
+    fi
     export PYTHONPATH=${ai-mirror}/lib
     exec ${
       pkgs.python3.withPackages (p: [ p.pygobject3 ])

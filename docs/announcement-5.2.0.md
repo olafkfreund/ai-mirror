@@ -12,7 +12,7 @@ An agent asks for control and you answer in a dialog. While it works, a red fram
 
 ![A dialog asks: Let the agent do this? button: Delete account](https://raw.githubusercontent.com/olafkfreund/ai-mirror/v5.2.0/assets/new-risky.png)
 
-**Passwords are blacked out.** The agent gets a picture with a black box over each password field that ai-mirror finds. Windows you mark as private are withheld. (5.0)
+**Passwords are blacked out.** The agent gets a picture with a black box over each password field that ai-mirror finds. Windows it recognizes as private, such as password managers, are blacked out or not captured at all. (5.0)
 
 ![A form with a black box over the password](https://raw.githubusercontent.com/olafkfreund/ai-mirror/v5.2.0/assets/new-password.png)
 
@@ -33,7 +33,7 @@ An agent asks for control and you answer in a dialog. While it works, a red fram
 
 ## Let your agent set it up
 
-On nixarchy ai-mirror is already installed, and no agent is connected to it. To connect Claude Code, Codex and opencode, set this and rebuild:
+On nixarchy ai-mirror is already installed, and by default no agent is connected to it. This connects Claude Code, Codex and opencode, and also Pi if you have it enabled. Set it and rebuild:
 
 ```nix
 programs.nixarchy.aiMirror.mcp = true;
@@ -51,13 +51,13 @@ Then, in a new session:
 Use ai-mirror for this. Read the guide that `ai-mirror --help` names first.
 ```
 
-After an update from an older version, run `omarchy-restart-shell` once, so that the dialog matches the program. `ai-mirror doctor` tells you if it does not.
+After an update, run `ai-mirror doctor`. If `confirmation_helper` says `mismatch`, the dialog is still the old one: on nixarchy run `omarchy-restart-shell`, on plain Hyprland restart `ai-mirror-overlay`.
 
 ## Before you try it
 
 - **There is no sandbox.** While an agent has control, it can do what you can do. Turn it on for a task, watch it, and turn it off.
 - **The question before a risky action is a heuristic.** It does not see a click at a position, for example. [What it does not cover](https://github.com/olafkfreund/ai-mirror/blob/v5.2.0/docs/usage.md#what-the-check-does-not-cover)
-- **Blacking out passwords is best effort.** Some applications do not say where their password fields are. [The limits](https://github.com/olafkfreund/ai-mirror/blob/v5.2.0/docs/usage.md#password-fields-in-captures)
+- **Blacking out passwords is best effort.** Some applications do not say where their password fields are, and the list of private windows is built in. [The limits](https://github.com/olafkfreund/ai-mirror/blob/v5.2.0/docs/usage.md#password-fields-in-captures)
 - It needs Hyprland 0.56 or later on `x86_64`.
 
 The pictures come from a test VM, and the data in them is invented.

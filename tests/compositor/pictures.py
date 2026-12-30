@@ -11,8 +11,9 @@ import threading
 import time
 from pathlib import Path
 
-root = Path(os.environ["XDG_RUNTIME_DIR"])
-assert root == Path("/run/ai-mirror-fixture") and Path("/run/fixture-pictures").exists(), "guest only"
+root = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+if root != Path("/run/ai-mirror-fixture") or not Path("/run/fixture-pictures").exists():
+    sys.exit("pictures.py runs only in the compositor-check guest")
 out = root / "pictures"
 
 

@@ -30,8 +30,9 @@ and control is gone — including any key the agent was holding down.
 
 - **It asks before a risky action** it recognizes, such as Send, Delete or Pay. This is a heuristic:
   [what it does not cover](docs/usage.md#what-the-check-does-not-cover). *5.0*
-- **Password fields it finds are blacked out** in the agent's captures, and windows you mark as private are withheld.
-  Finding the fields is best effort: [the limits](docs/usage.md#password-fields-in-captures). *5.0*
+- **Password fields it finds are blacked out** in the agent's captures. Finding them is best effort:
+  [the limits](docs/usage.md#password-fields-in-captures). Windows it recognizes as private from a built-in list, such as
+  password managers, are blacked out or the capture is refused. You cannot add your own yet. *5.0*
 - **It hands over to you** for a password, a CAPTCHA or a decision, and goes on when you give control back. *5.0*
 - **A live preview** shows the window the agent works in on another workspace. It needs Hyprland 0.57. *5.0*
 - **It waits for slow things**: `watch` looks for up to 30 minutes until something on the screen appears or
@@ -44,7 +45,7 @@ and control is gone — including any key the agent was holding down.
 
 ## See it work
 
-These recordings are from September 2026, before the features above.
+These recordings are from September and October 2026, before most of the features above.
 
 [![Five minutes of an agent driving a real nixarchy desktop](assets/demo-poster.jpg)](https://github.com/olafkfreund/ai-mirror/releases/download/demo-2026-09-18/nixarchy-desktop-showcase.mp4)
 
@@ -103,7 +104,7 @@ ai-mirror is that, with four rules:
 
 | | Tools |
 |---|---|
-| **See** | `screenshot` a monitor, all monitors, one window or a zoomed region, with numbered click targets (`marks`) or only what changed (`compare`) · `ocr` reads text in the picture · `windows` (titles, classes, geometry) · `terminal_read` for a Herdr pane · `browser_read` for one Chromium tab (opt-in) |
+| **See** | `screenshot` a monitor, all monitors, one window or a zoomed region, with numbered click targets (`marks`) or compared with the last capture of that window (`compare`) · `ocr` reads text in the picture · `windows` (titles, classes, geometry) · `terminal_read` for a Herdr pane · `browser_read` for one Chromium tab (opt-in) |
 | **Act** | `input`: move, click (1–3×), drag along a path, scroll, type any Unicode, key combos, hold keys or buttons, shift-click / ctrl-drag via `modifiers` |
 | **Manage** | `window`: focus, close, float, center, fullscreen / maximize, move to workspace, resize · `launch` installed apps by desktop-entry ID · `clipboard` read/write |
 | **Understand** | `a11y_tree` / `a11y_find` list buttons, fields and links by role and name · `a11y_act` clicks, fills, sets sliders and picks list items **without the pointer**, and reads values, text and selections back |
@@ -115,7 +116,7 @@ ai-mirror is that, with four rules:
 Example requests:
 
 - *"Take control, open my Grafana tab in Firefox and tell me why the p620 CPU graph spiked this morning."*
-- *"In the Bitwarden desktop app, find the entry for the NAS and copy the username to the clipboard."*
+- *"In the open invoice, find the order number and copy it to the clipboard."*
 - *"Walk through the printer setup dialog with the defaults, then give control back."*
 - *"Arrange Slack on workspace 3, the terminal full-screen on DP-1, and Firefox maximised on DP-2."*
 
