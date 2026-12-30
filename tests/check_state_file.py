@@ -18,16 +18,16 @@ ShellRoot {
     id: file
     property int loads: 0
     path: Quickshell.env("STATE")
-    watchChanges: Quickshell.env("WATCH") === "1"
-    settleMs: Number(Quickshell.env("SETTLE"))
+OVERRIDES
     onLoaded: {
       loads += 1
       console.log("SAW load " + loads + ".")
-      if (loads === 1) Qt.callLater(fileChanged)   // one notification; then nothing but the second read can follow
+      STEPS
     }
     onFresh: body => console.log("SAW fresh " + body + ".")
     onLoadFailed: console.log("SAW failed.")
   }
+  FileView { id: writer; path: Quickshell.env("STATE"); preload: false; blockWrites: true; atomicWrites: true }
   IpcHandler {
     target: "test"
     function changed(): void { file.fileChanged() }
@@ -35,20 +35,37 @@ ShellRoot {
 }
 '''
 
+# One notification after the first load. B is written while its read of A completes, and nobody is told: only the
+# second read can deliver it.
+MISSED = {'OVERRIDES': 'watchChanges: false',
+          'STEPS': 'if (loads === 1) Qt.callLater(fileChanged); if (loads === 2) writer.setText("B")'}
+PACKAGED = {'OVERRIDES': '', 'STEPS': ''}
+
 
 class Shell:
-    def __init__(self, component, watch, settle):
+    def __init__(self, component, variant):
         self.dir = Path(tempfile.mkdtemp())
         self.state = self.dir / 'state.json'
         shutil.copy(component, self.dir / 'StateFile.qml')
-        (self.dir / 'shell.qml').write_text(SHELL)
+        text = SHELL
+        for name, value in variant.items():
+            text = text.replace(name, value)
+        (self.dir / 'shell.qml').write_text(text)
         self.write('A')
         self.env = {'PATH': os.environ['PATH'], 'HOME': str(self.dir), 'XDG_RUNTIME_DIR': str(self.dir),
-                    'QT_QPA_PLATFORM': 'offscreen', 'STATE': str(self.state), 'WATCH': watch, 'SETTLE': str(settle)}
+                    'QT_QPA_PLATFORM': 'offscreen', 'STATE': str(self.state)}
         self.process = subprocess.Popen(['quickshell', '-p', str(self.dir / 'shell.qml')], env=self.env, text=True,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.seen, self.log = queue.Queue(), []
         threading.Thread(target=self._read, daemon=True).start()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.process.kill()
+        self.process.wait()
+        shutil.rmtree(self.dir, ignore_errors=True)
 
     def _read(self):
         for line in self.process.stdout:
@@ -77,33 +94,29 @@ class Shell:
 
 
 def missed_notification(component):
-    shell = Shell(component, watch='0', settle=4000)
-    # The first load, then the one notified read. Both see A, and A is handed over once.
-    first = sorted(shell.next(60) for _ in range(3))
-    assert first == ['fresh A', 'load 1', 'load 2'], (first, shell.log)
-    shell.write('B')  # nobody is told
-    assert sorted(shell.next() or 'nothing' for _ in range(2)) == ['fresh B', 'load 3'], shell.log
-    shell.changed()
-    shell.expect('load 4', 'load 5')  # the same text twice: nothing is handed over
-    shell.state.unlink()
-    shell.changed()
-    shell.expect('failed', 'failed')
-    shell.write('B')
-    shell.changed()
-    assert sorted(shell.next() for _ in range(3)) == ['fresh B', 'load 6', 'load 7'], shell.log
-    shell.process.kill()
+    with Shell(component, MISSED) as shell:
+        seen = [shell.next(60)] + [shell.next() for _ in range(4)]
+        assert sorted(map(str, seen)) == ['fresh A', 'fresh B', 'load 1', 'load 2', 'load 3'], (seen, shell.log)
+        shell.changed()
+        shell.expect('load 4', 'load 5')  # the same text twice: nothing is handed over
+        shell.state.unlink()
+        shell.changed()
+        shell.expect('failed', 'failed')
+        shell.write('B')
+        shell.changed()
+        seen = [shell.next() for _ in range(3)]
+        assert sorted(map(str, seen)) == ['fresh B', 'load 6', 'load 7'], (seen, shell.log)
 
 
 def quick_pairs(component, pairs=300):
-    shell = Shell(component, watch='1', settle=200)
-    assert shell.next(60)
-    for n in range(pairs):
-        shell.write(f'x{n}')
-        shell.write(f'y{n}')
-        deadline = time.monotonic() + 20
-        while shell.next(max(0.01, deadline - time.monotonic())) != f'fresh y{n}':
-            assert time.monotonic() < deadline, f'pair {n} stayed on the old text'
-    shell.process.kill()
+    with Shell(component, PACKAGED) as shell:
+        assert shell.next(60), shell.log
+        for n in range(pairs):
+            shell.write(f'x{n}')
+            shell.write(f'y{n}')
+            deadline = time.monotonic() + 20
+            while shell.next(max(0.01, deadline - time.monotonic())) != f'fresh y{n}':
+                assert time.monotonic() < deadline, f'pair {n} stayed on the old text'
 
 
 if __name__ == '__main__':
