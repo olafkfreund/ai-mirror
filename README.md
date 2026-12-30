@@ -139,6 +139,10 @@ To let an agent do it, tell it:
 
 > Install and configure https://github.com/olafkfreund/ai-mirror on this system. Follow its AGENTS.md.
 
+To let an agent use an installed ai-mirror, tell it:
+
+> Use ai-mirror for this. Read the guide that `ai-mirror --help` names first.
+
 By hand: ai-mirror is a flake with a Home Manager module for Nixarchy and a standalone Hyprland integration under runtime verification.
 
 ```nix

@@ -92,6 +92,10 @@
             installPhase = ''
               mkdir -p $out/lib $out/bin
               cp -r ai_mirror $out/lib/
+              install -Dm644 ${./AGENTS.md} $out/share/doc/ai-mirror/AGENTS.md
+              install -Dm644 ${./docs/usage.md} $out/share/doc/ai-mirror/docs/usage.md
+              # Named after the program: everything in bin/ lands in the user's profile.
+              ln -s ../share/doc/ai-mirror/AGENTS.md $out/bin/ai-mirror-AGENTS.md
               # hyprctl is deliberately not bundled: it must match the running compositor.
               makeWrapper ${python}/bin/python3 $out/bin/ai-mirror \
                 --add-flags "-m ai_mirror" \
@@ -525,6 +529,15 @@
             test -s $installed/share/doc/ai-mirror/LICENSE || { echo "no LICENSE in $installed"; exit 1; }
             test -s $installed/share/doc/ai-mirror/NOTICE || { echo "no NOTICE in $installed"; exit 1; }
           done
+          touch $out
+        '';
+        guide = pkgs.runCommand "ai-mirror-guide-check" { } ''
+          doc=${ai-mirror}/share/doc/ai-mirror
+          test "$(readlink -f ${ai-mirror}/bin/ai-mirror-AGENTS.md)" = "$doc/AGENTS.md"
+          HOME=$TMPDIR ${ai-mirror}/bin/ai-mirror --help | grep -qF "$doc/AGENTS.md"
+          # tests/test_guide.py checks the links; they may point to these two files only.
+          cmp ${./AGENTS.md} $doc/AGENTS.md
+          cmp ${./docs/usage.md} $doc/docs/usage.md
           touch $out
         '';
         cursor = pkgs.runCommand "ai-mirror-cursor-check" { } ''
