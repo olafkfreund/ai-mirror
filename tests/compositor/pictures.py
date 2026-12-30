@@ -158,6 +158,8 @@ def take():
     assert reply.get("code") == "declined", reply
 
     (root / "agent-cursor").unlink()
+    time.sleep(0.5)
+    call("input", generation=generation, actions=[{"type": "move", "x": x + w // 2, "y": y + h // 2}])
     call("control", mode="handoff", reason="type the code from your phone", limit=60)
     wait_for(lambda: layer("omarchy-ai-mirror-handoff"), "the handoff card")
     owner_view("handoff")

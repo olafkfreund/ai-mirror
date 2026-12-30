@@ -329,7 +329,7 @@
             cp -- "$work"/pictures/new-*.png "$pictures/"
             { echo "ai-mirror ${version} ${self.rev or self.dirtyRev or "unknown"}, compositor-check guest"
               cd "$pictures" && for picture in new-*.png; do
-                echo "$picture $(od -An -j16 -N8 -tu4 --endian=big "$picture" | xargs | tr ' ' x) px, $(stat -c %s "$picture") bytes"
+                echo "$picture $(od -An -j16 -N8 -tu4 --endian=big "$picture" | tr -s ' ' | cut -d ' ' -f 2- | tr ' ' x) px, $(stat -c %s "$picture") bytes"
               done; } > "$pictures/SOURCE"
           fi
           exit "$result"
