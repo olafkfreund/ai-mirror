@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Guide for AI agents **installing**, **using** or **changing** ai-mirror. `CLAUDE.md` is a symlink to this file.
-The installed program carries this guide too: `ai-mirror --help` ends with its path.
+The installed program carries this guide and `docs/usage.md` too: `ai-mirror --help` ends with the path. Before that, read
+<https://github.com/olafkfreund/ai-mirror/blob/master/docs/usage.md>.
 
 [Install](#install-and-configure-it-on-a-system) · [Use](#using-it) · [Change](#code-map)
 
@@ -400,7 +401,7 @@ does not pay for it again. Re-measure anything marked *(machine-specific)*.
 then `control agent` bumps it, so a generation cached across a handover is stale
 and every action silently fails.
 
-**CLI input.** Request and confirm a CLI grant before running
+**CLI input.** Request a CLI grant, which the person confirms, before running
 `ai-mirror input --generation N '<json-array>'`. A script driving the desktop end-to-end beats an
 agent doing it turn by turn: each MCP round trip is dead air in a recording and
 a visible stutter on screen.
