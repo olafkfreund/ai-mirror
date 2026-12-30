@@ -16,7 +16,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import __version__, api, atspi_events, control, events, host, image, watch
+from . import __version__, api, atspi_events, control, events, guide, host, image, watch
 from .control import MirrorError
 
 STR = {'type': 'string'}
@@ -699,6 +699,9 @@ class Protocol:
         self.unattended = unattended
         self.control_description = (UNATTENDED_CONTROL if unattended is not None else MANUAL_CONTROL) + RELEASE_CONTROL
         self.instructions = "This server drives the user's REAL desktop. " + self.control_description + INSTRUCTIONS
+        path = guide()
+        if path:
+            self.instructions += f' The full guide on this host: {path}'
 
     def dispatch(self, method, params, cancel, *, delivery=None):
         meta = params.get('_meta', {})

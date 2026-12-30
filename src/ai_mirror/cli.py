@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import a11y, api, control
+from . import a11y, api, control, guide
 from .control import MirrorError
 
 
@@ -65,7 +65,10 @@ def render_audit(result: dict) -> str:
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog='ai-mirror', description='Let an AI agent drive your Hyprland desktop')
+    path = guide()
+    parser = argparse.ArgumentParser(prog='ai-mirror', description='Let an AI agent drive your Hyprland desktop',
+                                     formatter_class=argparse.RawDescriptionHelpFormatter,  # a wrapped path cannot be read
+                                     epilog=path and f'Guide for agents, install and use: {path}')
     commands = parser.add_subparsers(dest='op', required=True)
     for name in ('status', 'doctor', 'windows', 'shell_state', 'mcp'):
         commands.add_parser(name)
