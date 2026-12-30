@@ -61,3 +61,20 @@ in a terminal on an empty workspace; the human presses A on the dialog.
 
 Limits: mp4 at most 10 MB, GIF at most 5 MB (cut to three steps if over).
 The poster is `ffmpeg -ss 11 -i /tmp/raw.mp4 -frames:v 1 -q:v 3 assets/demo-background-poster.jpg`.
+
+# The pictures
+
+`../assets/new-*.png` come from the disposable guest of `compositor-check`, not from anybody's desktop. The names
+and the text in them are invented. Take them again after a change to a dialog or the frame:
+
+    mkdir -p /tmp/pictures
+    env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE \
+        -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SYSTEM_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \
+        nix run .#compositor-check -- --pictures /tmp/pictures
+
+`/tmp/pictures/SOURCE` then lists the commit, the size in pixels and the bytes of each picture. Look at every picture
+before you copy it to `assets/`. `new-password.png` is a part of the image the agent gets, at twice its size; the
+others show what the person sees. The form switches to the "Agent" cursor by itself, because the guest has no desktop
+settings through which ai-mirror could do it.
+
+There is no picture of the live preview: the guest's Hyprland 0.56 does not draw a window on a hidden workspace.

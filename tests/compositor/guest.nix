@@ -2,6 +2,7 @@
   pkgs,
   ai-mirror,
   plugin,
+  cursor,
   unattendedLauncher,
 }:
 
@@ -10,7 +11,7 @@ let
   configHome = "${runtimeDir}/config";
   sshDir = "/run/ai-mirror-fixture-ssh";
   launcher = unattendedLauncher pkgs { inherit ai-mirror configHome runtimeDir; };
-  formScenario = pkgs.writeShellScriptBin "fixture-form" ''
+  gtkScript = name: script: pkgs.writeShellScriptBin name ''
     export GI_TYPELIB_PATH=${
       pkgs.lib.makeSearchPath "lib/girepository-1.0" [
         pkgs.gtk3
@@ -24,11 +25,13 @@ let
       ]
     }
     export GDK_BACKEND=wayland
+    export XCURSOR_PATH=${pkgs.adwaita-icon-theme}/share/icons:${cursor}/share/icons
     export PYTHONPATH=${ai-mirror}/lib
     exec ${
       pkgs.python3.withPackages (p: [ p.pygobject3 ])
-    }/bin/python3 /etc/ai-mirror-fixture/scenario.py "$@"
+    }/bin/python3 /etc/ai-mirror-fixture/${script} "$@"
   '';
+  formScenario = gtkScript "fixture-form" "scenario.py";
   ordinary = pkgs.writeShellScript "ai-mirror-fixture-mcp" ''
     export XDG_RUNTIME_DIR=${runtimeDir} XDG_CONFIG_HOME=${configHome}
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
@@ -168,6 +171,7 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [
       ai-mirror
       formScenario
+      (gtkScript "fixture-pictures" "pictures.py")
       pkgs.openssh
       pkgs.grim
       pkgs.dbus
@@ -182,6 +186,7 @@ pkgs.testers.runNixOSTest {
     fonts.packages = [ pkgs.dejavu_fonts ];
     environment.etc."ai-mirror-fixture/qml".source = fixtureQml;
     environment.etc."ai-mirror-fixture/scenario.py".source = ./scenario.py;
+    environment.etc."ai-mirror-fixture/pictures.py".source = ./pictures.py;
     systemd.services.fixture-desktop = {
       after = [
         "seatd.service"
@@ -224,6 +229,9 @@ pkgs.testers.runNixOSTest {
         mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
         mkdir -p "$XDG_CONFIG_HOME/ai-mirror"
         touch "$XDG_CONFIG_HOME/ai-mirror/unattended-enabled"
+        if [[ -f /run/fixture-pictures ]]; then
+          export XCURSOR_PATH="$XCURSOR_PATH:${cursor}/share/icons" XCURSOR_SIZE=32
+        fi
         layout=/etc/ai-mirror-fixture/layout.lua
         if [[ -f /run/fixture-layout.lua ]]; then layout=/run/fixture-layout.lua; fi
         Hyprland --verify-config --config "$layout"

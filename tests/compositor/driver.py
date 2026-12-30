@@ -13,6 +13,7 @@ qml = "/etc/ai-mirror-fixture/qml"
 layout_override = os.environ.get("AI_MIRROR_FIXTURE_LAYOUT")
 shell_entry = os.environ.get("AI_MIRROR_FIXTURE_SHELL")
 isolation_only = os.environ.get("AI_MIRROR_ISOLATION_ONLY") == "1"
+pictures = os.environ.get("AI_MIRROR_PICTURES") == "1"
 session_deadline = time.monotonic()
 guest_env = (f"runuser -u fixture -- /run/current-system/sw/bin/env PATH=/run/current-system/sw/bin "
              f"HOME={runtime}/home XDG_RUNTIME_DIR={runtime} "
@@ -76,6 +77,20 @@ def run_ask() -> None:
     print("Ask before a risky batch: yes delivers, no sends nothing, a changed front window is wrong_target.")
 
 
+def take_pictures() -> None:
+    """#187: the README pictures, with the guest's own dialogs answered by the virtual keyboard."""
+    fixture.succeed(f"systemd-run --unit fixture-pictures {guest_env} fixture-pictures", timeout=query)
+    failed = "systemctl is-failed --quiet fixture-pictures"
+    for marker, key in (("picture-ask", "a"), ("picture-risky", "esc"), ("pictures-done", "")):
+        fixture.wait_until_succeeds(f"test -f {runtime}/{marker} || {failed}", timeout=timedelta(seconds=60))
+        if fixture.execute(failed, timeout=query)[0] == 0:
+            raise AssertionError(fixture.succeed("journalctl -u fixture-pictures -o cat --no-pager -n 40", timeout=query))
+        if key:
+            time.sleep(1.3)  # the dialog refuses every key for the first second
+            fixture.send_key(key)
+    fixture.copy_from_machine(f"{runtime}/pictures")
+
+
 def run_scenario(pixel_check: str) -> None:
     global session_deadline
     session_deadline = time.monotonic() + 240  # the AT-SPI latency pairs add about 80 s of waits
@@ -120,6 +135,8 @@ try:
     fixture.succeed("test \"$(ls /sys/class/net)\" = lo", timeout=query)
     if layout_override:
         fixture.copy_from_host(layout_override, "/run/fixture-layout.lua")
+    if pictures:
+        fixture.succeed("touch /run/fixture-pictures", timeout=query)
     fixture.succeed("systemctl start fixture-desktop", timeout=query)
     fixture.wait_until_succeeds(f"test -S {runtime}/wayland-1 && test -S {runtime}/bus", timeout=startup)
     fixture.succeed(f"test \"$(stat -c '%a:%u' {runtime})\" = \"700:$(id -u fixture)\"", timeout=query)
@@ -173,6 +190,8 @@ try:
         print(fixture.succeed(f"{scenario} matching", timeout=startup))
         run_ask()
         print(fixture.succeed(f"{guest_env} fixture-form check-point 2>&1", timeout=timedelta(seconds=60)))
+    if pictures:
+        take_pictures()
     start_qml("target", f"{qml}/target.qml")
     fixture.wait_until_succeeds(
         f"{hyprctl} clients -j | jq -e 'any(.[]; .title == \"ai-mirror fixture\")'",
