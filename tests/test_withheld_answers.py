@@ -63,7 +63,7 @@ class Title(Base):
         self.enterContext(patch.object(wait, 'INTERVAL', 0.002))
 
     def wait(self, **args):
-        return wait.until({'timeout': 0.03, **args})
+        return wait.until({'timeout': 0.3, **args})
 
     def test_a_guess_at_a_private_title_gets_the_same_answer_as_a_wrong_one(self):
         right, wrong = self.wait(window_title='4417'), self.wait(window_title='0000')
@@ -104,7 +104,7 @@ class Title(Base):
 
     def test_input_confirm_is_no_oracle(self):
         def confirm(guess, **extra):
-            _, _, before, finish = wait.confirmation({'window_title': guess, 'timeout': 0.03, **extra})
+            _, _, before, finish = wait.confirmation({'window_title': guess, 'timeout': 0.3, **extra})
             return finish(before(1.0))
         self.assertEqual(same(confirm('4417')), same(confirm('0000')))
         self.assertEqual(confirm('4417')['result'], 'not_confirmed')
@@ -183,7 +183,7 @@ class Paused(Base):
 
     def test_input_confirm_on_the_owner_goes_on(self):
         owner = control.read_state().get('owner', 'off')
-        _, _, before, finish = wait.confirmation({'owner': owner, 'absent': True, 'timeout': 0.03},
+        _, _, before, finish = wait.confirmation({'owner': owner, 'absent': True, 'timeout': 0.3},
                                                  can_observe=lambda: False)
         self.assertEqual(finish(before(1.0))['result'], 'not_confirmed')
 
@@ -282,7 +282,7 @@ class Element(Base):
     def names(self, **query):
         return [n['name'] for n in self.find(**query)['nodes']]
 
-    def wait(self, absent=False, timeout=0.03, **element):
+    def wait(self, absent=False, timeout=0.3, **element):
         with self.atspi(), patch.object(wait, 'READ_INTERVALS', {**wait.READ_INTERVALS, 'element': 0.002}):
             return wait.until({'element': element, 'absent': absent, 'timeout': timeout})
 

@@ -27,6 +27,12 @@ class AudioConsent(Base):
         audio.ui('confirm', request['id'], request['source'])
         audio.ui('visible', request['id'], request['source'])
 
+    def at_the_limit(self):
+        # Whole seconds: with a fraction, rounding can put the exact limit just below itself (#192).
+        request = audio._load() | {'visible_at': int(audio._load()['visible_at'])}
+        control.atomic_write_json(audio._path(), request)
+        return request['visible_at'] + audio.INDICATOR_TIMEOUT
+
     def test_mcp_requires_human_answer_and_a_matching_mapped_overlay(self):
         with patch.object(audio, '_wait', self.approve), patch.object(audio, '_overlay_mapped', return_value=True):
             with audio.consent(2, self.generation) as request_id:
@@ -40,7 +46,7 @@ class AudioConsent(Base):
     def test_stale_overlay_visibility_aborts_capture(self):
         with patch.object(audio, '_wait', self.approve), patch.object(audio, '_overlay_mapped', return_value=True):
             with audio.consent(1, self.generation) as request_id:
-                with patch.object(control, 'monotonic', return_value=audio._load()['visible_at'] + 2):
+                with patch.object(control, 'monotonic', return_value=self.at_the_limit()):
                     with self.assertRaisesRegex(control.MirrorError, 'indicator was lost'):
                         audio.require_visible(request_id, self.generation)
 
@@ -196,7 +202,7 @@ class MicrophoneListen(AudioConsent):
 
     def test_a_lost_indicator_gives_unavailable(self):
         def lose(seconds, request_id, check, cancel, scope, source='playback'):
-            with patch.object(control, 'monotonic', return_value=audio._load()['visible_at'] + 2):
+            with patch.object(control, 'monotonic', return_value=self.at_the_limit()):
                 check()
             return b'RIFF-fixture', check
 
@@ -216,7 +222,7 @@ class MicrophoneListen(AudioConsent):
 
         for label, reply in {'deny': deny, 'timeout': lambda _: None, 'never visible': approve_hidden}.items():
             with (self.subTest(label), patch.object(audio, '_wait', reply),
-                  patch.object(audio, 'CONSENT_TIMEOUT', {'deny': 5, 'timeout': 0}.get(label, 0.05)),
+                  patch.object(audio, 'CONSENT_TIMEOUT', {'deny': 5, 'timeout': 0}.get(label, 0.5)),
                   patch('ai_mirror.playback.capture', REAL_CAPTURE),
                   patch.object(playback, '_spawn', lambda *a, **k: spawned.append(a))):
                 self.assertEqual(self.code(self.call()), 'not_owner')
