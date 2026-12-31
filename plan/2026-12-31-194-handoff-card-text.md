@@ -65,4 +65,11 @@ None yet.
 
 ## Evidence
 
+- 1: dd4c093
+- 2: f805cc0
+- O1: `nix run .#compositor-check` → exit 0
+- O1: `git grep "Press A" outside plan/ and spec/` → nothing
+- O1: `nix build .#checks.x86_64-linux.unittest .#checks.x86_64-linux.guide .#plugin` → exit 0
+- O1: `the picture taken in the test VM at dd4c093` → the whole text is on the card, in two lines
+
 ## Review triage
