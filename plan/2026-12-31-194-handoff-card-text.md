@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 194
 tiers:
   1: "light — one line of text on the card and the same in three documents"
