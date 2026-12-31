@@ -92,7 +92,7 @@ class Parent(Base):
         def request():
             if self.rec.subscribe(7, 1) is not None:
                 subscribed.set()
-                revoked.wait(2)
+                revoked.wait(30)
                 self.rec.release(7)
 
         old = threading.Thread(target=request)

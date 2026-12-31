@@ -40,7 +40,7 @@ class AudioConsent(Base):
     def test_stale_overlay_visibility_aborts_capture(self):
         with patch.object(audio, '_wait', self.approve), patch.object(audio, '_overlay_mapped', return_value=True):
             with audio.consent(1, self.generation) as request_id:
-                with patch.object(control, 'monotonic', return_value=audio._load()['visible_at'] + 2):
+                with patch.object(control, 'monotonic', return_value=audio._load()['visible_at'] + audio.INDICATOR_TIMEOUT + 1):
                     with self.assertRaisesRegex(control.MirrorError, 'indicator was lost'):
                         audio.require_visible(request_id, self.generation)
 
