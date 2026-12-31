@@ -16,7 +16,7 @@ An agent asks for control and you answer in a dialog. While it works, a red fram
 
 ![A form with a black box over the password](https://raw.githubusercontent.com/olafkfreund/ai-mirror/v5.2.0/assets/new-password.png)
 
-**It hands over to you.** For a code, a CAPTCHA or a decision, the agent gives you the desktop and says what it needs. Press A when you are done, and it goes on. (5.0)
+**It hands over to you.** For a code, a CAPTCHA or a decision, the agent gives you the desktop and says what it needs. When you are done, click the card and press A, and it goes on. (5.0)
 
 ![A card says: The agent asks you to type the code from your phone](https://raw.githubusercontent.com/olafkfreund/ai-mirror/v5.2.0/assets/new-handoff.png)
 

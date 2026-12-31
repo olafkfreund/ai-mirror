@@ -213,7 +213,7 @@ Item {
         wrapMode: Text.Wrap
         color: root.appearance.urgent
         text: "The agent asks you to: " + (root.handoff ? root.handoff.reason : "")
-              + ". Press A to give control back, Esc to end it"
+              + ". To give control back, click here and press A. To end it, click here and press Esc"
         textFormat: Text.PlainText
         font { family: root.appearance.fontFamily; pixelSize: root.appearance.bodySize }
         MouseArea {

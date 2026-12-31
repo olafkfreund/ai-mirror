@@ -702,7 +702,8 @@ An agent that needs you (a password, a CAPTCHA, a decision) calls `control` with
 `mode: handoff`, a `reason` (at most 120 characters) and a `limit` of 30–300 s
 (default 120). The grant stays open but the generation moves on, so input is
 refused and held keys are released. A card in the corner shows the reason as
-plain text. Press **A** to give control back or **Esc** to end it. From a shell:
+plain text. Click the card, then press **A** to give control back or **Esc** to end it.
+Without the click the keys go to the window you are working in. From a shell:
 
 ```sh
 ai-mirror control resume --id <handoff id from status>
