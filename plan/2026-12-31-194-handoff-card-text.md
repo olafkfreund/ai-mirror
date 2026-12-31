@@ -73,3 +73,6 @@ None yet.
 - O1: `the picture taken in the test VM at dd4c093` → the whole text is on the card, in two lines
 
 ## Review triage
+
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 the announcement still shows the picture of v5.2.0 with the old text => rejected: the post is about 5.2.0, whose card looks like that
