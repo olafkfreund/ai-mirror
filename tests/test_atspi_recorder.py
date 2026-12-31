@@ -88,11 +88,12 @@ class Parent(Base):
         self.launch()
         control._write(state())
         subscribed, revoked = threading.Event(), threading.Event()
+        self.addCleanup(revoked.set)
 
         def request():
             if self.rec.subscribe(7, 1) is not None:
                 subscribed.set()
-                revoked.wait(30)
+                revoked.wait()
                 self.rec.release(7)
 
         old = threading.Thread(target=request)

@@ -216,7 +216,7 @@ class MicrophoneListen(AudioConsent):
 
         for label, reply in {'deny': deny, 'timeout': lambda _: None, 'never visible': approve_hidden}.items():
             with (self.subTest(label), patch.object(audio, '_wait', reply),
-                  patch.object(audio, 'CONSENT_TIMEOUT', {'deny': 5, 'timeout': 0}.get(label, 0.05)),
+                  patch.object(audio, 'CONSENT_TIMEOUT', {'deny': 5, 'timeout': 0}.get(label, 0.5)),
                   patch('ai_mirror.playback.capture', REAL_CAPTURE),
                   patch.object(playback, '_spawn', lambda *a, **k: spawned.append(a))):
                 self.assertEqual(self.code(self.call()), 'not_owner')
