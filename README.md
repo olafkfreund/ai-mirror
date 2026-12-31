@@ -21,7 +21,7 @@ and control is gone — including any key the agent was holding down.
 
 <p>
   <img src="assets/new-risky.png" alt="A dialog asks: Let the agent do this? button: Delete account. Deny or Allow." width="49%">
-  <img src="assets/new-handoff.png" alt="A card at the top says: The agent asks you to type the code from your phone. Press A to give control back, Esc to end it." width="49%"><br>
+  <img src="assets/new-handoff.png" alt="A card at the top says: The agent asks you to type the code from your phone. To give control back, click here and press A. To end it, click here and press Esc." width="49%"><br>
   <img src="assets/new-password.png" alt="A form as the agent sees it, with a black box over the password" width="49%">
   <img src="assets/new-control.png" alt="A red frame around the screen, the text AI agent in control, and a cursor labelled Agent" width="49%"><br>
   <img src="assets/new-marks.png" alt="The form as the agent sees it, with a number, e1 to e6, on fields and buttons" width="49%"><br>
